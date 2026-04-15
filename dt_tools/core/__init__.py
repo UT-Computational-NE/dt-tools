@@ -2,13 +2,29 @@
 
 from dt_tools.core.context import Context
 from dt_tools.core.component import Component
-from dt_tools.core.resolve import DependencyResolver, ResolutionError
+from dt_tools.core.resolve import (
+    CollisionError,
+    ConvergenceError,
+    CoupledGroup,
+    DependencyResolver,
+    MissingInitialGuessError,
+    MissingKeysError,
+    ResolutionError,
+)
 from dt_tools.core.twin import Twin
+from dt_tools.core.visualize import print_graph, plot_graph
 
 __all__ = [
-    "Context",
+    "CollisionError",
     "Component",
+    "Context",
+    "ConvergenceError",
+    "CoupledGroup",
     "DependencyResolver",
+    "MissingInitialGuessError",
+    "MissingKeysError",
     "ResolutionError",
     "Twin",
+    "plot_graph",
+    "print_graph",
 ]

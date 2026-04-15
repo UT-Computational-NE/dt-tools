@@ -1,10 +1,15 @@
 """DependencyResolver: resolves component execution order from dependencies.
 
 The resolver performs topological sorting of components based on their
-requires/provides declarations. It detects and reports:
+requires/provides declarations.  When the dependency graph contains
+cycles (coupled components), it identifies strongly connected components
+(SCCs) using Tarjan's algorithm and wraps them in ``CoupledGroup``
+objects that the runner iterates until convergence.
+
+It detects and reports:
 - Missing keys: keys required but not provided by any component
 - Collisions: keys provided by multiple components
-- Cycles: circular dependencies between components
+- Missing initial guesses: feedback keys in coupled groups without values
 """
 
 from __future__ import annotations
@@ -59,29 +64,99 @@ class CollisionError(ResolutionError):
 
 
 @dataclass
-class CycleError(ResolutionError):
-    """Raised when a circular dependency is detected.
+class MissingInitialGuessError(ResolutionError):
+    """Raised when feedback keys in a coupled group lack initial values.
 
     Attributes:
-        cycle: List of component names involved in the cycle.
+        missing: Mapping from missing key to the coupled group component names.
     """
 
-    cycle: list[str]
+    missing: dict[str, list[str]]
 
     def __str__(self) -> str:
-        if self.cycle:
-            cycle_str = " -> ".join(self.cycle + [self.cycle[0]])
-            return f"Circular dependency detected: {cycle_str}"
-        return "Circular dependency detected among components"
+        lines = ["Missing initial guesses for coupled feedback keys:"]
+        for key, components in sorted(self.missing.items()):
+            comp_list = ", ".join(sorted(components))
+            lines.append(
+                f"  - Key '{key}' is a feedback key in coupled group: [{comp_list}]"
+            )
+        return "\n".join(lines)
+
+
+@dataclass
+class ConvergenceError(Exception):
+    """Raised when a coupled group does not converge within max iterations.
+
+    Attributes:
+        group_names: Component names in the coupled group.
+        iterations: Number of iterations performed.
+        residual: Final residual value.
+    """
+
+    group_names: list[str]
+    iterations: int
+    residual: float
+
+    def __str__(self) -> str:
+        names = ", ".join(self.group_names)
+        return (
+            f"Coupled group [{names}] did not converge after "
+            f"{self.iterations} iterations (residual={self.residual:.6e})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# CoupledGroup
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CoupledGroup:
+    """A group of mutually-dependent components that must be iterated.
+
+    The components are stored in an internal Gauss-Seidel execution order.
+    ``feedback_keys`` are the context keys on the back-edges of the cycle
+    that require initial guesses.
+
+    Attributes:
+        components: Components in internal execution order.
+        feedback_keys: Keys on back-edges requiring initial guesses.
+    """
+
+    components: list[Component]
+    feedback_keys: set[str]
+
+    @property
+    def names(self) -> list[str]:
+        return [c.name for c in self.components]
+
+    def __repr__(self) -> str:
+        return (
+            f"CoupledGroup(names={self.names!r}, "
+            f"feedback_keys={self.feedback_keys!r})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Type alias for the execution plan
+# ---------------------------------------------------------------------------
+
+ExecutionStep = "Component | CoupledGroup"
+
+
+# ---------------------------------------------------------------------------
+# DependencyResolver
+# ---------------------------------------------------------------------------
 
 
 @dataclass
 class DependencyResolver:
     """Resolves component execution order based on requires/provides.
 
-    The resolver uses topological sorting (Kahn's algorithm) to determine
-    a deterministic execution order. Components with no dependencies are
-    sorted by name for determinism.
+    The resolver uses Tarjan's algorithm to detect strongly connected
+    components (cycles).  Single-node SCCs are regular components;
+    multi-node SCCs become ``CoupledGroup`` objects.  The condensed
+    DAG is then topologically sorted via Kahn's algorithm.
 
     Attributes:
         initial_keys: Keys available in the context before any component runs.
@@ -89,25 +164,33 @@ class DependencyResolver:
     Example:
         >>> resolver = DependencyResolver(initial_keys={"input"})
         >>> order = resolver.resolve([comp_a, comp_b, comp_c])
-        >>> for comp in order:
-        ...     comp.execute(ctx)
+        >>> for step in order:
+        ...     if isinstance(step, CoupledGroup):
+        ...         ...  # iterate until convergence
+        ...     else:
+        ...         step.execute(ctx)
     """
 
     initial_keys: set[str] = field(default_factory=set)
 
-    def resolve(self, components: list[Component]) -> list[Component]:
+    def resolve(
+        self, components: list[Component]
+    ) -> list[ExecutionStep]:
         """Resolve the execution order of components.
+
+        Returns a list of ``Component`` or ``CoupledGroup`` steps.
+        Coupled groups must be iterated by the runner.
 
         Args:
             components: List of components to order.
 
         Returns:
-            List of components in valid execution order.
+            Execution plan (list of Component | CoupledGroup).
 
         Raises:
             CollisionError: If multiple components provide the same key.
             MissingKeysError: If required keys are not provided.
-            CycleError: If circular dependencies exist.
+            MissingInitialGuessError: If feedback keys lack initial values.
         """
         if not components:
             return []
@@ -137,8 +220,49 @@ class DependencyResolver:
                 # Keys in initial_keys don't create dependencies
             dependencies[comp.name] = deps
 
-        # Topological sort using Kahn's algorithm
-        return self._topological_sort(comp_by_name, dependencies)
+        # Detect SCCs via Tarjan's algorithm
+        sccs = self._find_sccs(dependencies)
+
+        # Build execution steps: single-node SCCs → Component,
+        # multi-node SCCs → CoupledGroup
+        scc_steps: list[ExecutionStep] = []
+        scc_id: dict[str, int] = {}  # comp_name → index into scc_steps
+
+        for scc in sccs:
+            idx = len(scc_steps)
+            for name in scc:
+                scc_id[name] = idx
+
+            if len(scc) == 1:
+                scc_steps.append(comp_by_name[scc[0]])
+            else:
+                group = self._build_coupled_group(
+                    scc, comp_by_name, dependencies, key_provider
+                )
+                scc_steps.append(group)
+
+        # Build condensed DAG between steps and topological-sort it
+        condensed_deps: dict[int, set[int]] = {
+            i: set() for i in range(len(scc_steps))
+        }
+        for name, deps in dependencies.items():
+            for dep in deps:
+                src = scc_id[dep]
+                dst = scc_id[name]
+                if src != dst:
+                    condensed_deps[dst].add(src)
+
+        order = self._topological_sort_indices(condensed_deps)
+        result = [scc_steps[i] for i in order]
+
+        # Validate feedback keys have initial guesses
+        self._check_initial_guesses(result)
+
+        return result
+
+    # ------------------------------------------------------------------
+    # Validation helpers
+    # ------------------------------------------------------------------
 
     def _check_collisions(self, components: list[Component]) -> None:
         """Check for keys provided by multiple components.
@@ -185,119 +309,186 @@ class DependencyResolver:
         if missing:
             raise MissingKeysError(missing=missing)
 
-    def _topological_sort(
+    def _check_initial_guesses(
+        self, steps: list[ExecutionStep]
+    ) -> None:
+        """Verify that every feedback key has an initial guess."""
+        # Collect keys that will be available before each step executes.
+        # A feedback key is satisfied if it is in initial_keys *or* was
+        # provided by a preceding step.
+        available = set(self.initial_keys)
+        missing: dict[str, list[str]] = {}
+
+        for step in steps:
+            if isinstance(step, CoupledGroup):
+                for key in sorted(step.feedback_keys):
+                    if key not in available:
+                        missing[key] = [c.name for c in step.components]
+                # After the group runs, it provides all its component keys
+                for comp in step.components:
+                    available |= comp.provides
+            else:
+                available |= step.provides
+
+        if missing:
+            raise MissingInitialGuessError(missing=missing)
+
+    # ------------------------------------------------------------------
+    # SCC detection — Tarjan's algorithm
+    # ------------------------------------------------------------------
+
+    def _find_sccs(
+        self, dependencies: dict[str, set[str]]
+    ) -> list[list[str]]:
+        """Find strongly connected components using Tarjan's algorithm.
+
+        Returns SCCs in *reverse* topological order (dependencies before
+        dependents) — each SCC is a list of component names.
+        """
+        index_counter = [0]
+        stack: list[str] = []
+        on_stack: set[str] = set()
+        index: dict[str, int] = {}
+        lowlink: dict[str, int] = {}
+        sccs: list[list[str]] = []
+
+        def strongconnect(node: str) -> None:
+            index[node] = index_counter[0]
+            lowlink[node] = index_counter[0]
+            index_counter[0] += 1
+            stack.append(node)
+            on_stack.add(node)
+
+            for dep in sorted(dependencies.get(node, set())):
+                if dep not in index:
+                    strongconnect(dep)
+                    lowlink[node] = min(lowlink[node], lowlink[dep])
+                elif dep in on_stack:
+                    lowlink[node] = min(lowlink[node], index[dep])
+
+            if lowlink[node] == index[node]:
+                scc: list[str] = []
+                while True:
+                    w = stack.pop()
+                    on_stack.remove(w)
+                    scc.append(w)
+                    if w == node:
+                        break
+                sccs.append(sorted(scc))  # sort for determinism
+
+        for node in sorted(dependencies):
+            if node not in index:
+                strongconnect(node)
+
+        return sccs
+
+    # ------------------------------------------------------------------
+    # Coupled-group construction
+    # ------------------------------------------------------------------
+
+    def _build_coupled_group(
         self,
+        scc: list[str],
         comp_by_name: dict[str, Component],
         dependencies: dict[str, set[str]],
-    ) -> list[Component]:
-        """Perform topological sort using Kahn's algorithm.
+        key_provider: dict[str, str],
+    ) -> CoupledGroup:
+        """Build a CoupledGroup from a multi-node SCC.
 
-        Args:
-            comp_by_name: Mapping from name to component.
-            dependencies: Mapping from component name to its dependencies.
+        Determines internal Gauss-Seidel execution order by breaking
+        back-edges and sorting the remainder, then identifies feedback
+        keys (the keys on the broken edges).
+        """
+        scc_set = set(scc)
+
+        # Internal dependency sub-graph (only edges within the SCC)
+        internal_deps: dict[str, set[str]] = {
+            name: dependencies[name] & scc_set for name in scc
+        }
+
+        # Break cycles: use DFS to find a valid ordering and identify
+        # back-edges.  The feedback keys are those provided on back-edges.
+        order, back_edges = self._break_cycles(internal_deps)
+
+        # Feedback keys: for each back-edge (src→dst), the keys that
+        # dst provides and src requires.
+        feedback_keys: set[str] = set()
+        for src, dst in back_edges:
+            src_requires = comp_by_name[src].requires
+            dst_provides = comp_by_name[dst].provides
+            feedback_keys |= src_requires & dst_provides
+
+        components = [comp_by_name[name] for name in order]
+        return CoupledGroup(components=components, feedback_keys=feedback_keys)
+
+    def _break_cycles(
+        self, deps: dict[str, set[str]]
+    ) -> tuple[list[str], set[tuple[str, str]]]:
+        """Break cycles in a sub-graph via DFS ordering.
 
         Returns:
-            List of components in topological order.
-
-        Raises:
-            CycleError: If a cycle is detected.
+            order: A linear ordering of the nodes.
+            back_edges: Set of (dependent, dependency) edges that were
+                        broken to make the sub-graph acyclic.
         """
-        # Calculate in-degrees
-        in_degree: dict[str, int] = {name: 0 for name in comp_by_name}
-        for name, deps in dependencies.items():
-            in_degree[name] = len(deps)
+        visited: set[str] = set()
+        order: list[str] = []
 
-        # Build reverse graph for detecting cycles
-        dependents: dict[str, set[str]] = {name: set() for name in comp_by_name}
-        for name, deps in dependencies.items():
-            for dep in deps:
-                if dep in dependents:
-                    dependents[dep].add(name)
+        def dfs(node: str) -> None:
+            if node in visited:
+                return
+            visited.add(node)
+            for dep in sorted(deps.get(node, set())):
+                dfs(dep)
+            order.append(node)
 
-        # Start with nodes that have no dependencies
-        # Sort by name for deterministic order
-        ready: list[str] = sorted(
-            [name for name, deg in in_degree.items() if deg == 0]
-        )
+        for node in sorted(deps):
+            dfs(node)
 
-        result: list[Component] = []
-        processed: set[str] = set()
+        # order is reverse-post-order of DFS → a valid topological order
+        # for the acyclic edges.
+        position = {name: i for i, name in enumerate(order)}
+
+        back_edges: set[tuple[str, str]] = set()
+        for node, node_deps in deps.items():
+            for dep in node_deps:
+                if position[dep] >= position[node]:
+                    # dep appears after node → this is a back-edge
+                    back_edges.add((node, dep))
+
+        return order, back_edges
+
+    # ------------------------------------------------------------------
+    # Topological sort of condensed DAG (by integer index)
+    # ------------------------------------------------------------------
+
+    def _topological_sort_indices(
+        self, deps: dict[int, set[int]]
+    ) -> list[int]:
+        """Kahn's algorithm on integer-indexed nodes.
+
+        Returns indices in topological order.
+        """
+        in_degree: dict[int, int] = {n: len(d) for n, d in deps.items()}
+        dependents: dict[int, set[int]] = {n: set() for n in deps}
+        for n, d in deps.items():
+            for dep in d:
+                dependents[dep].add(n)
+
+        ready = sorted(n for n, deg in in_degree.items() if deg == 0)
+        result: list[int] = []
 
         while ready:
             # Pop the first (alphabetically) ready component
             current = ready.pop(0)
-            result.append(comp_by_name[current])
-            processed.add(current)
-
-            # Update in-degrees of dependents
-            newly_ready: list[str] = []
-            for dependent in dependents[current]:
+            result.append(current)
+            for dependent in sorted(dependents[current]):
                 in_degree[dependent] -= 1
                 if in_degree[dependent] == 0:
-                    newly_ready.append(dependent)
-
-            # Sort newly ready components by name for determinism
-            ready.extend(sorted(newly_ready))
+                    ready.append(dependent)
             ready.sort()
 
-        # Check for cycles
-        if len(result) < len(comp_by_name):
-            cycle = self._find_cycle(dependencies, processed)
-            raise CycleError(cycle=cycle)
-
         return result
-
-    def _find_cycle(
-        self, dependencies: dict[str, set[str]], processed: set[str]
-    ) -> list[str]:
-        """Find a cycle in the dependency graph.
-
-        Args:
-            dependencies: The dependency graph.
-            processed: Set of already processed components.
-
-        Returns:
-            List of component names in the cycle, or empty list if not found.
-        """
-        # Find unprocessed nodes (those involved in cycles)
-        unprocessed = set(dependencies.keys()) - processed
-
-        if not unprocessed:
-            return []
-
-        # DFS to find a cycle
-        visiting: set[str] = set()
-        path: list[str] = []
-
-        def dfs(node: str) -> list[str] | None:
-            if node in visiting:
-                # Found cycle, extract it
-                cycle_start = path.index(node)
-                return path[cycle_start:]
-
-            if node not in unprocessed:
-                return None
-
-            visiting.add(node)
-            path.append(node)
-
-            for dep in sorted(dependencies.get(node, set())):
-                if dep in unprocessed:
-                    result = dfs(dep)
-                    if result is not None:
-                        return result
-
-            path.pop()
-            visiting.remove(node)
-            return None
-
-        # Try to find a cycle starting from each unprocessed node
-        for start in sorted(unprocessed):
-            visiting.clear()
-            path.clear()
-            cycle = dfs(start)
-            if cycle:
-                return cycle
 
         # Fallback: return sorted list of unprocessed nodes
         return sorted(unprocessed)

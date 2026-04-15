@@ -6,8 +6,9 @@ from dt_tools.core.component import Component
 from dt_tools.core.context import Context
 from dt_tools.core.resolve import (
     CollisionError,
-    CycleError,
+    CoupledGroup,
     DependencyResolver,
+    MissingInitialGuessError,
     MissingKeysError,
 )
 
@@ -373,29 +374,41 @@ class TestCollisions:
 
 
 class TestCycles:
-    """Tests for cycle detection."""
+    """Tests for cycle handling via CoupledGroup."""
 
-    def test_simple_cycle(self) -> None:
-        """Two components in a cycle raises CycleError."""
+    def test_simple_cycle_returns_coupled_group(self) -> None:
+        """Two components in a cycle produce a CoupledGroup."""
+        resolver = DependencyResolver(initial_keys={"x", "y"})
+        result = resolver.resolve([ComponentCycleX(), ComponentCycleY()])
+
+        assert len(result) == 1
+        group = result[0]
+        assert isinstance(group, CoupledGroup)
+        assert set(group.names) == {"cycle_x", "cycle_y"}
+
+    def test_cycle_feedback_keys(self) -> None:
+        """Feedback keys are identified for the coupled group."""
+        resolver = DependencyResolver(initial_keys={"x", "y"})
+        result = resolver.resolve([ComponentCycleX(), ComponentCycleY()])
+
+        group = result[0]
+        assert isinstance(group, CoupledGroup)
+        # At least one of x, y must be a feedback key (back-edge)
+        assert len(group.feedback_keys) > 0
+        assert group.feedback_keys <= {"x", "y"}
+
+    def test_missing_initial_guess_raises(self) -> None:
+        """Cycle without initial guesses for feedback keys raises error."""
         resolver = DependencyResolver()
-        with pytest.raises(CycleError) as exc_info:
+        with pytest.raises(MissingInitialGuessError) as exc_info:
             resolver.resolve([ComponentCycleX(), ComponentCycleY()])
 
         error = exc_info.value
-        # Cycle should contain both components
-        assert "cycle_x" in error.cycle or "cycle_y" in error.cycle
-
-    def test_cycle_message(self) -> None:
-        """Error message identifies cycle components."""
-        resolver = DependencyResolver()
-        with pytest.raises(CycleError) as exc_info:
-            resolver.resolve([ComponentCycleX(), ComponentCycleY()])
-
-        message = str(exc_info.value)
-        assert "Circular dependency" in message
+        # At least one feedback key should be reported missing
+        assert len(error.missing) > 0
 
     def test_three_way_cycle(self) -> None:
-        """Three components in a cycle are detected."""
+        """Three components in a cycle produce a CoupledGroup."""
 
         class CycleP(Component):
             @property
@@ -445,12 +458,199 @@ class TestCycles:
             def execute(self, ctx: Context) -> None:
                 pass
 
-        resolver = DependencyResolver()
-        with pytest.raises(CycleError):
-            resolver.resolve([CycleP(), CycleQ(), CycleR()])
+        resolver = DependencyResolver(initial_keys={"p", "q", "r"})
+        result = resolver.resolve([CycleP(), CycleQ(), CycleR()])
+        groups = [s for s in result if isinstance(s, CoupledGroup)]
+        assert len(groups) == 1
+        assert set(groups[0].names) == {"cycle_p", "cycle_q", "cycle_r"}
 
     def test_partial_cycle_with_valid_component(self) -> None:
-        """Cycle is detected even with valid components present."""
+        """Cycle is detected alongside acyclic components."""
+        resolver = DependencyResolver(initial_keys={"x", "y"})
+        result = resolver.resolve(
+            [ComponentA(), ComponentCycleX(), ComponentCycleY()]
+        )
+        # comp_a is acyclic, cycle_x+cycle_y form a coupled group
+        types = [type(s).__name__ for s in result]
+        assert "CoupledGroup" in types
+        # comp_a should still appear as a plain component
+        non_groups = [s for s in result if not isinstance(s, CoupledGroup)]
+        assert any(c.name == "comp_a" for c in non_groups)
+
+
+class TestSCCDetection:
+    """Tests for SCC-based coupled group detection."""
+
+    def test_dag_produces_no_coupled_groups(self) -> None:
+        """A pure DAG produces only plain Component steps."""
         resolver = DependencyResolver()
-        with pytest.raises(CycleError):
-            resolver.resolve([ComponentA(), ComponentCycleX(), ComponentCycleY()])
+        result = resolver.resolve(
+            [ComponentA(), ComponentB(), ComponentC(), ComponentD()]
+        )
+        assert all(not isinstance(s, CoupledGroup) for s in result)
+        names = [c.name for c in result]
+        assert names.index("comp_a") < names.index("comp_b")
+        assert names.index("comp_b") < names.index("comp_c")
+        assert names.index("comp_c") < names.index("comp_d")
+
+    def test_two_independent_cycles(self) -> None:
+        """Two independent cycles produce two CoupledGroups."""
+
+        class CycleM1(Component):
+            @property
+            def name(self) -> str:
+                return "m1"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"m2_out"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"m1_out"}
+
+            def execute(self, ctx: Context) -> None:
+                pass
+
+        class CycleM2(Component):
+            @property
+            def name(self) -> str:
+                return "m2"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"m1_out"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"m2_out"}
+
+            def execute(self, ctx: Context) -> None:
+                pass
+
+        class CycleN1(Component):
+            @property
+            def name(self) -> str:
+                return "n1"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"n2_out"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"n1_out"}
+
+            def execute(self, ctx: Context) -> None:
+                pass
+
+        class CycleN2(Component):
+            @property
+            def name(self) -> str:
+                return "n2"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"n1_out"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"n2_out"}
+
+            def execute(self, ctx: Context) -> None:
+                pass
+
+        resolver = DependencyResolver(
+            initial_keys={"m1_out", "m2_out", "n1_out", "n2_out"}
+        )
+        result = resolver.resolve([CycleM1(), CycleM2(), CycleN1(), CycleN2()])
+        groups = [s for s in result if isinstance(s, CoupledGroup)]
+        assert len(groups) == 2
+        group_name_sets = [set(g.names) for g in groups]
+        assert {"m1", "m2"} in group_name_sets
+        assert {"n1", "n2"} in group_name_sets
+
+    def test_cycle_after_acyclic_component(self) -> None:
+        """Coupled group that depends on an acyclic component is ordered after it."""
+
+        class Source(Component):
+            @property
+            def name(self) -> str:
+                return "source"
+
+            @property
+            def requires(self) -> set[str]:
+                return set()
+
+            @property
+            def provides(self) -> set[str]:
+                return {"seed"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["seed"] = 1.0
+
+        class LoopA(Component):
+            @property
+            def name(self) -> str:
+                return "loop_a"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"seed", "lb"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"la"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["la"] = ctx["seed"] + ctx["lb"]
+
+        class LoopB(Component):
+            @property
+            def name(self) -> str:
+                return "loop_b"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"la"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"lb"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["lb"] = ctx["la"] * 0.5
+
+        resolver = DependencyResolver(initial_keys={"la", "lb"})
+        result = resolver.resolve([LoopB(), Source(), LoopA()])
+
+        # source must come before the coupled group
+        assert not isinstance(result[0], CoupledGroup)
+        assert result[0].name == "source"  # type: ignore[union-attr]
+        assert isinstance(result[1], CoupledGroup)
+        assert set(result[1].names) == {"loop_a", "loop_b"}
+
+    def test_missing_initial_guess_error_message(self) -> None:
+        """MissingInitialGuessError has a descriptive message."""
+        resolver = DependencyResolver()
+        with pytest.raises(MissingInitialGuessError) as exc_info:
+            resolver.resolve([ComponentCycleX(), ComponentCycleY()])
+
+        message = str(exc_info.value)
+        assert "feedback" in message.lower() or "initial" in message.lower()
+
+    def test_deterministic_coupled_group_order(self) -> None:
+        """Multiple resolutions produce the same coupled group ordering."""
+        resolver = DependencyResolver(initial_keys={"x", "y"})
+        components = [ComponentCycleY(), ComponentCycleX()]
+
+        results = [resolver.resolve(components.copy()) for _ in range(5)]
+        first = results[0]
+        for r in results[1:]:
+            assert len(r) == len(first)
+            for a, b in zip(first, r):
+                if isinstance(a, CoupledGroup):
+                    assert isinstance(b, CoupledGroup)
+                    assert a.names == b.names
+                else:
+                    assert a.name == b.name

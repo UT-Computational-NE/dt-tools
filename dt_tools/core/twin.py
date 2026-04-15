@@ -1,17 +1,42 @@
 """Twin: the digital twin runner that orchestrates component execution.
 
 The Twin class manages a collection of components, resolves their execution
-order based on dependencies, and runs them in sequence.
+order based on dependencies, and runs them in sequence.  When the dependency
+graph contains cycles (coupled components), the runner iterates the coupled
+group using a Gauss-Seidel scheme until convergence.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
-from dt_tools.core.resolve import DependencyResolver
+from dt_tools.core.resolve import (
+    ConvergenceError,
+    CoupledGroup,
+    DependencyResolver,
+    ExecutionStep,
+)
+
+
+def _compute_residual(old: dict[str, Any], new: dict[str, Any]) -> float:
+    """Compute the L2 norm of the change in feedback keys.
+
+    For numeric values the residual is ``sqrt(sum((new - old)**2))``.
+    Non-numeric values use 0 if equal, 1 otherwise.
+    """
+    total = 0.0
+    for key in old:
+        o, n = old[key], new[key]
+        try:
+            diff = float(n) - float(o)
+            total += diff * diff
+        except (TypeError, ValueError):
+            total += 0.0 if o == n else 1.0
+    return math.sqrt(total)
 
 
 @dataclass
@@ -21,9 +46,16 @@ class Twin:
     The Twin manages components, resolves execution order, and runs
     components in sequence while passing data through a shared context.
 
+    When the dependency graph contains coupled components (cycles), the
+    runner iterates those groups using a Gauss-Seidel scheme until the
+    feedback-key residual drops below *tolerance* or *max_iterations*
+    is reached.
+
     Attributes:
         components: List of components to execute.
         initial_data: Initial data to populate the context before execution.
+        max_iterations: Maximum iterations for coupled groups.
+        tolerance: Convergence tolerance for coupled groups.
 
     Example:
         >>> twin = Twin()
@@ -36,6 +68,8 @@ class Twin:
 
     components: list[Component] = field(default_factory=list)
     initial_data: dict[str, Any] = field(default_factory=dict)
+    max_iterations: int = 100
+    tolerance: float = 1e-6
 
     def add(self, component: Component) -> "Twin":
         """Add a component to the twin.
@@ -92,7 +126,7 @@ class Twin:
         This method:
         1. Creates a new context with initial data and inputs
         2. Resolves component execution order
-        3. Executes each component in order
+        3. Executes each component (or iterates coupled groups) in order
         4. Returns the final context
 
         Args:
@@ -104,7 +138,8 @@ class Twin:
 
         Raises:
             ResolutionError: If dependency resolution fails (missing keys,
-                           collisions, or cycles).
+                           collisions, or missing initial guesses).
+            ConvergenceError: If a coupled group does not converge.
         """
         # Create context with initial data
         ctx = Context()
@@ -117,19 +152,58 @@ class Twin:
         execution_order = resolver.resolve(self.components)
 
         # Execute components in order
-        for component in execution_order:
-            component.execute(ctx)
+        for step in execution_order:
+            if isinstance(step, CoupledGroup):
+                self._iterate_coupled_group(step, ctx)
+            else:
+                step.execute(ctx)
 
         return ctx
 
-    def validate(self, inputs: dict[str, Any] | None = None) -> list[Component]:
+    def _iterate_coupled_group(
+        self, group: CoupledGroup, ctx: Context
+    ) -> None:
+        """Iterate a coupled group until convergence (Gauss-Seidel).
+
+        Each iteration executes every component in the group sequentially,
+        using the latest context values (Gauss-Seidel).  After each full
+        sweep the residual of the feedback keys is checked.
+
+        Raises:
+            ConvergenceError: If convergence is not achieved within
+                *max_iterations*.
+        """
+        for iteration in range(1, self.max_iterations + 1):
+            # Snapshot feedback-key values before the sweep
+            old_values = {key: ctx[key] for key in group.feedback_keys}
+
+            # Execute every component in internal order
+            for component in group.components:
+                component.execute(ctx)
+
+            # Snapshot feedback-key values after the sweep
+            new_values = {key: ctx[key] for key in group.feedback_keys}
+
+            residual = _compute_residual(old_values, new_values)
+            if residual < self.tolerance:
+                return
+
+        raise ConvergenceError(
+            group_names=group.names,
+            iterations=self.max_iterations,
+            residual=residual,
+        )
+
+    def validate(
+        self, inputs: dict[str, Any] | None = None
+    ) -> list[ExecutionStep]:
         """Validate the component graph without executing.
 
         Args:
             inputs: Optional inputs to consider as initial keys.
 
         Returns:
-            The resolved execution order.
+            The resolved execution order (list of Component | CoupledGroup).
 
         Raises:
             ResolutionError: If dependency resolution fails.
@@ -150,6 +224,21 @@ class Twin:
         self.components.clear()
         self.initial_data.clear()
         return self
+
+    def print_graph(self, inputs: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        """Print an ASCII representation of the component graph."""
+        from dt_tools.core.visualize import print_graph
+
+        return print_graph(self, inputs, **kwargs)
+
+    def plot_graph(self, inputs: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        """Plot the component graph using networkx and matplotlib.
+
+        Returns the matplotlib Figure.
+        """
+        from dt_tools.core.visualize import plot_graph
+
+        return plot_graph(self, inputs, **kwargs)
 
     def __len__(self) -> int:
         """Return the number of components."""

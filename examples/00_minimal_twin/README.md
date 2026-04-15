@@ -7,7 +7,7 @@ This example demonstrates the core `dt_tools` plug-and-play component system.
 The example implements a simple ideal gas density calculator using four components:
 
 1. **TemperatureReader** - Converts Celsius to Kelvin
-2. **PressureReader** - Converts bar to Pascals  
+2. **PressureReader** - Converts bar to Pascals
 3. **IdealGasCalculator** - Computes density using the ideal gas law
 4. **ResultFormatter** - Creates a summary report
 
@@ -29,20 +29,20 @@ class MyComponent(Component):
     @property
     def name(self) -> str:
         return "my_component"
-    
+
     @property
     def requires(self) -> set[str]:
         return {"input_a", "input_b"}
-    
+
     @property
     def provides(self) -> set[str]:
         return {"output"}
-    
+
     def execute(self, ctx: Context) -> None:
         # Read inputs from context
         a = ctx["input_a"]
         b = ctx["input_b"]
-        
+
         # Write output to context
         ctx["output"] = a + b
 ```
