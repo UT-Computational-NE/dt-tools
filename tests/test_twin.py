@@ -5,7 +5,7 @@ import pytest
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
 from dt_tools.core.resolve import ConvergenceError, CoupledGroup, MissingInitialGuessError, MissingKeysError
-from dt_tools.core.twin import Twin
+from dt_tools.core.twin import Twin, _convergence_error
 
 
 # --- Test Components ---
@@ -678,7 +678,27 @@ class TestIterationSettings:
         twin = Twin()
 
         assert twin.max_iterations == 100
-        assert twin.tolerance == 1e-6
+        assert twin.atol == 1e-9
+        assert twin.rtol == 1e-8
+        assert twin.tolerance is None
+
+    @pytest.mark.parametrize("atol", [0, 0.0, -1e-12, -1.0])
+    def test_invalid_atol(self, atol: float) -> None:
+        """atol must be strictly positive -- it is the near-zero scale floor."""
+        with pytest.raises(ValueError, match="atol"):
+            Twin(atol=atol)
+
+    @pytest.mark.parametrize("rtol", [-1e-12, -1.0])
+    def test_invalid_rtol(self, rtol: float) -> None:
+        """A negative rtol is rejected."""
+        with pytest.raises(ValueError, match="rtol"):
+            Twin(rtol=rtol)
+
+    def test_zero_rtol_allowed(self) -> None:
+        """rtol=0 is legal: it selects a purely absolute test."""
+        twin = Twin(rtol=0.0)
+
+        assert twin.rtol == 0.0
 
 
 # --- Regression: self-coupled component execution ---
@@ -807,3 +827,317 @@ class TestContextDunders:
         assert ctx["k"] == 2
         assert len(ctx) == 1
 
+
+# --- Regression: mixed absolute/relative convergence ---
+
+
+class LargeScaleProducer(Component):
+    """Feeds a large-magnitude key back into a loop (flux-like, ~1e13)."""
+
+    @property
+    def name(self) -> str:
+        return "large_producer"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"big"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"small"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["small"] = ctx["big"] / 4.0
+
+
+class LargeScaleConsumer(Component):
+    """Closes the loop; fixed point is big = 2e13."""
+
+    @property
+    def name(self) -> str:
+        return "large_consumer"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"small"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"big"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["big"] = ctx["small"] + 1.5e13
+
+
+class ZeroSeekingController(Component):
+    """Drives its own feedback key to exactly 0.0."""
+
+    @property
+    def name(self) -> str:
+        return "zero_controller"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"rho"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"rod"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["rod"] = -ctx["rho"] * 0.5
+
+
+class ZeroSeekingBalance(Component):
+    """Fixed point is rho = 0.0 exactly."""
+
+    @property
+    def name(self) -> str:
+        return "zero_balance"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"rod"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"rho"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["rho"] = ctx["rod"]
+
+
+class TestMixedConvergence:
+    """atol + rtol must handle both very large and near-zero feedback keys."""
+
+    def test_large_magnitude_key_converges(self) -> None:
+        """A ~1e13 feedback key converges on the relative half of the test."""
+        twin = Twin()
+        twin.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+
+        ctx = twin.run({"big": 1.0e13, "small": 0.0})
+
+        assert ctx["big"] == pytest.approx(2.0e13, rel=1e-6)
+
+    def test_absolute_only_needs_a_bigger_budget(self) -> None:
+        """Within one budget, mixed converges the 1e13 key and absolute cannot.
+
+        An absolute 1e-6 on a 1e13 quantity asks for a change far below the
+        ulp of the value (~2e-3), so it can only ever succeed by landing on
+        an exact floating-point fixed point -- which takes far longer, and
+        for a nonlinear loop may never happen at all.
+        """
+        budget = 18
+        inputs = {"big": 1.0e13, "small": 0.0}
+
+        mixed = Twin(max_iterations=budget)
+        mixed.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+        assert mixed.run(inputs)["big"] == pytest.approx(2.0e13, rel=1e-6)
+
+        absolute = Twin(max_iterations=budget, rtol=0.0, atol=1e-6)
+        absolute.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+        with pytest.raises(ConvergenceError):
+            absolute.run(inputs)
+
+    def test_key_converging_to_zero_converges(self) -> None:
+        """A feedback key heading to 0.0 converges on the absolute half.
+
+        A purely relative test never converges here: the change and the
+        value shrink at the same rate, so their ratio is constant.
+        """
+        twin = Twin()
+        twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+
+        ctx = twin.run({"rho": 1.0e-3})
+
+        assert ctx["rho"] == pytest.approx(0.0, abs=1e-8)
+
+    def test_key_converging_to_zero_fails_a_purely_relative_test(self) -> None:
+        """With atol driven to nothing, the zero-seeking key cannot converge."""
+        twin = Twin(atol=1e-300, rtol=1e-8, max_iterations=50)
+        twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+
+        with pytest.raises(ConvergenceError):
+            twin.run({"rho": 1.0e-3})
+
+    def test_mixed_scales_in_one_group(self) -> None:
+        """One group holding both a 1e13 key and a ~1 key converges."""
+
+        class Coupler(Component):
+            @property
+            def name(self) -> str:
+                return "coupler"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"huge"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"tiny"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["tiny"] = ctx["huge"] * 1e-13
+
+        class Backfeed(Component):
+            @property
+            def name(self) -> str:
+                return "backfeed"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"tiny"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"huge"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["huge"] = 1e13 + ctx["tiny"] * 1e12
+
+        twin = Twin()
+        twin.add_all([Coupler(), Backfeed()])
+
+        ctx = twin.run({"huge": 1.0e13, "tiny": 0.0})
+
+        assert ctx["huge"] > 1e13
+        assert 0.0 < ctx["tiny"] < 100.0
+
+
+class TestDeprecatedTolerance:
+    """The old absolute-only tolerance keeps working, loudly."""
+
+    def test_tolerance_still_converges(self) -> None:
+        """A legacy tolerance value still drives convergence."""
+        twin = Twin(tolerance=1e-10)
+        twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+
+        with pytest.deprecated_call():
+            ctx = twin.run({"rho": 1.0e-3})
+
+        assert ctx["rho"] == pytest.approx(0.0, abs=1e-9)
+
+    def test_tolerance_warns(self) -> None:
+        """Using tolerance emits a DeprecationWarning naming the replacement."""
+        twin = Twin(tolerance=1e-8)
+        twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+
+        with pytest.warns(DeprecationWarning, match="atol and rtol"):
+            twin.run({"rho": 1.0e-3})
+
+    def test_tolerance_assigned_after_construction_takes_effect(self) -> None:
+        """tolerance set post-construction is honoured, not just at __init__."""
+        twin = Twin()
+        twin.tolerance = 1e-11
+
+        with pytest.deprecated_call():
+            twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+            twin.run({"rho": 1.0e-3})
+
+    def test_tolerance_is_absolute_only(self) -> None:
+        """tolerance maps to rtol=0, so a large-scale key stays hard to converge."""
+        twin = Twin(tolerance=1e-6, max_iterations=18)
+        twin.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+
+        with pytest.raises(ConvergenceError), pytest.deprecated_call():
+            twin.run({"big": 1.0e13, "small": 0.0})
+
+
+class TestConvergenceDiagnostics:
+    """ConvergenceError should say which key failed and why."""
+
+    def _failing_twin(self) -> Twin:
+        twin = Twin(rtol=0.0, atol=1e-6, max_iterations=20)
+        twin.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+        return twin
+
+    def test_names_the_worst_key(self) -> None:
+        """The offending feedback key is reported."""
+        with pytest.raises(ConvergenceError) as exc_info:
+            self._failing_twin().run({"big": 1.0e13, "small": 0.0})
+
+        assert exc_info.value.worst_key in {"big", "small"}
+
+    def test_reports_tolerances_in_force(self) -> None:
+        """The error carries the atol/rtol actually used."""
+        with pytest.raises(ConvergenceError) as exc_info:
+            self._failing_twin().run({"big": 1.0e13, "small": 0.0})
+
+        assert exc_info.value.atol == 1e-6
+        assert exc_info.value.rtol == 0.0
+
+    def test_message_shows_scale_mismatch(self) -> None:
+        """The message contrasts the change against what was allowed."""
+        with pytest.raises(ConvergenceError) as exc_info:
+            self._failing_twin().run({"big": 1.0e13, "small": 0.0})
+
+        message = str(exc_info.value)
+        assert "worst key" in message
+        assert "allows |change| <=" in message
+        assert "normalised error" in message
+
+
+class TestConvergenceCriterion:
+    """Unit tests for the mixed criterion itself, independent of any model."""
+
+    def test_scale_awareness_for_large_values(self) -> None:
+        """A 1e-7 relative change passes mixed but not absolute-only."""
+        old = {"flux": 1.0e13}
+        new = {"flux": 1.0e13 + 1.0e6}
+
+        absolute, _, _, _ = _convergence_error(old, new, atol=1e-6, rtol=0.0)
+        mixed, _, _, _ = _convergence_error(old, new, atol=1e-9, rtol=1e-6)
+
+        assert absolute > 1e11  # hopeless
+        assert mixed < 1.0  # converged
+
+    def test_absolute_floor_near_zero(self) -> None:
+        """A 50% relative change at 1e-12 passes mixed but not relative-only."""
+        old = {"rho": 2.0e-12}
+        new = {"rho": 1.0e-12}
+
+        relative, _, _, _ = _convergence_error(old, new, atol=1e-300, rtol=1e-8)
+        mixed, _, _, _ = _convergence_error(old, new, atol=1e-9, rtol=1e-8)
+
+        assert relative > 1.0  # never converges
+        assert mixed < 1.0  # converged
+
+    def test_reports_the_worst_key(self) -> None:
+        """The worst-scoring key is identified, not merely the largest change."""
+        old = {"flux": 1.0e13, "rho": 0.0}
+        new = {"flux": 1.0e13 + 1.0, "rho": 1.0e-3}
+
+        _, key, delta, value = _convergence_error(old, new, atol=1e-9, rtol=1e-8)
+
+        # flux moved by 1.0 but that is tiny relative to 1e13;
+        # rho moved by only 1e-3 yet is far outside its own allowance.
+        assert key == "rho"
+        assert delta == pytest.approx(1.0e-3)
+        assert value == pytest.approx(1.0e-3)
+
+    def test_no_feedback_keys_is_converged(self) -> None:
+        """An empty feedback set scores zero rather than raising."""
+        error, key, _, _ = _convergence_error({}, {}, atol=1e-9, rtol=1e-8)
+
+        assert error == 0.0
+        assert key is None
+
+    def test_unchanged_values_score_zero(self) -> None:
+        """Identical sweeps converge immediately."""
+        values = {"a": 1.0e13, "b": 0.0, "c": -3.5}
+
+        error, _, _, _ = _convergence_error(values, dict(values), 1e-9, 1e-8)
+
+        assert error == 0.0
+
+    def test_non_numeric_counts_as_unconverged_when_changed(self) -> None:
+        """A flipped non-numeric flag blocks convergence."""
+        changed, _, _, _ = _convergence_error(
+            {"mode": "startup"}, {"mode": "power"}, atol=1e-9, rtol=1e-8
+        )
+        same, _, _, _ = _convergence_error(
+            {"mode": "power"}, {"mode": "power"}, atol=1e-9, rtol=1e-8
+        )
+
+        assert changed > 1.0
+        assert same == 0.0

@@ -100,22 +100,50 @@ class MissingInitialGuessError(ResolutionError):
 class ConvergenceError(Exception):
     """Raised when a coupled group does not converge within max iterations.
 
+    ``residual`` is the *normalised* convergence error: each feedback key's
+    change is divided by the change allowed for it, ``atol + rtol * |value|``,
+    and the group has converged once the worst key scores below 1.0.
+
     Attributes:
         group_names: Component names in the coupled group.
         iterations: Number of iterations performed.
-        residual: Final residual value.
+        residual: Final normalised error (converged when < 1.0).
+        worst_key: The feedback key furthest from convergence.
+        worst_delta: That key's change on the final sweep.
+        worst_value: That key's magnitude on the final sweep.
+        atol: Absolute tolerance in force.
+        rtol: Relative tolerance in force.
     """
 
     group_names: list[str]
     iterations: int
     residual: float
+    worst_key: str | None = None
+    worst_delta: float | None = None
+    worst_value: float | None = None
+    atol: float | None = None
+    rtol: float | None = None
 
     def __str__(self) -> str:
         names = ", ".join(self.group_names)
-        return (
+        lines = [
             f"Coupled group [{names}] did not converge after "
-            f"{self.iterations} iterations (residual={self.residual:.6e})"
-        )
+            f"{self.iterations} iterations "
+            f"(normalised error {self.residual:.3e}, need < 1)"
+        ]
+        if self.worst_key is not None:
+            lines.append(
+                f"  worst key '{self.worst_key}': "
+                f"|change| = {self.worst_delta:.3e}, "
+                f"|value| = {self.worst_value:.3e}"
+            )
+            if self.atol is not None and self.rtol is not None:
+                allowed = self.atol + self.rtol * abs(self.worst_value or 0.0)
+                lines.append(
+                    f"  atol={self.atol:.3e} rtol={self.rtol:.3e} "
+                    f"allows |change| <= {allowed:.3e}"
+                )
+        return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
