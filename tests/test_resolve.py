@@ -8,6 +8,7 @@ from dt_tools.core.resolve import (
     CollisionError,
     CoupledGroup,
     DependencyResolver,
+    MissingFinalizeKeysError,
     MissingInitialGuessError,
     MissingKeysError,
 )
@@ -827,3 +828,121 @@ class TestPublicApi:
             "assert 'matplotlib.pyplot' not in sys.modules"
         )
         assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
+# --- Regression: finalize-time reads ---
+
+
+class FinalizeConsumer(Component):
+    """Provides 'a' with no inputs, but reads 'b' when finalizing."""
+
+    @property
+    def name(self) -> str:
+        return "consumer"
+
+    @property
+    def requires(self) -> set[str]:
+        return set()
+
+    @property
+    def provides(self) -> set[str]:
+        return {"a"}
+
+    @property
+    def finalizes_from(self) -> set[str]:
+        return {"b"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["a"] = 1.0
+
+
+class FinalizeProducer(Component):
+    """Consumes 'a' and provides 'b' -- the key the consumer finalizes from."""
+
+    @property
+    def name(self) -> str:
+        return "producer"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"a"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"b"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["b"] = ctx["a"] * 2.0
+
+
+class TestFinalizeKeys:
+    """finalizes_from constrains nothing, but must still be satisfiable."""
+
+    def test_creates_no_dependency_edge(self) -> None:
+        """A finalize read of a downstream key must not form a cycle.
+
+        producer depends on consumer via 'a'. consumer finalizes from 'b',
+        which producer provides. Were that an edge, the two would be a
+        coupled group; it is not, so they stay a plain chain.
+        """
+        resolver = DependencyResolver()
+        result = resolver.resolve([FinalizeProducer(), FinalizeConsumer()])
+
+        assert not any(isinstance(step, CoupledGroup) for step in result)
+        assert [step.name for step in result] == ["consumer", "producer"]
+
+    def test_satisfied_by_a_provider(self) -> None:
+        """A finalize key produced during the step resolves cleanly."""
+        resolver = DependencyResolver()
+
+        assert len(resolver.resolve([FinalizeProducer(), FinalizeConsumer()])) == 2
+
+    def test_satisfied_by_an_initial_key(self) -> None:
+        """A finalize key supplied as an initial value is acceptable."""
+        resolver = DependencyResolver(initial_keys={"b"})
+        result = resolver.resolve([FinalizeConsumer()])
+
+        assert [step.name for step in result] == ["consumer"]
+
+    def test_unsatisfiable_key_raises(self) -> None:
+        """A finalize key nobody provides is a resolve-time error."""
+        resolver = DependencyResolver()
+
+        with pytest.raises(MissingFinalizeKeysError):
+            resolver.resolve([FinalizeConsumer()])
+
+    def test_error_names_key_and_component(self) -> None:
+        """The message identifies the key and who declared it."""
+        resolver = DependencyResolver()
+        with pytest.raises(MissingFinalizeKeysError) as exc_info:
+            resolver.resolve([FinalizeConsumer()])
+
+        message = str(exc_info.value)
+        assert "'b'" in message
+        assert "consumer" in message
+        assert exc_info.value.missing == {"b": ["consumer"]}
+
+    def test_default_is_empty(self) -> None:
+        """Components that never override finalizes_from declare nothing."""
+        assert ComponentA().finalizes_from == set()
+
+    def test_plain_components_still_resolve(self) -> None:
+        """Adding the check does not disturb models that never finalize."""
+        resolver = DependencyResolver()
+        result = resolver.resolve([ComponentB(), ComponentA()])
+
+        assert [step.name for step in result] == ["comp_a", "comp_b"]
+
+    def test_error_is_a_resolution_error(self) -> None:
+        """It joins the existing resolution error hierarchy."""
+        from dt_tools.core.resolve import ResolutionError
+
+        assert issubclass(MissingFinalizeKeysError, ResolutionError)
+
+    def test_exported_from_both_packages(self) -> None:
+        """The new error is reachable from the top-level package."""
+        import dt_tools
+        import dt_tools.core
+
+        assert dt_tools.MissingFinalizeKeysError is MissingFinalizeKeysError
+        assert dt_tools.__all__ == dt_tools.core.__all__

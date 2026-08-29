@@ -1141,3 +1141,298 @@ class TestConvergenceCriterion:
 
         assert changed > 1.0
         assert same == 0.0
+
+
+# --- Regression: the two-phase step ---
+
+
+class Driver(Component):
+    """Publishes a value derived from a seeded input."""
+
+    @property
+    def name(self) -> str:
+        return "driver"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"seed"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"driver_out"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["driver_out"] = ctx["seed"] * 2.0
+
+
+class Recorder(Component):
+    """Counts execute and finalize calls, and keeps what it saw."""
+
+    def __init__(self) -> None:
+        self.executes = 0
+        self.finalizes = 0
+        self.seen: list[float] = []
+
+    @property
+    def name(self) -> str:
+        return "recorder"
+
+    @property
+    def requires(self) -> set[str]:
+        return set()
+
+    @property
+    def provides(self) -> set[str]:
+        return {"recorder_out"}
+
+    @property
+    def finalizes_from(self) -> set[str]:
+        return {"driver_out"}
+
+    def execute(self, ctx: Context) -> None:
+        self.executes += 1
+        ctx["recorder_out"] = 0.0
+
+    def finalize_step(self, ctx) -> None:
+        self.finalizes += 1
+        self.seen.append(ctx["driver_out"])
+
+
+class TestStep:
+    """Twin.step() runs the plan, then advances component state."""
+
+    @staticmethod
+    def _twin() -> tuple[Twin, Recorder]:
+        recorder = Recorder()
+        twin = Twin()
+        twin.add_all([Driver(), recorder])
+        return twin, recorder
+
+    def test_step_finalizes_once_per_component(self) -> None:
+        """One step means exactly one finalize call."""
+        twin, recorder = self._twin()
+
+        twin.step({"seed": 1.0})
+
+        assert recorder.finalizes == 1
+
+    def test_run_does_not_finalize(self) -> None:
+        """run() evaluates without advancing state."""
+        twin, recorder = self._twin()
+
+        twin.run({"seed": 1.0})
+
+        assert recorder.finalizes == 0
+        assert recorder.executes == 1
+
+    def test_finalize_sees_the_completed_plan(self) -> None:
+        """finalize_step runs after every component, not interleaved."""
+        twin, recorder = self._twin()
+
+        twin.step({"seed": 3.0})
+
+        # driver_out is only available once driver has run
+        assert recorder.seen == [6.0]
+
+    def test_state_advances_across_steps(self) -> None:
+        """Repeated steps accumulate state inside the component."""
+        twin, recorder = self._twin()
+
+        for value in (1.0, 2.0, 3.0):
+            twin.step({"seed": value})
+
+        assert recorder.seen == [2.0, 4.0, 6.0]
+        assert recorder.finalizes == 3
+
+    def test_step_returns_the_context(self) -> None:
+        """step() hands back the same context run() would."""
+        twin, _ = self._twin()
+
+        ctx = twin.step({"seed": 2.0})
+
+        assert ctx["driver_out"] == 4.0
+
+    def test_default_finalize_is_a_noop(self) -> None:
+        """Components that never override finalize_step are unaffected."""
+        twin = Twin()
+        twin.add_all([InputComponent(), ComputeComponent()])
+
+        ctx = twin.step({"raw_input": 5.0})
+
+        assert ctx["result"] == 20.0
+
+    def test_finalize_runs_after_a_coupled_group_converges(self) -> None:
+        """A finalize read of a feedback key sees the converged value."""
+
+        class Watcher(Component):
+            def __init__(self) -> None:
+                self.seen: list[float] = []
+
+            name = "watcher"
+            requires = set()
+            provides = {"watcher_out"}
+            finalizes_from = {"x"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["watcher_out"] = 0.0
+
+            def finalize_step(self, ctx) -> None:
+                self.seen.append(ctx["x"])
+
+        class CompX(Component):
+            name = "comp_x"
+            requires = {"y"}
+            provides = {"x"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["x"] = (ctx["y"] + 1.0) / 2.0
+
+        class CompY(Component):
+            name = "comp_y"
+            requires = {"x"}
+            provides = {"y"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["y"] = (ctx["x"] + 1.0) / 3.0
+
+        watcher = Watcher()
+        twin = Twin()
+        twin.add_all([CompX(), CompY(), watcher])
+        twin.set_initial_data({"x": 0.0, "y": 0.0})
+
+        twin.step()
+
+        # x = (y+1)/2, y = (x+1)/3  ->  x = 0.8
+        assert watcher.seen == [pytest.approx(0.8)]
+        assert len(watcher.seen) == 1  # once, not once per sweep
+
+
+class TestFinalizeContextIsReadOnly:
+    """finalize_step may not write to the context."""
+
+    @staticmethod
+    def _run(finalize_body) -> None:
+        class Writer(Component):
+            name = "writer"
+            requires = {"seed"}
+            provides = {"writer_out"}
+            finalizes_from = {"seed"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["writer_out"] = 1.0
+
+            def finalize_step(self, ctx) -> None:
+                finalize_body(ctx)
+
+        twin = Twin()
+        twin.add(Writer())
+        twin.step({"seed": 1.0})
+
+    def test_setitem_raises(self) -> None:
+        """Assigning a key during finalize is rejected."""
+
+        def write(ctx):
+            ctx["sneaky"] = 1.0
+
+        with pytest.raises(TypeError, match="does not support item assignment"):
+            self._run(write)
+
+    def test_delitem_raises(self) -> None:
+        """Deleting a key during finalize is rejected."""
+
+        def delete(ctx):
+            del ctx["seed"]
+
+        with pytest.raises(TypeError, match="does not support item deletion"):
+            self._run(delete)
+
+    def test_the_underlying_context_is_unchanged(self) -> None:
+        """A blocked write leaves no trace in the real context."""
+        twin = Twin()
+        captured: list = []
+
+        class Peek(Component):
+            name = "peek"
+            requires = {"seed"}
+            provides = {"peek_out"}
+            finalizes_from = {"seed"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["peek_out"] = 1.0
+
+            def finalize_step(self, ctx) -> None:
+                captured.append(dict(ctx))
+
+        twin.add(Peek())
+        ctx = twin.step({"seed": 1.0})
+
+        assert "sneaky" not in ctx
+        assert captured == [{"seed": 1.0, "peek_out": 1.0}]
+
+    def test_reads_still_work(self) -> None:
+        """Reading is unaffected -- the view is a Mapping."""
+        captured: list = []
+
+        def body(ctx):
+            captured.append((ctx["seed"], "seed" in ctx, len(ctx) > 0))
+
+        self._run(body)
+        assert captured == [(1.0, True, True)]
+
+
+class TestComponentOwnedHistory:
+    """A component may keep as much history as its scheme needs."""
+
+    def test_multi_level_history(self) -> None:
+        """A BDF-style component retains several past values."""
+
+        class HistoryKeeper(Component):
+            def __init__(self, depth: int) -> None:
+                self.history: list[float] = []
+                self._depth = depth
+
+            name = "history_keeper"
+            requires = set()
+            provides = {"levels"}
+            finalizes_from = {"driver_out"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["levels"] = float(len(self.history))
+
+            def finalize_step(self, ctx) -> None:
+                self.history.append(ctx["driver_out"])
+                del self.history[: -self._depth]
+
+        keeper = HistoryKeeper(depth=3)
+        twin = Twin()
+        twin.add_all([Driver(), keeper])
+
+        for value in (1.0, 2.0, 3.0, 4.0, 5.0):
+            twin.step({"seed": value})
+
+        assert keeper.history == [6.0, 8.0, 10.0]
+
+    def test_history_depth_is_invisible_to_the_graph(self) -> None:
+        """Keeping more history does not change the resolved plan."""
+
+        class Deep(Component):
+            def __init__(self) -> None:
+                self.history: list[float] = []
+
+            name = "deep"
+            requires = set()
+            provides = {"deep_out"}
+            finalizes_from = {"driver_out"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["deep_out"] = 0.0
+
+            def finalize_step(self, ctx) -> None:
+                self.history.append(ctx["driver_out"])
+
+        twin = Twin()
+        twin.add_all([Driver(), Deep()])
+
+        plan = twin.validate({"seed": 1.0})
+
+        assert [step.name for step in plan] == ["deep", "driver"]

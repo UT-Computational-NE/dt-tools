@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import warnings
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from dt_tools.core.component import Component
@@ -229,6 +230,8 @@ class Twin:
         3. Executes each component (or iterates coupled groups) in order
         4. Returns the final context
 
+        It does *not* advance component state; use :meth:`step` for that.
+
         Args:
             inputs: Optional additional inputs to merge with initial_data.
                    These take precedence over initial_data for duplicate keys.
@@ -259,6 +262,43 @@ class Twin:
                 step.execute(ctx)
 
         return ctx
+
+    def step(self, inputs: dict[str, Any] | None = None) -> Context:
+        """Run one time step: execute the plan, then advance component state.
+
+        Equivalent to :meth:`run` followed by a call to
+        ``finalize_step`` on every component.  Call it repeatedly to march
+        a model through time; each call resolves and executes exactly as
+        :meth:`run` does, and components carry their own state across calls.
+
+        :meth:`run` deliberately does *not* finalize, so it stays usable for
+        evaluating a model without advancing it.
+
+        Args:
+            inputs: Optional additional inputs, as for :meth:`run`.
+
+        Returns:
+            The context after the plan has run.  Note that state advanced
+            during finalization lives inside the components, not here.
+
+        Raises:
+            ResolutionError: If dependency resolution fails.
+            ConvergenceError: If a coupled group does not converge.
+        """
+        ctx = self.run(inputs)
+        self._finalize(ctx)
+        return ctx
+
+    def _finalize(self, ctx: Context) -> None:
+        """Call finalize_step on every component with a read-only context.
+
+        The order is unspecified by contract.  Handing each component a
+        read-only view is what makes that safe: no component can write, so
+        none can observe another's finalization.
+        """
+        view = MappingProxyType(ctx.data)
+        for component in self.components:
+            component.finalize_step(view)
 
     def _iterate_coupled_group(
         self, group: CoupledGroup, ctx: Context

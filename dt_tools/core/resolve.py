@@ -47,6 +47,34 @@ class MissingKeysError(ResolutionError):
 
 
 @dataclass
+class MissingFinalizeKeysError(ResolutionError):
+    """Raised when a finalize_step reads a key the step never produces.
+
+    Unlike a missing *required* key this cannot be caught by ordering --
+    finalize_step runs after everything else -- so the only question is
+    whether the key exists at all by then.
+
+    Attributes:
+        missing: Mapping from missing key to the component names whose
+            finalize_step declares it.
+    """
+
+    missing: dict[str, list[str]]
+
+    def __str__(self) -> str:
+        lines = ["Keys read by finalize_step that nothing provides:"]
+        for key, components in sorted(self.missing.items()):
+            comp_list = ", ".join(sorted(components))
+            lines.append(
+                f"  - Key '{key}' is in finalizes_from of: {comp_list}"
+            )
+        lines.append(
+            "  Provide it from a component, or supply it as an initial value."
+        )
+        return "\n".join(lines)
+
+
+@dataclass
 class CollisionError(ResolutionError):
     """Raised when multiple components provide the same key.
 
@@ -264,6 +292,10 @@ class DependencyResolver:
         # Check for missing keys
         self._check_missing_keys(components, key_provider)
 
+        # Check finalize-time reads.  These deliberately create no edges
+        # below, so this is the only place they are validated.
+        self._check_finalize_keys(components, key_provider)
+
         # Build dependency graph: comp_name -> set of comp_names it depends on
         dependencies: dict[str, set[str]] = {}
         for comp in components:
@@ -278,6 +310,8 @@ class DependencyResolver:
                     # dependency.  Do not "simplify" this by skipping keys in
                     # initial_keys -- that would defeat all cycle detection.
                     deps.add(key_provider[key])
+            # comp.finalizes_from is deliberately absent here: those keys are
+            # read after the plan has run, so they cannot constrain order.
             dependencies[comp.name] = deps
 
         # Detect SCCs via Tarjan's algorithm
@@ -373,6 +407,33 @@ class DependencyResolver:
 
         if missing:
             raise MissingKeysError(missing=missing)
+
+    def _check_finalize_keys(
+        self, components: list[Component], key_provider: dict[str, str]
+    ) -> None:
+        """Check that every finalize_step read is satisfiable.
+
+        ``finalizes_from`` creates no ordering constraint, so the only
+        failure mode is a key that never exists at all.  Catching it here
+        turns a silently stale read into a resolve-time error.
+
+        Args:
+            components: List of components to check.
+            key_provider: Mapping from key to provider component name.
+
+        Raises:
+            MissingFinalizeKeysError: If any declared key is never produced.
+        """
+        available = set(key_provider.keys()) | self.initial_keys
+        missing: dict[str, list[str]] = {}
+
+        for comp in components:
+            for key in comp.finalizes_from:
+                if key not in available:
+                    missing.setdefault(key, []).append(comp.name)
+
+        if missing:
+            raise MissingFinalizeKeysError(missing=missing)
 
     def _check_initial_guesses(
         self, steps: list[ExecutionStep]
