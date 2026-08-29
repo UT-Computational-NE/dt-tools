@@ -14,8 +14,9 @@ It detects and reports:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeAlias, Union
 
 if TYPE_CHECKING:
     from dt_tools.core.component import Component
@@ -69,9 +70,14 @@ class MissingInitialGuessError(ResolutionError):
 
     Attributes:
         missing: Mapping from missing key to the coupled group component names.
+        group_keys: Mapping from missing key to every context key the coupled
+            group exchanges internally.  Used to make the message actionable,
+            since which back-edge becomes the feedback key is an internal
+            detail of the resolver.
     """
 
     missing: dict[str, list[str]]
+    group_keys: dict[str, set[str]] = field(default_factory=dict)
 
     def __str__(self) -> str:
         lines = ["Missing initial guesses for coupled feedback keys:"]
@@ -80,6 +86,13 @@ class MissingInitialGuessError(ResolutionError):
             lines.append(
                 f"  - Key '{key}' is a feedback key in coupled group: [{comp_list}]"
             )
+            exchanged = self.group_keys.get(key)
+            if exchanged:
+                key_list = ", ".join(sorted(exchanged))
+                lines.append(
+                    f"    Seed ctx['{key}'] before running; the group "
+                    f"internally exchanges {{{key_list}}}."
+                )
         return "\n".join(lines)
 
 
@@ -141,7 +154,7 @@ class CoupledGroup:
 # Type alias for the execution plan
 # ---------------------------------------------------------------------------
 
-ExecutionStep = "Component | CoupledGroup"
+ExecutionStep: TypeAlias = Union["Component", "CoupledGroup"]
 
 
 # ---------------------------------------------------------------------------
@@ -154,9 +167,22 @@ class DependencyResolver:
     """Resolves component execution order based on requires/provides.
 
     The resolver uses Tarjan's algorithm to detect strongly connected
-    components (cycles).  Single-node SCCs are regular components;
-    multi-node SCCs become ``CoupledGroup`` objects.  The condensed
-    DAG is then topologically sorted via Kahn's algorithm.
+    components (cycles).  A single-node SCC is a regular component unless
+    it has a self-edge (a component requiring a key it also provides),
+    which is a one-node cycle; that and every multi-node SCC becomes a
+    ``CoupledGroup``.  The condensed DAG is then topologically sorted via
+    Kahn's algorithm.
+
+    Feedback keys and initial guesses:
+        For a coupled group, the resolver breaks the cycle at whichever
+        back-edge its depth-first traversal reaches last, and the keys on
+        that edge become the group's ``feedback_keys`` -- the keys needing
+        an initial guess in the context.  Which edge that is depends on the
+        alphabetical order of component names, not on the order components
+        were added, so it is stable and reproducible but *not* generally
+        predictable from the model alone.  Seeding a different key of the
+        same cycle will not satisfy the check; ``MissingInitialGuessError``
+        names the key to seed and lists every key the group exchanges.
 
     Attributes:
         initial_keys: Keys available in the context before any component runs.
@@ -216,8 +242,14 @@ class DependencyResolver:
             deps = set()
             for key in comp.requires:
                 if key in key_provider:
+                    # An edge is added whenever the key has a provider, even if
+                    # the key is also in initial_keys.  This is deliberate: it
+                    # is what closes the loop for coupled components, letting
+                    # _find_sccs detect the cycle.  An initial value is an
+                    # *initial guess* for such a key, not a substitute for the
+                    # dependency.  Do not "simplify" this by skipping keys in
+                    # initial_keys -- that would defeat all cycle detection.
                     deps.add(key_provider[key])
-                # Keys in initial_keys don't create dependencies
             dependencies[comp.name] = deps
 
         # Detect SCCs via Tarjan's algorithm
@@ -233,7 +265,12 @@ class DependencyResolver:
             for name in scc:
                 scc_id[name] = idx
 
-            if len(scc) == 1:
+            # A single-node SCC is a plain component *unless* it has a
+            # self-edge -- a component that requires a key it also provides is
+            # a genuine one-node cycle and must be iterated to convergence.
+            self_coupled = len(scc) == 1 and scc[0] in dependencies[scc[0]]
+
+            if len(scc) == 1 and not self_coupled:
                 scc_steps.append(comp_by_name[scc[0]])
             else:
                 group = self._build_coupled_group(
@@ -318,20 +355,25 @@ class DependencyResolver:
         # provided by a preceding step.
         available = set(self.initial_keys)
         missing: dict[str, list[str]] = {}
+        group_keys: dict[str, set[str]] = {}
 
         for step in steps:
             if isinstance(step, CoupledGroup):
+                # Every key the group exchanges internally, for the error message
+                exchanged: set[str] = set()
+                for comp in step.components:
+                    exchanged |= comp.provides
                 for key in sorted(step.feedback_keys):
                     if key not in available:
                         missing[key] = [c.name for c in step.components]
+                        group_keys[key] = exchanged
                 # After the group runs, it provides all its component keys
-                for comp in step.components:
-                    available |= comp.provides
+                available |= exchanged
             else:
                 available |= step.provides
 
         if missing:
-            raise MissingInitialGuessError(missing=missing)
+            raise MissingInitialGuessError(missing=missing, group_keys=group_keys)
 
     # ------------------------------------------------------------------
     # SCC detection — Tarjan's algorithm
@@ -345,40 +387,68 @@ class DependencyResolver:
         Returns SCCs in *reverse* topological order (dependencies before
         dependents) — each SCC is a list of component names.
         """
-        index_counter = [0]
+        index_counter = 0
         stack: list[str] = []
         on_stack: set[str] = set()
         index: dict[str, int] = {}
         lowlink: dict[str, int] = {}
         sccs: list[list[str]] = []
 
-        def strongconnect(node: str) -> None:
-            index[node] = index_counter[0]
-            lowlink[node] = index_counter[0]
-            index_counter[0] += 1
-            stack.append(node)
-            on_stack.add(node)
+        # Iterative rather than recursive: a deep dependency chain would
+        # otherwise exhaust the interpreter stack (RecursionError at ~1.5k
+        # components).  Each frame holds the node plus an iterator over its
+        # not-yet-descended dependencies, so a frame can be resumed exactly
+        # where the recursive call would have returned.
+        for root in sorted(dependencies):
+            if root in index:
+                continue
 
-            for dep in sorted(dependencies.get(node, set())):
-                if dep not in index:
-                    strongconnect(dep)
-                    lowlink[node] = min(lowlink[node], lowlink[dep])
-                elif dep in on_stack:
-                    lowlink[node] = min(lowlink[node], index[dep])
+            index[root] = lowlink[root] = index_counter
+            index_counter += 1
+            stack.append(root)
+            on_stack.add(root)
+            work: list[tuple[str, Iterator[str]]] = [
+                (root, iter(sorted(dependencies.get(root, set()))))
+            ]
 
-            if lowlink[node] == index[node]:
-                scc: list[str] = []
-                while True:
-                    w = stack.pop()
-                    on_stack.remove(w)
-                    scc.append(w)
-                    if w == node:
+            while work:
+                node, children = work[-1]
+
+                # Descend into the first unvisited dependency, if any.
+                descended = False
+                for dep in children:
+                    if dep not in index:
+                        index[dep] = lowlink[dep] = index_counter
+                        index_counter += 1
+                        stack.append(dep)
+                        on_stack.add(dep)
+                        work.append(
+                            (dep, iter(sorted(dependencies.get(dep, set()))))
+                        )
+                        descended = True
                         break
-                sccs.append(sorted(scc))  # sort for determinism
+                    if dep in on_stack:
+                        lowlink[node] = min(lowlink[node], index[dep])
+                if descended:
+                    continue
 
-        for node in sorted(dependencies):
-            if node not in index:
-                strongconnect(node)
+                # Dependencies exhausted -- this is where the recursive call
+                # would return.
+                work.pop()
+
+                if lowlink[node] == index[node]:
+                    scc: list[str] = []
+                    while True:
+                        w = stack.pop()
+                        on_stack.remove(w)
+                        scc.append(w)
+                        if w == node:
+                            break
+                    sccs.append(sorted(scc))  # sort for determinism
+
+                if work:
+                    parent = work[-1][0]
+                    lowlink[parent] = min(lowlink[parent], lowlink[node])
 
         return sccs
 
@@ -434,16 +504,31 @@ class DependencyResolver:
         visited: set[str] = set()
         order: list[str] = []
 
-        def dfs(node: str) -> None:
-            if node in visited:
-                return
-            visited.add(node)
-            for dep in sorted(deps.get(node, set())):
-                dfs(dep)
-            order.append(node)
+        # Iterative post-order DFS -- see _find_sccs for why this is not
+        # recursive.  Produces the same ordering as the recursive form.
+        for root in sorted(deps):
+            if root in visited:
+                continue
+            visited.add(root)
+            work: list[tuple[str, Iterator[str]]] = [
+                (root, iter(sorted(deps.get(root, set()))))
+            ]
 
-        for node in sorted(deps):
-            dfs(node)
+            while work:
+                node, children = work[-1]
+
+                descended = False
+                for dep in children:
+                    if dep not in visited:
+                        visited.add(dep)
+                        work.append((dep, iter(sorted(deps.get(dep, set())))))
+                        descended = True
+                        break
+                if descended:
+                    continue
+
+                work.pop()
+                order.append(node)
 
         # order is reverse-post-order of DFS → a valid topological order
         # for the acyclic edges.
@@ -488,7 +573,16 @@ class DependencyResolver:
                     ready.append(dependent)
             ready.sort()
 
-        return result
+        if len(result) != len(deps):
+            # Unreachable: the condensed graph is a DAG by construction, since
+            # every cycle has already been collapsed into a single SCC node.
+            # Raise rather than return a partial plan -- silently dropping
+            # components would corrupt results instead of failing.
+            unprocessed = sorted(set(deps) - set(result))
+            raise ResolutionError(
+                "Internal error: condensed dependency graph is cyclic; "
+                f"{len(unprocessed)} step(s) could not be ordered "
+                f"(indices: {unprocessed})"
+            )
 
-        # Fallback: return sorted list of unprocessed nodes
-        return sorted(unprocessed)
+        return result

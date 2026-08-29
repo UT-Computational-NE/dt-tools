@@ -71,6 +71,19 @@ class Twin:
     max_iterations: int = 100
     tolerance: float = 1e-6
 
+    def __post_init__(self) -> None:
+        """Validate the convergence settings.
+
+        Raises:
+            ValueError: If *max_iterations* < 1 or *tolerance* <= 0.
+        """
+        if self.max_iterations < 1:
+            raise ValueError(
+                f"max_iterations must be >= 1, got {self.max_iterations}"
+            )
+        if self.tolerance <= 0:
+            raise ValueError(f"tolerance must be > 0, got {self.tolerance}")
+
     def add(self, component: Component) -> "Twin":
         """Add a component to the twin.
 
@@ -173,7 +186,8 @@ class Twin:
             ConvergenceError: If convergence is not achieved within
                 *max_iterations*.
         """
-        for iteration in range(1, self.max_iterations + 1):
+        residual = math.inf  # guard: __post_init__ keeps the loop non-empty
+        for _iteration in range(1, self.max_iterations + 1):
             # Snapshot feedback-key values before the sweep
             old_values = {key: ctx[key] for key in group.feedback_keys}
 

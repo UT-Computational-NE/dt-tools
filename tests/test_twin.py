@@ -646,3 +646,164 @@ class TestContext:
 
         with pytest.raises(KeyError):
             _ = ctx["nonexistent"]
+
+
+# --- Regression: convergence settings validation ---
+
+
+class TestIterationSettings:
+    """Twin validates its convergence settings up front."""
+
+    @pytest.mark.parametrize("max_iterations", [0, -1, -100])
+    def test_invalid_max_iterations(self, max_iterations: int) -> None:
+        """max_iterations below 1 is rejected at construction."""
+        with pytest.raises(ValueError, match="max_iterations"):
+            Twin(max_iterations=max_iterations)
+
+    @pytest.mark.parametrize("tolerance", [0, 0.0, -1e-9, -1.0])
+    def test_invalid_tolerance(self, tolerance: float) -> None:
+        """A non-positive tolerance is rejected at construction."""
+        with pytest.raises(ValueError, match="tolerance"):
+            Twin(tolerance=tolerance)
+
+    def test_valid_settings_accepted(self) -> None:
+        """Boundary-valid settings construct fine."""
+        twin = Twin(max_iterations=1, tolerance=1e-12)
+
+        assert twin.max_iterations == 1
+        assert twin.tolerance == 1e-12
+
+    def test_defaults_are_valid(self) -> None:
+        """The default Twin constructs without complaint."""
+        twin = Twin()
+
+        assert twin.max_iterations == 100
+        assert twin.tolerance == 1e-6
+
+
+# --- Regression: self-coupled component execution ---
+
+
+class SqrtNewton(Component):
+    """Newton iteration for sqrt(4); requires and provides the same key."""
+
+    @property
+    def name(self) -> str:
+        return "sqrt_newton"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"v"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"v"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["v"] = (ctx["v"] + 4 / ctx["v"]) / 2
+
+
+class TestSelfCoupledExecution:
+    """A self-dependent component must be iterated, not run once."""
+
+    def test_self_loop_converges(self) -> None:
+        """The Newton iteration reaches its fixed point, not one step of it."""
+        twin = Twin()
+        twin.add(SqrtNewton())
+
+        result = twin.run({"v": 1.0})
+
+        assert result["v"] == pytest.approx(2.0)
+
+    def test_self_loop_resolves_to_coupled_group(self) -> None:
+        """validate reports the self-loop as a coupled group."""
+        twin = Twin()
+        twin.add(SqrtNewton())
+
+        plan = twin.validate({"v": 1.0})
+
+        assert len(plan) == 1
+        assert isinstance(plan[0], CoupledGroup)
+        assert plan[0].feedback_keys == {"v"}
+
+    def test_self_loop_without_seed_raises(self) -> None:
+        """A self-loop needs an initial guess like any other feedback key."""
+        twin = Twin()
+        twin.add(SqrtNewton())
+
+        with pytest.raises(MissingInitialGuessError):
+            twin.run()
+
+    def test_non_converging_self_loop_raises(self) -> None:
+        """A diverging self-loop reports ConvergenceError, not a wrong answer."""
+
+        class Diverge(Component):
+            @property
+            def name(self) -> str:
+                return "diverge"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"w"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"w"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["w"] = ctx["w"] * 2 + 1
+
+        twin = Twin(max_iterations=5)
+        twin.add(Diverge())
+
+        with pytest.raises(ConvergenceError):
+            twin.run({"w": 1.0})
+
+
+class TestContextDunders:
+    """Context's remaining dict-like protocol methods."""
+
+    def test_delitem_missing_key_raises(self) -> None:
+        """Deleting an absent key raises KeyError."""
+        ctx = Context()
+
+        with pytest.raises(KeyError):
+            del ctx["nope"]
+
+    def test_contains(self) -> None:
+        """__contains__ reflects present and absent keys."""
+        ctx = Context()
+        ctx["present"] = 1
+
+        assert "present" in ctx
+        assert "absent" not in ctx
+
+    def test_len_tracks_size(self) -> None:
+        """__len__ follows insertions and deletions."""
+        ctx = Context()
+        assert len(ctx) == 0
+
+        ctx.update({"a": 1, "b": 2})
+        assert len(ctx) == 2
+
+        del ctx["a"]
+        assert len(ctx) == 1
+
+    def test_repr_shows_data(self) -> None:
+        """__repr__ includes the underlying mapping."""
+        ctx = Context()
+        ctx["temperature"] = 300.0
+
+        text = repr(ctx)
+        assert text.startswith("Context(")
+        assert "temperature" in text
+
+    def test_overwrite_replaces_value(self) -> None:
+        """__setitem__ on an existing key replaces rather than appends."""
+        ctx = Context()
+        ctx["k"] = 1
+        ctx["k"] = 2
+
+        assert ctx["k"] == 2
+        assert len(ctx) == 1
+

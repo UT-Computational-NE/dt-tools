@@ -74,6 +74,38 @@ def _resolve_plan(
     return plan, components
 
 
+def _feedback_edges(
+    plan: list[ExecutionStep],
+    edges: list[tuple[str, str, str]],
+) -> set[tuple[str, str, str]]:
+    """Identify which edges are feedback edges of a coupled group.
+
+    An edge is a feedback edge only when both endpoints are in the same
+    coupled group *and* the key it carries is one of that group's
+    ``feedback_keys``.  Other intra-group edges are ordinary forward edges
+    within the group's Gauss-Seidel sweep.
+
+    Args:
+        plan: Resolved execution plan.
+        edges: Edge list from :func:`_build_edges`.
+
+    Returns:
+        Set of (source_name, target_name, key) triples.
+    """
+    feedback: set[tuple[str, str, str]] = set()
+    for step in plan:
+        if isinstance(step, CoupledGroup):
+            group_names = set(step.names)
+            for src, dst, key in edges:
+                if (
+                    src in group_names
+                    and dst in group_names
+                    and key in step.feedback_keys
+                ):
+                    feedback.add((src, dst, key))
+    return feedback
+
+
 def _coupled_sets(plan: list[ExecutionStep]) -> dict[str, int]:
     """Map component name → coupled-group index (0-based) for grouped comps."""
     mapping: dict[str, int] = {}
@@ -112,7 +144,7 @@ def print_graph(
 
     plan, components = _resolve_plan(twin_or_steps, inputs)
     _, _, edges = _build_edges(components)
-    coupled = _coupled_sets(plan)
+    feedback = _feedback_edges(plan, edges)
 
     # Build adjacency for display
     outgoing: dict[str, list[tuple[str, str]]] = {}
@@ -136,13 +168,13 @@ def print_graph(
             )
             for comp in step.components:
                 _append_component_lines(
-                    lines, comp, outgoing, coupled, step_num, prefix="│  "
+                    lines, comp, outgoing, feedback, step_num, prefix="│  "
                 )
             lines.append("└─────────────────────────────────────────────────")
         else:
             step_num += 1
             _append_component_lines(
-                lines, step, outgoing, coupled, step_num, prefix=""
+                lines, step, outgoing, feedback, step_num, prefix=""
             )
 
     text = "\n".join(lines)
@@ -154,7 +186,7 @@ def _append_component_lines(
     lines: list[str],
     comp: Component,
     outgoing: dict[str, list[tuple[str, str]]],
-    coupled: dict[str, int],
+    feedback: set[tuple[str, str, str]],
     step_num: int,
     prefix: str,
 ) -> None:
@@ -170,7 +202,7 @@ def _append_component_lines(
 
     targets = outgoing.get(comp.name, [])
     for dst, key in sorted(targets):
-        tag = " (feedback)" if dst in coupled and comp.name in coupled else ""
+        tag = " (feedback)" if (comp.name, dst, key) in feedback else ""
         lines.append(f"{prefix}    ──({key})──▶ {dst}{tag}")
 
 
@@ -216,18 +248,11 @@ def plot_graph(
     _, _, edges = _build_edges(components)
     coupled = _coupled_sets(plan)
 
-    # Identify feedback edges
-    feedback_edges: set[tuple[str, str]] = set()
-    for step in plan:
-        if isinstance(step, CoupledGroup):
-            group_names = set(step.names)
-            for src, dst, key in edges:
-                if (
-                    src in group_names
-                    and dst in group_names
-                    and key in step.feedback_keys
-                ):
-                    feedback_edges.add((src, dst))
+    # Identify feedback edges, collapsing (src, dst, key) triples to the
+    # (src, dst) pairs networkx draws.
+    feedback_edges: set[tuple[str, str]] = {
+        (src, dst) for src, dst, _key in _feedback_edges(plan, edges)
+    }
 
     # Build networkx DiGraph
     G = nx.DiGraph()
