@@ -156,4 +156,6 @@ package.
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+Copyright 2026 The University of Texas at Austin.
+
+Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE).

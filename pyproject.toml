@@ -11,7 +11,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
-    {name = "Veracity Nuclear"}
+    {name = "The University of Texas at Austin"}
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
