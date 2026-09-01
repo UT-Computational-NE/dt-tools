@@ -253,7 +253,7 @@ def plot_graph(  # pylint: disable=too-many-locals
     }
 
     # Build networkx DiGraph
-    G = nx.DiGraph()  # pylint: disable=invalid-name  # networkx convention
+    G = nx.DiGraph()
     for c in components:
         G.add_node(c.name)
     edge_labels: dict[tuple[str, str], str] = {}
