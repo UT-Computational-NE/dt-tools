@@ -1,0 +1,222 @@
+"""The dt_tools component wrapping a fuel pin."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any, Mapping
+
+from dt_tools.components.thermal.pin import FuelPin
+from dt_tools.core.component import Component
+
+try:
+    import numpy as np
+except ImportError as exc:  # pragma: no cover - exercised by install shape
+    raise ImportError(
+        "dt_tools.components requires numpy. Install it with:  "
+        "pip install dt_tools[physics]"
+    ) from exc
+
+
+__all__ = ["FuelTemperature"]
+
+
+class FuelTemperature(Component):
+    """Pin temperatures for the rest of the twin, from the power it sees.
+
+    Publishes the reductions a reactor model actually consumes -- an
+    average fuel temperature for the reactivity feedback, a centreline
+    temperature for the safety limit, a clad surface temperature for the
+    thermal-hydraulics -- and keeps the radial profile private, in the
+    component, as the state it carries between steps.
+
+    Two modes.  In the default transient mode each step is one
+    implicit-Euler step from the committed profile, so the pin has thermal
+    inertia and lags a power change.  With ``steady_state=True`` every step
+    solves the steady problem instead, which is what a slow manoeuvre or an
+    initialisation wants.
+
+    The two-phase split works as it does for any stateful component:
+    ``execute`` solves from the *committed* profile and writes its outputs
+    without touching that profile, so repeating a Gauss-Seidel sweep at the
+    same power gives the same answer; ``finalize_step`` commits.  The solve
+    is memoised on the power and step size it was called with, so the
+    commit reuses the last sweep's work rather than repeating it -- and a
+    memo miss merely costs a re-solve, it cannot give a wrong answer.
+
+    Example:
+        >>> from dt_tools.components import FuelTemperature, triga_pin
+        >>> fuel = FuelTemperature(triga_pin()).initialise(power=1.0e5)
+        >>> twin.add(fuel)
+
+    Args:
+        pin: The meshed pin to solve.
+        steady_state: Solve the steady problem each step instead of
+            marching in time.
+        power_key: Context key holding the total power, W.
+        dt_key: Context key holding the step size, s.  Unused when
+            *steady_state*.
+        prefix: Prepended to every published key, to disambiguate more than
+            one pin in a model.
+        profile_key: Publish the whole radial profile under this key as
+            well.  None keeps it private.
+    """
+
+    def __init__(
+        self,
+        pin: FuelPin,
+        *,
+        steady_state: bool = False,
+        power_key: str = "power",
+        dt_key: str = "dt",
+        prefix: str = "",
+        profile_key: str | None = None,
+    ) -> None:
+        self.pin = pin
+        self.steady_state = bool(steady_state)
+        self.power_key = power_key
+        self.dt_key = dt_key
+        self.prefix = prefix
+        self.profile_key = profile_key
+        self._temperature = np.full(pin.cells, pin.coolant_temperature)
+        self._memo_key: tuple[float, float | None] | None = None
+        self._memo: np.ndarray | None = None
+
+        if not pin.heated_layer_names:
+            raise ValueError(
+                "this pin has no heat-generating layer, so there is no fuel "
+                "temperature to report; mark one Layer generates_heat=True"
+            )
+
+    # -- Component contract ------------------------------------------
+
+    @property
+    def name(self) -> str:
+        """Component name, prefixed if the model holds more than one pin."""
+        return f"{self.prefix}fuel_temperature"
+
+    @property
+    def requires(self) -> set[str]:
+        """The power, and the step size unless solving steady state."""
+        keys = {self.power_key}
+        if not self.steady_state:
+            keys.add(self.dt_key)
+        return keys
+
+    @property
+    def provides(self) -> set[str]:
+        """The published reductions, and the profile if asked for."""
+        keys = {
+            f"{self.prefix}{suffix}"
+            for suffix in (
+                "fuel_temp",
+                "fuel_centreline_temp",
+                "fuel_surface_temp",
+                "clad_temp",
+                "clad_surface_temp",
+            )
+        }
+        if self.profile_key is not None:
+            keys.add(self.profile_key)
+        return keys
+
+    def execute(self, ctx: Any) -> None:
+        """Solve for this step's profile and publish its reductions.
+
+        Reads the committed profile without changing it, so a repeated
+        sweep at the same power returns the same temperatures.
+        """
+        temperature = self._solve(ctx)
+        self._publish(ctx, temperature)
+
+    def finalize_step(self, ctx: Mapping[str, Any]) -> None:
+        """Commit the converged profile as the state for the next step."""
+        self._temperature = self._solve(ctx)
+        # Cleared so the next step cannot reuse this step's result even if
+        # the power and step size happen to repeat.
+        self._memo_key = None
+        self._memo = None
+
+    # -- Solving ------------------------------------------------------
+
+    def _solve(self, ctx: Mapping[str, Any]) -> np.ndarray:
+        """Solve, reusing the last identical call within this step."""
+        power = float(ctx[self.power_key])
+        dt = None if self.steady_state else float(ctx[self.dt_key])
+        key = (power, dt)
+        if self._memo_key != key or self._memo is None:
+            if self.steady_state:
+                result = self.pin.solve(power, guess=self._temperature)
+            else:
+                result = self.pin.solve(power, self._temperature, dt)
+            self._memo_key = key
+            self._memo = result
+        return self._memo
+
+    def _publish(self, ctx: Any, temperature: np.ndarray) -> None:
+        """Write the reductions into the context."""
+        pin = self.pin
+        heated = pin.heated
+        ctx[f"{self.prefix}fuel_temp"] = pin.average(
+            temperature, heated_only=True
+        )
+        ctx[f"{self.prefix}fuel_centreline_temp"] = float(temperature.max())
+        ctx[f"{self.prefix}fuel_surface_temp"] = float(
+            temperature[np.flatnonzero(heated)[-1]]
+        )
+        ctx[f"{self.prefix}clad_temp"] = pin.average(
+            temperature, pin.layer_names[-1]
+        )
+        ctx[f"{self.prefix}clad_surface_temp"] = pin.wall_temperature(
+            temperature, float(ctx[self.power_key])
+        )
+        if self.profile_key is not None:
+            ctx[self.profile_key] = temperature.copy()
+
+    # -- State --------------------------------------------------------
+
+    @property
+    def profile(self) -> np.ndarray:
+        """A copy of the committed radial profile, K."""
+        return self._temperature.copy()
+
+    def initialise(self, power: float) -> "FuelTemperature":
+        """Commit the steady-state profile at *power*.
+
+        A twin started from a uniform coolant temperature spends its first
+        seconds heating up, and that transient swamps whatever is being
+        studied.  Starting from the steady state at the initial power avoids
+        it.
+
+        Args:
+            power: Total power to equilibrate against, W.
+
+        Returns:
+            Self, for chaining.
+        """
+        self._temperature = self.pin.solve(power, guess=self._temperature)
+        self._memo_key = None
+        self._memo = None
+        return self
+
+    def set_profile(self, temperature: Sequence[float]) -> "FuelTemperature":
+        """Replace the committed profile, for a restart.
+
+        Args:
+            temperature: One entry per mesh cell, K.
+
+        Returns:
+            Self, for chaining.
+
+        Raises:
+            ValueError: If the length does not match the mesh.
+        """
+        values = np.asarray(temperature, dtype=float).ravel()
+        if values.size != self.pin.cells:
+            raise ValueError(
+                f"profile has {values.size} entries but the mesh has "
+                f"{self.pin.cells} cells"
+            )
+        self._temperature = values.copy()
+        self._memo_key = None
+        self._memo = None
+        return self

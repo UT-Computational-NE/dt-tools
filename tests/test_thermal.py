@@ -1,0 +1,896 @@
+"""Tests for the fuel-pin thermal solver."""
+
+import math
+
+import numpy as np
+import pytest
+
+from dt_tools import Twin
+from dt_tools.components import (
+    FuelPin,
+    FuelTemperature,
+    Gap,
+    Layer,
+    Material,
+    ThermalConvergenceError,
+    triga_clad,
+    triga_fuel,
+    triga_pin,
+    triga_surface_htc,
+    triga_zirconium,
+)
+from dt_tools.components.thermal import (
+    Function,
+    Polynomial,
+    Tabulated,
+    as_property,
+)
+from dt_tools.components.thermal.pin import _solve_tridiagonal
+
+
+# --- Analytical reference cases --------------------------------------
+
+R_OUTER, LENGTH, K, HTC, T_COOL, Q = 0.01, 1.0, 10.0, 1000.0, 300.0, 1.0e6
+POWER = Q * math.pi * R_OUTER**2 * LENGTH
+
+
+def uniform_material(conductivity=K, heat_capacity=2.0e6):
+    """A material with no temperature dependence, for exact comparisons."""
+    return Material("uniform", conductivity, heat_capacity)
+
+
+def solid_pin(cells=20, **kwargs):
+    """Solid heated cylinder with a convective surface."""
+    settings = {
+        "length": LENGTH,
+        "coolant_temperature": T_COOL,
+        "surface_htc": HTC,
+    }
+    settings.update(kwargs)
+    return FuelPin(
+        [Layer(uniform_material(), R_OUTER, cells, generates_heat=True)],
+        **settings,
+    )
+
+
+def exact_solid(r):
+    """T(r) = T_c + QR/(2h) + Q(R^2 - r^2)/(4k)."""
+    return T_COOL + Q * R_OUTER / (2 * HTC) + Q * (R_OUTER**2 - r**2) / (4 * K)
+
+
+class TestAnalyticalSolidCylinder:
+    """Against the closed form for a uniformly heated cylinder."""
+
+    def test_converges_at_second_order(self) -> None:
+        """Halving the cell width must quarter the error."""
+        errors = []
+        for cells in (10, 20, 40, 80):
+            pin = solid_pin(cells)
+            profile = pin.solve(POWER)
+            centres = (pin.r_in + pin.r_out) / 2
+            errors.append(float(np.abs(profile - exact_solid(centres)).max()))
+
+        for coarse, fine in zip(errors, errors[1:]):
+            assert coarse / fine == pytest.approx(4.0, rel=0.05)
+
+    def test_centreline_and_surface_drops_match(self) -> None:
+        """Both ends of the profile match the closed form on a fine mesh."""
+        pin = solid_pin(200)
+        profile = pin.solve(POWER)
+        centres = (pin.r_in + pin.r_out) / 2
+        assert profile[0] == pytest.approx(exact_solid(centres[0]), rel=1e-6)
+        assert pin.wall_temperature(profile, POWER) == pytest.approx(
+            exact_solid(R_OUTER), rel=1e-9
+        )
+
+    def test_wall_temperature_is_exact_at_any_mesh(self) -> None:
+        """Recovered from the heat flow, so it does not depend on the mesh."""
+        for cells in (2, 10, 100):
+            pin = solid_pin(cells)
+            wall = pin.wall_temperature(pin.solve(POWER), POWER)
+            assert wall == pytest.approx(exact_solid(R_OUTER), rel=1e-9)
+
+    def test_doubling_power_doubles_every_temperature_rise(self) -> None:
+        """With constant properties the problem is linear."""
+        pin = solid_pin(40)
+        single = pin.solve(POWER) - T_COOL
+        double = pin.solve(2 * POWER) - T_COOL
+        assert double == pytest.approx(2 * single, rel=1e-9)
+
+    def test_zero_power_sits_at_the_coolant_temperature(self) -> None:
+        """With no source the whole pin is isothermal at the coolant."""
+        pin = solid_pin(20)
+        assert pin.solve(0.0) == pytest.approx(np.full(20, T_COOL))
+
+
+class TestAnalyticalAnnulus:
+    """Against the logarithmic profile through an unheated annulus."""
+
+    def _pin(self, cells):
+        inner, outer = 0.005, 0.010
+        return FuelPin(
+            [
+                Layer(uniform_material(), inner, cells, generates_heat=True),
+                Layer(uniform_material(), outer - inner, cells),
+            ],
+            length=LENGTH,
+            coolant_temperature=T_COOL,
+            surface_htc=HTC,
+        ), inner, outer
+
+    def test_unheated_annulus_is_logarithmic(self) -> None:
+        """T(r) = T(r2) + P/(2 pi k L) ln(r2/r), to second order."""
+        errors = []
+        for cells in (10, 20, 40):
+            pin, inner, outer = self._pin(cells)
+            power = Q * math.pi * inner**2 * LENGTH
+            profile = pin.solve(power)
+            wall = pin.wall_temperature(profile, power)
+
+            centres = (pin.r_in + pin.r_out) / 2
+            in_annulus = centres > inner
+            expected = wall + power / (2 * math.pi * K * LENGTH) * np.log(
+                outer / centres[in_annulus]
+            )
+            errors.append(
+                float(np.abs(profile[in_annulus] - expected).max())
+            )
+
+        for coarse, fine in zip(errors, errors[1:]):
+            assert coarse / fine == pytest.approx(4.0, rel=0.15)
+
+    def test_no_source_means_no_gradient_without_power(self) -> None:
+        """An unheated stack has nothing to drive a gradient."""
+        pin, _, _ = self._pin(10)
+        assert pin.solve(0.0) == pytest.approx(np.full(pin.cells, T_COOL))
+
+
+class TestGap:
+    """A gap must add exactly its own resistance."""
+
+    def _stack(self, conductance=None):
+        layers = [
+            Layer(uniform_material(), 0.005, 20, generates_heat=True),
+        ]
+        if conductance is not None:
+            layers.append(Gap(thickness=1e-9, conductance=conductance))
+        layers.append(Layer(uniform_material(), 0.005, 20))
+        return FuelPin(
+            layers,
+            length=LENGTH,
+            coolant_temperature=T_COOL,
+            surface_htc=HTC,
+        )
+
+    def test_gap_adds_the_expected_temperature_drop(self) -> None:
+        """The extra drop is the heat flux divided by the conductance."""
+        conductance = 2000.0
+        power = Q * math.pi * 0.005**2 * LENGTH
+
+        without = self._stack()
+        with_gap = self._stack(conductance)
+        cold = without.solve(power)
+        hot = with_gap.solve(power)
+
+        radius = 0.005
+        flux = (power / 1) / (2 * math.pi * radius * LENGTH)
+        expected = flux / conductance
+
+        # Compare at the innermost cell: the whole profile shifts by the
+        # drop the gap introduces.
+        assert hot[0] - cold[0] == pytest.approx(expected, rel=1e-3)
+
+    def test_a_very_conductive_gap_is_a_contact(self) -> None:
+        """As the conductance grows the gap must vanish from the answer."""
+        power = Q * math.pi * 0.005**2 * LENGTH
+        contact = self._stack().solve(power)
+        nearly = self._stack(1e12).solve(power)
+        assert nearly == pytest.approx(contact, rel=1e-6)
+
+    def test_gap_conserves_energy(self) -> None:
+        """The mean gap radius is used so both sides carry the same heat."""
+        power = Q * math.pi * 0.005**2 * LENGTH
+        pin = self._stack(2000.0)
+        profile = pin.solve(power)
+        assert pin.surface_heat_flow(profile, power) == pytest.approx(
+            power, rel=1e-9
+        )
+
+
+class TestEnergyBalance:
+    """Steady state must remove exactly the heat it generates."""
+
+    @pytest.mark.parametrize("power", [0.0, 1.0e3, 1.0e5, 5.0e5])
+    def test_triga_pin_closes(self, power: float) -> None:
+        """Surface heat flow equals the pin's share of the power."""
+        pin = triga_pin()
+        profile = pin.solve(power)
+        assert pin.surface_heat_flow(profile, power) == pytest.approx(
+            power / pin.pin_count, rel=1e-9, abs=1e-9
+        )
+
+    @pytest.mark.parametrize("cells", [1, 3, 10, 50])
+    def test_closes_at_any_mesh_density(self, cells: int) -> None:
+        """Conservation is a property of the assembly, not of resolution."""
+        pin = triga_pin(cells=cells)
+        profile = pin.solve(1.0e5)
+        assert pin.surface_heat_flow(profile, 1.0e5) == pytest.approx(
+            1.0e5 / pin.pin_count, rel=1e-8
+        )
+
+    def test_pin_count_divides_the_power(self) -> None:
+        """A constant htc, since the default correlation reads total power."""
+        one = triga_pin(pin_count=1, surface_htc=800.0).solve(1.0e5 / 114)
+        many = triga_pin(pin_count=114, surface_htc=800.0).solve(1.0e5)
+        assert one == pytest.approx(many, rel=1e-9)
+
+    def test_the_htc_correlation_sees_total_power_not_pin_power(self) -> None:
+        """So pin_count does not cancel with the default correlation."""
+        one = triga_pin(pin_count=1).solve(1.0e5 / 114)
+        many = triga_pin(pin_count=114).solve(1.0e5)
+        assert one[0] != pytest.approx(many[0], rel=1e-6)
+
+
+class TestTransient:
+    """The time-dependent solve, and its relationship to the steady one."""
+
+    def test_relaxes_to_the_steady_state(self) -> None:
+        """Marching from cold must arrive at the steady solution."""
+        pin = triga_pin()
+        steady = pin.solve(1.0e5)
+        profile = np.full(pin.cells, pin.coolant_temperature)
+        for _ in range(4000):
+            profile = pin.solve(1.0e5, profile, 0.5)
+        assert profile == pytest.approx(steady, rel=1e-6)
+
+    def test_steady_state_is_a_fixed_point(self) -> None:
+        """Started at steady state, marching must not move."""
+        pin = triga_pin()
+        steady = pin.solve(1.0e5)
+        profile = steady.copy()
+        for _ in range(50):
+            profile = pin.solve(1.0e5, profile, 10.0)
+        assert profile == pytest.approx(steady, rel=1e-9)
+
+    def test_cools_to_the_coolant_after_shutdown(self) -> None:
+        """With the power removed the stored energy must all leave."""
+        pin = triga_pin()
+        profile = pin.solve(5.0e5)
+        for _ in range(2000):
+            profile = pin.solve(0.0, profile, 1.0)
+        assert profile == pytest.approx(
+            np.full(pin.cells, pin.coolant_temperature), abs=1e-6
+        )
+
+    def test_energy_balance_over_a_step(self) -> None:
+        """Stored energy must change by the net heat that crossed."""
+        pin = triga_pin()
+        start = pin.solve(1.0e5)
+        power, dt = 3.0e5, 0.01
+        end = pin.solve(power, start, dt)
+
+        gained = pin.stored_energy(end) - pin.stored_energy(start)
+        removed = pin.surface_heat_flow(end, power) * dt
+        supplied = power / pin.pin_count * dt
+        assert gained == pytest.approx(supplied - removed, rel=2e-3)
+
+    def test_energy_balance_improves_as_the_step_shrinks(self) -> None:
+        """The residual is the capacitance linearisation, first order in dt."""
+        pin = triga_pin()
+        start = pin.solve(1.0e5)
+        errors = []
+        for dt in (0.4, 0.2, 0.1):
+            end = pin.solve(3.0e5, start, dt)
+            gained = pin.stored_energy(end) - pin.stored_energy(start)
+            net = (
+                3.0e5 / pin.pin_count - pin.surface_heat_flow(end, 3.0e5)
+            ) * dt
+            errors.append(abs(gained - net) / net)
+
+        for coarse, fine in zip(errors, errors[1:]):
+            assert coarse / fine == pytest.approx(2.0, rel=0.25)
+
+    def test_stored_energy_integrates_rather_than_samples(self) -> None:
+        """rho_cp(T) * dT would overstate a rising heat capacity."""
+        pin = triga_pin()
+        profile = pin.solve(5.0e5)
+        volume = 2.0 * np.pi * pin.length * pin.volume_factor
+        sampled = float(
+            (
+                pin.heat_capacity(profile)
+                * volume
+                * (profile - pin.coolant_temperature)
+            ).sum()
+        )
+        assert pin.stored_energy(profile) < sampled
+
+    def test_a_larger_step_reaches_further(self) -> None:
+        """A longer step moves further toward the new steady state."""
+        pin = triga_pin()
+        start = pin.solve(1.0e5)
+        short = pin.solve(4.0e5, start, 0.1)
+        long = pin.solve(4.0e5, start, 1.0)
+        assert long[0] > short[0] > start[0]
+
+    def test_step_refinement_converges(self) -> None:
+        """Halving dt must halve the error: implicit Euler is first order."""
+        pin = triga_pin()
+        start = pin.solve(1.0e5)
+        reference = start.copy()
+        for _ in range(4096):
+            reference = pin.solve(4.0e5, reference, 8.0 / 4096)
+
+        errors = []
+        for steps in (16, 32, 64):
+            profile = start.copy()
+            for _ in range(steps):
+                profile = pin.solve(4.0e5, profile, 8.0 / steps)
+            errors.append(float(np.abs(profile - reference).max()))
+
+        for coarse, fine in zip(errors, errors[1:]):
+            assert coarse / fine == pytest.approx(2.0, rel=0.2)
+
+
+class TestReductions:
+    """Volume weighting, layer selection and derived quantities."""
+
+    def test_average_is_volume_weighted(self) -> None:
+        """An annulus holds more material outside than inside."""
+        pin = solid_pin(2)
+        profile = np.array([100.0, 200.0])
+        plain = profile.mean()
+        weights = pin.volume_factor
+        weighted = (profile * weights).sum() / weights.sum()
+        assert pin.average(profile) == pytest.approx(weighted)
+        assert pin.average(profile) > plain
+
+    def test_heated_only_selects_the_fuel(self) -> None:
+        """The fuel is hotter than the pin as a whole."""
+        pin = triga_pin()
+        profile = pin.solve(1.0e5)
+        fuel = pin.average(profile, heated_only=True)
+        whole = pin.average(profile)
+        assert fuel > whole  # the fuel is the hot part
+
+    def test_average_by_layer_name(self) -> None:
+        """Each layer averages over its own cells only."""
+        pin = triga_pin()
+        profile = pin.solve(1.0e5)
+        assert (
+            pin.average(profile, "ss_clad")
+            < pin.average(profile, "uzrh_fuel")
+        )
+        assert (
+            pin.average(profile, "zirconium")
+            > pin.average(profile, "ss_clad")
+        )
+
+    def test_unknown_layer_lists_what_there_is(self) -> None:
+        """A misspelt layer name reports the available ones."""
+        pin = triga_pin()
+        with pytest.raises(KeyError, match="uzrh_fuel"):
+            pin.average(pin.solve(1.0e5), "graphite")
+
+    def test_stored_energy_is_zero_at_the_coolant_temperature(self) -> None:
+        """Energy is measured above the coolant, so a cold pin holds none."""
+        pin = triga_pin()
+        cold = np.full(pin.cells, pin.coolant_temperature)
+        assert pin.stored_energy(cold) == pytest.approx(0.0)
+
+    def test_stored_energy_rises_with_power(self) -> None:
+        """A hotter pin stores more."""
+        pin = triga_pin()
+        assert pin.stored_energy(pin.solve(2.0e5)) > pin.stored_energy(
+            pin.solve(1.0e5)
+        )
+
+
+class TestTridiagonalSolver:
+    """The Thomas algorithm, against a dense factorisation."""
+
+    def test_matches_a_dense_solve(self) -> None:
+        """The Thomas algorithm must agree with a general factorisation."""
+        rng = np.random.default_rng(0)
+        for n in (1, 2, 5, 40):
+            lower = np.concatenate([[0.0], -rng.uniform(0.1, 1.0, n - 1)])
+            upper = np.concatenate([-rng.uniform(0.1, 1.0, n - 1), [0.0]])
+            diag = rng.uniform(3.0, 4.0, n)  # diagonally dominant
+            rhs = rng.normal(size=n)
+
+            dense = np.diag(diag) + np.diag(lower[1:], -1) + np.diag(upper[:-1], 1)
+            assert _solve_tridiagonal(lower, diag, upper, rhs) == pytest.approx(
+                np.linalg.solve(dense, rhs)
+            )
+
+    def test_zero_pivot_is_reported(self) -> None:
+        """A singular system raises rather than returning nonsense."""
+        with pytest.raises(FloatingPointError, match="zero pivot in row 0"):
+            _solve_tridiagonal(
+                np.zeros(2), np.zeros(2), np.zeros(2), np.ones(2)
+            )
+
+
+class TestProperties:
+    """Property specification and coercion."""
+
+    def test_number_becomes_a_constant(self) -> None:
+        """A scalar specification is temperature-independent."""
+        prop = as_property(3.5)
+        assert prop(np.array([100.0, 900.0])) == pytest.approx([3.5, 3.5])
+
+    def test_sequence_becomes_a_polynomial_in_ascending_powers(self) -> None:
+        """[1, 2, 3] means 1 + 2T + 3T**2."""
+        prop = as_property([1.0, 2.0, 3.0])
+        assert prop(np.array([2.0])) == pytest.approx([1 + 4 + 12])
+
+    def test_callable_is_wrapped(self) -> None:
+        """Any callable of temperature is accepted as-is."""
+        prop = as_property(lambda t: 2.0 * t)
+        assert prop(np.array([3.0])) == pytest.approx([6.0])
+
+    def test_property_passes_through(self) -> None:
+        """An existing Property is returned unchanged, not re-wrapped."""
+        prop = Polynomial([1.0])
+        assert as_property(prop) is prop
+
+    def test_other_types_rejected(self) -> None:
+        """Anything else is a specification error."""
+        with pytest.raises(TypeError, match="expected a number"):
+            as_property("hot")
+
+    def test_empty_polynomial_rejected(self) -> None:
+        """A polynomial with no coefficients has no value."""
+        with pytest.raises(ValueError, match="at least one coefficient"):
+            Polynomial([])
+
+    def test_non_callable_function_rejected(self) -> None:
+        """A Function must have something to call."""
+        with pytest.raises(TypeError, match="must be callable"):
+            Function(4)
+
+    def test_constant_function_broadcasts(self) -> None:
+        """A callable returning a scalar still fills the profile."""
+        prop = Function(lambda t: 7.0)
+        assert prop(np.array([1.0, 2.0, 3.0])) == pytest.approx([7.0] * 3)
+
+    def test_tabulated_interpolates_and_holds_the_ends(self) -> None:
+        """Linear inside the table, held outside it."""
+        prop = Tabulated([300.0, 400.0], [10.0, 20.0])
+        assert prop(np.array([350.0])) == pytest.approx([15.0])
+        assert prop(np.array([100.0])) == pytest.approx([10.0])
+        assert prop(np.array([9000.0])) == pytest.approx([20.0])
+
+    @pytest.mark.parametrize(
+        "temperatures,values,match",
+        [
+            ([], [], "at least one point"),
+            ([1.0, 2.0], [1.0], "2 temperatures but 1 values"),
+            ([2.0, 1.0], [1.0, 2.0], "strictly increasing"),
+            ([1.0, 2.0], [1.0, -1.0], "must be > 0"),
+        ],
+    )
+    def test_bad_tables_rejected(self, temperatures, values, match) -> None:
+        """A table that cannot be interpolated is rejected at construction."""
+        with pytest.raises(ValueError, match=match):
+            Tabulated(temperatures, values)
+
+
+class TestMaterial:
+    """Material construction."""
+
+    def test_specifications_are_normalised(self) -> None:
+        """Shorthand forms become Property objects on construction."""
+        material = Material("x", 10.0, [1.0, 2.0])
+        assert material.conductivity(np.array([1.0])) == pytest.approx([10.0])
+        assert material.heat_capacity(np.array([2.0])) == pytest.approx([5.0])
+
+    def test_from_density_multiplies(self) -> None:
+        """Volumetric capacity is density times specific heat."""
+        material = Material.from_density("x", 10.0, density=2.0, specific_heat=3.0)
+        assert material.heat_capacity(np.array([500.0])) == pytest.approx([6.0])
+
+    def test_from_density_takes_a_temperature_dependent_cp(self) -> None:
+        """The specific heat may itself vary with temperature."""
+        material = Material.from_density(
+            "x", 10.0, density=2.0, specific_heat=[0.0, 1.0]
+        )
+        assert material.heat_capacity(np.array([5.0])) == pytest.approx([10.0])
+
+    def test_non_positive_density_rejected(self) -> None:
+        """A material has to have mass."""
+        with pytest.raises(ValueError, match="density must be > 0"):
+            Material.from_density("x", 1.0, density=0.0, specific_heat=1.0)
+
+    def test_invalid_property_names_the_material(self) -> None:
+        """In a stack of four, which one failed is the useful part."""
+        with pytest.raises(TypeError, match="'clad': conductivity is invalid"):
+            Material("clad", "warm", 1.0)
+
+
+class TestValidation:
+    """A pin that could not be solved must be rejected at construction."""
+
+    def test_empty_stack_rejected(self) -> None:
+        """A pin with no layers has nothing to solve."""
+        with pytest.raises(ValueError, match="at least one layer"):
+            FuelPin([], length=1.0)
+
+    def test_gap_only_stack_rejected(self) -> None:
+        """Gaps store no energy, so a stack of them cannot conduct."""
+        with pytest.raises(ValueError, match="at least one Layer"):
+            FuelPin([Gap(1e-4, 1000.0)], length=1.0)
+
+    def test_gap_cannot_bound_the_stack(self) -> None:
+        """A contact resistance needs a solid on each side."""
+        layer = Layer(uniform_material(), 0.01, 5)
+        for stack in (
+            [Gap(1e-4, 1000.0), layer],
+            [layer, Gap(1e-4, 1000.0)],
+        ):
+            with pytest.raises(ValueError, match="must lie between two layers"):
+                FuelPin(stack, length=1.0)
+
+    def test_adjacent_gaps_rejected(self) -> None:
+        """Two resistances in a row have no cell between them."""
+        layer = Layer(uniform_material(), 0.01, 5)
+        with pytest.raises(ValueError, match="two gaps cannot be adjacent"):
+            FuelPin(
+                [layer, Gap(1e-4, 1e3), Gap(1e-4, 1e3), layer], length=1.0
+            )
+
+    def test_wrong_stack_contents_rejected(self) -> None:
+        """A stack holds Layer and Gap objects and nothing else."""
+        with pytest.raises(TypeError, match="Layer and Gap"):
+            FuelPin(["fuel"], length=1.0)
+
+    @pytest.mark.parametrize("thickness", [0.0, -1.0])
+    def test_non_positive_thickness_rejected(self, thickness: float) -> None:
+        """Every region must occupy radial space."""
+        with pytest.raises(ValueError, match="thickness must be > 0"):
+            FuelPin([Layer(uniform_material(), thickness, 5)], length=1.0)
+
+    def test_zero_cells_rejected(self) -> None:
+        """A meshed layer needs at least one cell."""
+        with pytest.raises(ValueError, match="cells must be >= 1"):
+            FuelPin([Layer(uniform_material(), 0.01, 0)], length=1.0)
+
+    def test_non_positive_gap_conductance_rejected(self) -> None:
+        """A zero conductance is an infinite resistance, not a gap."""
+        layer = Layer(uniform_material(), 0.01, 5)
+        with pytest.raises(ValueError, match="gap conductance must be > 0"):
+            FuelPin([layer, Gap(1e-4, 0.0), layer], length=1.0)
+
+    @pytest.mark.parametrize(
+        "kwargs,match",
+        [
+            ({"length": 0.0}, "length must be > 0"),
+            ({"pin_count": 0}, "pin_count must be >= 1"),
+            ({"atol": 0.0}, "atol must be > 0"),
+            ({"rtol": -1.0}, "rtol must be >= 0"),
+            ({"max_iterations": 0}, "max_iterations must be >= 1"),
+            ({"surface_htc": 0.0}, "surface_htc must be > 0"),
+        ],
+    )
+    def test_bad_settings_rejected(self, kwargs, match) -> None:
+        """Each solver setting reports itself by name."""
+        settings = {"length": 1.0}
+        settings.update(kwargs)
+        with pytest.raises(ValueError, match=match):
+            FuelPin([Layer(uniform_material(), 0.01, 5)], **settings)
+
+    def test_htc_callable_returning_zero_rejected(self) -> None:
+        """A correlation returning zero is caught at solve time."""
+        pin = solid_pin(5, surface_htc=lambda power: 0.0)
+        with pytest.raises(ValueError, match="surface_htc returned"):
+            pin.solve(POWER)
+
+
+class TestSolveArguments:
+    """The steady/transient signature."""
+
+    def test_previous_without_dt_rejected(self) -> None:
+        """Half a transient specification is ambiguous, so it raises."""
+        pin = solid_pin(5)
+        with pytest.raises(ValueError, match="needs both previous and dt"):
+            pin.solve(POWER, np.full(5, T_COOL))
+
+    def test_dt_without_previous_rejected(self) -> None:
+        """The same the other way round."""
+        pin = solid_pin(5)
+        with pytest.raises(ValueError, match="needs both previous and dt"):
+            pin.solve(POWER, dt=1.0)
+
+    @pytest.mark.parametrize("dt", [0.0, -1.0])
+    def test_non_positive_dt_rejected(self, dt: float) -> None:
+        """A step must advance time."""
+        pin = solid_pin(5)
+        with pytest.raises(ValueError, match="dt must be > 0"):
+            pin.solve(POWER, np.full(5, T_COOL), dt)
+
+    def test_mismatched_previous_rejected(self) -> None:
+        """The old profile must match the mesh it came from."""
+        pin = solid_pin(5)
+        with pytest.raises(ValueError, match="previous has 3 entries"):
+            pin.solve(POWER, np.full(3, T_COOL), 1.0)
+
+    def test_mismatched_guess_rejected(self) -> None:
+        """So must a starting guess."""
+        pin = solid_pin(5)
+        with pytest.raises(ValueError, match="guess has 3 entries"):
+            pin.solve(POWER, guess=np.full(3, T_COOL))
+
+    def test_guess_does_not_change_the_answer(self) -> None:
+        """Only the iteration count should depend on the guess."""
+        pin = triga_pin()
+        cold = pin.solve(1.0e5, guess=np.full(pin.cells, 300.0))
+        hot = pin.solve(1.0e5, guess=np.full(pin.cells, 900.0))
+        assert cold == pytest.approx(hot, rel=1e-8)
+
+
+class TestPropertyRangeGuards:
+    """A correlation evaluated outside its range must be caught."""
+
+    def test_negative_conductivity_is_reported(self) -> None:
+        """The TRIGA fuel fit goes negative below about 75 K."""
+        pin = triga_pin(coolant_temperature=10.0)
+        with pytest.raises(ValueError, match="conductivity is .* W/m/K at"):
+            pin.solve(0.0)
+
+    def test_negative_heat_capacity_is_reported(self) -> None:
+        """A capacity correlation out of range is caught too."""
+        bad = Material("bad", 10.0, lambda t: t - 500.0)
+        pin = FuelPin(
+            [Layer(bad, 0.01, 5, generates_heat=True)],
+            length=1.0,
+            coolant_temperature=300.0,
+        )
+        with pytest.raises(ValueError, match="volumetric heat capacity is"):
+            pin.solve(0.0, np.full(5, 300.0), 1.0)
+
+    def test_non_convergence_reports_the_residual(self) -> None:
+        """The error carries how far off it still was."""
+        pin = triga_pin(max_iterations=1, atol=1e-30)
+        with pytest.raises(ThermalConvergenceError) as info:
+            pin.solve(5.0e5)
+        assert info.value.iterations == 1
+        assert info.value.residual > 0.0
+        assert "after 1 sweeps" in str(info.value)
+
+
+class TestTrigaDefaults:
+    """The shipped TRIGA configuration."""
+
+    def test_layer_order_and_mesh(self) -> None:
+        """Three meshed layers, so three times the cell count."""
+        pin = triga_pin(cells=7)
+        assert pin.cells == 21
+        assert "zirconium" in repr(pin) and "ss_clad" in repr(pin)
+
+    def test_outer_radius_matches_the_element(self) -> None:
+        """The clad outer radius of a TRIGA element."""
+        assert triga_pin().outer_radius == pytest.approx(0.0187325)
+
+    def test_only_the_fuel_generates_heat(self) -> None:
+        """Neither the centre rod nor the clad is a source."""
+        pin = triga_pin(cells=4)
+        assert pin.heated.sum() == 4
+        assert not pin.heated[:4].any() and not pin.heated[-4:].any()
+
+    def test_surface_htc_rises_with_power(self) -> None:
+        """Natural circulation strengthens as power rises."""
+        assert triga_surface_htc(0.0) == pytest.approx(770.0)
+        assert triga_surface_htc(1.0e5) == pytest.approx(800.399)
+        assert triga_surface_htc(5.0e5) > triga_surface_htc(1.0e5)
+
+    def test_temperatures_are_physically_plausible_at_100kw(self) -> None:
+        """Ordered centre outward, and in the right range for a TRIGA."""
+        pin = triga_pin()
+        profile = pin.solve(1.0e5)
+        fuel = pin.average(profile, heated_only=True)
+        assert 320.0 < fuel < 345.0
+        assert profile[0] > fuel > pin.wall_temperature(profile, 1.0e5)
+        assert pin.wall_temperature(profile, 1.0e5) > pin.coolant_temperature
+
+    def test_mesh_converged_by_ten_cells(self) -> None:
+        """The shipped default should not be resolution-limited."""
+        coarse = triga_pin(cells=10)
+        fine = triga_pin(cells=80)
+        assert coarse.average(
+            coarse.solve(1.0e5), heated_only=True
+        ) == pytest.approx(
+            fine.average(fine.solve(1.0e5), heated_only=True), abs=0.05
+        )
+
+    def test_materials_are_independent_instances(self) -> None:
+        """Each call builds fresh materials, so mutating one is contained."""
+        assert triga_fuel() is not triga_fuel()
+        assert triga_clad().name == "ss_clad"
+        assert triga_zirconium().name == "zirconium"
+
+
+class TestComponent:
+    """The dt_tools component wrapping a pin."""
+
+    def test_declares_power_and_dt(self) -> None:
+        """Both are read in execute, so both belong in requires."""
+        component = FuelTemperature(triga_pin())
+        assert component.requires == {"power", "dt"}
+        assert "fuel_temp" in component.provides
+
+    def test_steady_state_mode_does_not_need_dt(self) -> None:
+        """There is no step to take, so no step size to declare."""
+        component = FuelTemperature(triga_pin(), steady_state=True)
+        assert component.requires == {"power"}
+
+    def test_publishes_the_expected_reductions(self) -> None:
+        """Exactly the scalars a reactor model consumes."""
+        component = FuelTemperature(triga_pin())
+        assert component.provides == {
+            "fuel_temp",
+            "fuel_centreline_temp",
+            "fuel_surface_temp",
+            "clad_temp",
+            "clad_surface_temp",
+        }
+
+    def test_prefix_disambiguates_two_pins(self) -> None:
+        """A prefix renames the component and all of its keys."""
+        component = FuelTemperature(triga_pin(), prefix="inner_")
+        assert component.name == "inner_fuel_temperature"
+        assert "inner_fuel_temp" in component.provides
+
+    def test_profile_key_publishes_the_array(self) -> None:
+        """The whole profile is available on request."""
+        component = FuelTemperature(triga_pin(), profile_key="pin_profile")
+        assert "pin_profile" in component.provides
+        ctx: dict = {"power": 1.0e5, "dt": 0.1}
+        component.execute(ctx)
+        assert ctx["pin_profile"].size == component.pin.cells
+
+    def test_execute_is_repeatable(self) -> None:
+        """Many sweeps must not advance the committed profile."""
+        component = FuelTemperature(triga_pin()).initialise(1.0e5)
+        before = component.profile
+        ctx: dict = {"power": 4.0e5, "dt": 0.5}
+        first = None
+        for _ in range(20):
+            component.execute(ctx)
+            first = ctx["fuel_temp"] if first is None else first
+            assert ctx["fuel_temp"] == pytest.approx(first)
+        assert component.profile == pytest.approx(before)
+
+    def test_finalize_commits(self) -> None:
+        """Only finalize may advance the stored profile."""
+        component = FuelTemperature(triga_pin()).initialise(1.0e5)
+        before = component.profile
+        ctx = {"power": 4.0e5, "dt": 0.5}
+        component.execute(ctx)
+        component.finalize_step(ctx)
+        assert component.profile[0] > before[0]
+
+    def test_ordering_of_the_reductions(self) -> None:
+        """Heat flows outward, so the temperatures must fall outward."""
+        component = FuelTemperature(triga_pin()).initialise(2.0e5)
+        ctx: dict = {"power": 2.0e5, "dt": 0.1}
+        component.execute(ctx)
+        assert (
+            ctx["fuel_centreline_temp"]
+            >= ctx["fuel_temp"]
+            >= ctx["fuel_surface_temp"]
+            > ctx["clad_temp"]
+            >= ctx["clad_surface_temp"]
+        )
+
+    def test_initialise_starts_at_steady_state(self) -> None:
+        """initialise commits the steady profile at that power."""
+        component = FuelTemperature(triga_pin()).initialise(1.0e5)
+        assert component.profile == pytest.approx(
+            component.pin.solve(1.0e5), rel=1e-8
+        )
+
+    def test_initialise_makes_the_first_step_a_fixed_point(self) -> None:
+        """Nothing should move if the power does not change."""
+        component = FuelTemperature(triga_pin()).initialise(1.0e5)
+        twin = Twin().add(component)
+        first = twin.step({"power": 1.0e5, "dt": 0.5})["fuel_temp"]
+        for _ in range(20):
+            latest = twin.step({"power": 1.0e5, "dt": 0.5})["fuel_temp"]
+        assert latest == pytest.approx(first, rel=1e-9)
+
+    def test_set_profile_replaces_and_chains(self) -> None:
+        """set_profile replaces the state and returns self."""
+        component = FuelTemperature(triga_pin())
+        values = np.full(component.pin.cells, 500.0)
+        assert component.set_profile(values) is component
+        assert component.profile == pytest.approx(values)
+
+    def test_set_profile_length_checked(self) -> None:
+        """A restart profile must match the mesh."""
+        component = FuelTemperature(triga_pin())
+        with pytest.raises(ValueError, match="profile has 3 entries"):
+            component.set_profile([1.0, 2.0, 3.0])
+
+    def test_pin_without_heat_rejected(self) -> None:
+        """There is no fuel temperature to report without fuel."""
+        pin = FuelPin([Layer(uniform_material(), 0.01, 5)], length=1.0)
+        with pytest.raises(ValueError, match="no heat-generating layer"):
+            FuelTemperature(pin)
+
+
+class TestTwinIntegration:
+    """Behaviour inside a real twin."""
+
+    def test_resolves_as_a_plain_step(self) -> None:
+        """Alone it forms no cycle."""
+        twin = Twin().add(FuelTemperature(triga_pin()))
+        plan = twin.validate({"power": 1.0e5, "dt": 0.1})
+        assert len(plan) == 1
+
+    def test_transient_approaches_the_new_steady_state(self) -> None:
+        """Stepped long enough, the twin arrives where the steady solve says."""
+        component = FuelTemperature(triga_pin()).initialise(1.0e5)
+        twin = Twin().add(component)
+        for _ in range(2000):
+            ctx = twin.step({"power": 3.0e5, "dt": 0.5})
+        expected = component.pin.average(
+            component.pin.solve(3.0e5), heated_only=True
+        )
+        assert ctx["fuel_temp"] == pytest.approx(expected, rel=1e-4)
+
+    def test_steady_state_mode_tracks_power_immediately(self) -> None:
+        """Quasi-static mode has no lag by construction."""
+        component = FuelTemperature(triga_pin(), steady_state=True)
+        twin = Twin().add(component)
+        ctx = twin.step({"power": 3.0e5})
+        expected = component.pin.average(
+            component.pin.solve(3.0e5), heated_only=True
+        )
+        assert ctx["fuel_temp"] == pytest.approx(expected, rel=1e-6)
+
+    def test_transient_lags_steady_state(self) -> None:
+        """The whole point of the transient mode."""
+        transient = FuelTemperature(triga_pin()).initialise(1.0e5)
+        steady = FuelTemperature(triga_pin(), steady_state=True)
+        inputs = {"power": 5.0e5, "dt": 0.1}
+
+        ctx_t: dict = dict(inputs)
+        transient.execute(ctx_t)
+        ctx_s: dict = dict(inputs)
+        steady.execute(ctx_s)
+        assert ctx_t["fuel_temp"] < ctx_s["fuel_temp"]
+
+    def test_run_does_not_advance_the_profile(self) -> None:
+        """run evaluates without advancing, as it does for any component."""
+        component = FuelTemperature(triga_pin()).initialise(1.0e5)
+        twin = Twin().add(component)
+        for _ in range(5):
+            twin.run({"power": 5.0e5, "dt": 0.5})
+        assert component.profile == pytest.approx(
+            component.pin.solve(1.0e5), rel=1e-8
+        )
+
+    def test_couples_with_a_temperature_feedback(self) -> None:
+        """The cycle the component exists to close."""
+        from dt_tools import Component
+
+        class Feedback(Component):
+            name = "feedback"
+            requires = {"fuel_temp"}
+            provides = {"power"}
+
+            def execute(self, ctx):
+                # Power falls as the fuel heats: a negative coefficient.
+                ctx["power"] = max(
+                    0.0, 5.0e5 - 2.0e3 * (ctx["fuel_temp"] - 293.15)
+                )
+
+        component = FuelTemperature(triga_pin(), steady_state=True)
+        twin = Twin().add_all([component, Feedback()])
+        plan = twin.validate({"power": 5.0e5})
+        assert len(plan) == 1  # one coupled group
+        ctx = twin.run({"power": 5.0e5})
+        # Self-consistent: the power must match the feedback law at the
+        # converged temperature.
+        assert ctx["power"] == pytest.approx(
+            5.0e5 - 2.0e3 * (ctx["fuel_temp"] - 293.15), rel=1e-6
+        )
