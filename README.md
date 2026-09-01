@@ -1,0 +1,161 @@
+# dt_tools
+
+A plug-and-play framework for building digital twins out of independent
+components.
+
+You write components that declare what they need and what they produce.
+`dt_tools` works out the order to run them in, detects the cycles that
+physical feedback creates, and iterates those to convergence. Nobody writes
+the loop, and nobody maintains a hand-ordered call list that silently goes
+stale when a component is added.
+
+```python
+from dt_tools import Component, Twin
+
+
+class Heater(Component):
+    name = "heater"
+    requires = {"power", "resistance"}
+    provides = {"temperature"}
+
+    def execute(self, ctx):
+        ctx["temperature"] = 20.0 + ctx["power"] * ctx["resistance"]
+
+
+twin = Twin().add(Heater())
+result = twin.run({"power": 100.0, "resistance": 0.05})
+print(result["temperature"])   # 25.0
+```
+
+## Install
+
+```bash
+pip install -e .
+```
+
+The core has no third-party dependencies. Optional extras add capability
+without becoming mandatory:
+
+```bash
+pip install -e ".[viz]"    # networkx + matplotlib, for plot_graph
+pip install -e ".[dev]"    # pytest, coverage, pylint
+```
+
+## The three pieces
+
+**`Component`** is the unit of physics. It declares `requires` and
+`provides` as sets of context keys, and implements `execute`. That
+declaration is the whole interface — a component knows nothing about which
+other components exist.
+
+**`Context`** is the shared data the components exchange, a dict of keys to
+values. It is the only channel between components.
+
+**`Twin`** owns the components, resolves the execution order, and runs it.
+
+```python
+twin = Twin().add_all([Kinetics(), Thermal(), Poisons()])
+twin.print_graph()          # ASCII view of the resolved plan
+twin.plot_graph()           # interactive view, needs the viz extra
+result = twin.run(inputs)
+```
+
+## Coupled components
+
+Feedback makes cycles. Reactor power depends on reactivity, reactivity
+depends on fuel temperature, and fuel temperature depends on power — there
+is no order that runs those three "after" their inputs, because each is
+upstream of the others.
+
+`dt_tools` detects such a cycle, groups the components, and iterates the
+group Gauss-Seidel until the values stop moving:
+
+```
+[1] xenon_samarium
+[2] CoupledGroup ['reactivity_balance', 'point_kinetics', 'fuel_temperature']
+      feedback keys: ['rho_temp']
+```
+
+The *feedback keys* are the ones carried on the edges the resolver had to
+cut to break the cycle. Each needs an initial guess, supplied as an input;
+the resolver names the ones you are missing.
+
+Convergence is tested per key against `atol + rtol * |value|`. The mixed
+form matters as soon as one group couples quantities of different
+magnitude: a purely absolute tolerance cannot converge a flux around 1e13,
+and a purely relative one cannot converge a key heading to zero.
+
+## Marching through time
+
+`execute` is called repeatedly while a coupled group iterates, so it must
+be repeatable — it reads the context and writes its provided keys, nothing
+more. Anything that advances in time goes in `finalize_step`, which runs
+exactly once per step, after the whole plan has converged:
+
+```python
+class Xenon(Component):
+    name = "xenon"
+    requires = set()
+    provides = {"rho_xenon"}
+    finalizes_from = {"flux", "dt"}      # read at finalize, not during the sweep
+
+    def execute(self, ctx):
+        ctx["rho_xenon"] = self._worth   # report committed state
+
+    def finalize_step(self, ctx):
+        self._advance(ctx["flux"], ctx["dt"])   # the only place state changes
+```
+
+`twin.step(inputs)` runs the plan and then finalizes. `twin.run(inputs)`
+deliberately does not, so it stays usable for evaluating a model without
+advancing it.
+
+**`finalizes_from` creates no dependency edge.** Because `finalize_step`
+runs after everything has converged, its reads cannot constrain the order.
+That is how a component consumes a quantity it also, indirectly, helps
+produce — without forming a cycle. Above, xenon reads the flux it partly
+determines, and stays out of the group entirely.
+
+The resolver still checks those keys are produced somewhere in the step, so
+an unsatisfiable finalize read fails at resolve time rather than quietly
+reading a stale value.
+
+## Errors
+
+Everything the resolver rejects, it rejects before executing anything, and
+it names what to do about it:
+
+| | |
+|---|---|
+| `MissingKeysError` | a required key nothing provides |
+| `CollisionError` | two components providing the same key |
+| `MissingInitialGuessError` | a feedback key with no initial value |
+| `MissingFinalizeKeysError` | a `finalizes_from` key the step never produces |
+| `ConvergenceError` | a coupled group that did not converge, with the worst key and the tolerances in force |
+
+## Examples
+
+Each directory under `examples/` is runnable with `python run.py`.
+
+| | |
+|---|---|
+| `00_minimal_twin` | the contract, three acyclic components |
+| `01_coupled_twin` | a feedback loop, checked against its analytical solution |
+
+## Development
+
+```bash
+pip install -e ".[dev,viz]"
+pytest                    # the suite
+pylint dt_tools           # the package is held at 10.00/10
+```
+
+CI runs the suite on Python 3.11, 3.12 and 3.13, lints, verifies the core
+still imports with no extras installed, runs every example, and builds the
+package.
+
+## License
+
+Copyright 2026 The University of Texas at Austin.
+
+Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE).
