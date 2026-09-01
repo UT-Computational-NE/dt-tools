@@ -20,22 +20,26 @@ class Poison(ChainBatemanComponent):
 
 class TestXenonChain:
     def test_shape_and_order(self) -> None:
+        """The chain is iodine then xenon, linked by one transition."""
         chain = xenon_chain(0.13)
         assert chain.names == ("i135", "xe135")
         assert len(chain.transitions) == 1
 
     def test_decay_constants_match_half_lives(self) -> None:
+        """Each decay constant is ln(2) over the tabulated half-life."""
         chain = xenon_chain(0.13)
         for nuclide in chain.nuclides:
             expected = math.log(2) / NUCLEAR_DATA[nuclide.name]["half_life"]
             assert nuclide.decay_constant == pytest.approx(expected)
 
     def test_iodine_decays_to_xenon(self) -> None:
+        """Production sits at row daughter, column parent, and nowhere else."""
         A = xenon_chain(0.13).matrix(0.0)
         assert A[1, 0] == pytest.approx(math.log(2) / (6.57 * 3600))
         assert A[0, 1] == 0.0
 
     def test_only_xenon_absorbs(self) -> None:
+        """Iodine's absorption is negligible and is tabulated as zero."""
         chain = xenon_chain(0.13)
         assert chain.absorption_rate(0, 1e13) == 0.0
         assert chain.absorption_rate(1, 1e13) > 0.0
@@ -55,6 +59,7 @@ class TestXenonChain:
         assert eq[1] == pytest.approx(expected, rel=1e-12)
 
     def test_iodine_equilibrium_matches_its_own_formula(self) -> None:
+        """N_I = y_I * Sf * phi / lambda_I."""
         flux, sigma_f = 1e13, 0.13
         eq = xenon_chain(sigma_f).equilibrium(flux)
         lam_i = math.log(2) / NUCLEAR_DATA["i135"]["half_life"]
@@ -71,15 +76,18 @@ class TestXenonChain:
 
 class TestSamariumChain:
     def test_collapsed_by_default(self) -> None:
+        """The Nd-149 precursor is collapsed unless asked for."""
         chain = samarium_chain(0.13)
         assert chain.names == ("pm149", "sm149")
 
     def test_promethium_inherits_the_chain_yield_when_collapsed(self) -> None:
+        """Collapsing moves Nd-149's chain yield onto promethium."""
         chain = samarium_chain(0.13)
         pm = chain.nuclides[0]
         assert pm.fission_yield == pytest.approx(NUCLEAR_DATA["nd149"]["yield"])
 
     def test_neodymium_can_be_modelled_explicitly(self) -> None:
+        """With the precursor present, promethium is fed by decay rather than fission."""
         chain = samarium_chain(0.13, include_neodymium=True)
         assert chain.names == ("nd149", "pm149", "sm149")
         # With the precursor present, promethium is fed by decay, not fission.
@@ -110,6 +118,7 @@ class TestSamariumChain:
 
 class TestCombinedChain:
     def test_contains_both(self) -> None:
+        """Xenon nuclides first, then the samarium ones."""
         chain = xenon_samarium_chain(0.13)
         assert chain.names == ("i135", "xe135", "pm149", "sm149")
 
@@ -120,6 +129,7 @@ class TestCombinedChain:
         assert A[0, 2] == 0.0 and A[1, 3] == 0.0
 
     def test_equilibrium_matches_the_separate_chains(self) -> None:
+        """Combining the two must not perturb either steady state."""
         flux = 1e13
         combined = xenon_samarium_chain(0.13).equilibrium(flux)
         xenon = xenon_chain(0.13).equilibrium(flux)
@@ -128,6 +138,7 @@ class TestCombinedChain:
         assert combined[2:] == pytest.approx(samarium, rel=1e-12)
 
     def test_macroscopic_absorption_uses_the_declared_cross_sections(self) -> None:
+        """The sum is over the chain's own cross sections, not restated ones."""
         chain = xenon_samarium_chain(0.13)
         eq = chain.equilibrium(1e13)
         expected = (
@@ -137,6 +148,7 @@ class TestCombinedChain:
         assert chain.macroscopic_absorption(eq) == pytest.approx(expected)
 
     def test_wrong_length_inventory_rejected(self) -> None:
+        """A mismatched inventory is a caller error, not a silently short zip."""
         with pytest.raises(ValueError, match="has 2 entries"):
             xenon_samarium_chain(0.13).macroscopic_absorption([1.0, 2.0])
 
@@ -154,10 +166,12 @@ class TestCombinedChain:
 
 class TestOverrides:
     def test_cross_sections_can_be_replaced(self) -> None:
+        """A supplied cross section replaces the tabulated default."""
         chain = xenon_chain(0.13, xe135_xs=1e-20)
         assert chain.absorption_rate(1, 1e13) == pytest.approx(1e-20 * 1e13)
 
     def test_state_dependent_override_propagates(self) -> None:
+        """An overridden cross section's keys reach the component."""
         chain = xenon_samarium_chain(
             0.13,
             xe135_xs=Function(
@@ -169,6 +183,7 @@ class TestOverrides:
         assert Poison(chain).finalizes_from == {"dt", "flux", "fuel_temp"}
 
     def test_doppler_override_changes_the_equilibrium(self) -> None:
+        """Less absorption when hot leaves more xenon at steady state."""
         chain = xenon_chain(
             0.13,
             xe135_xs=Function(

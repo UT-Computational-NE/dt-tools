@@ -34,7 +34,13 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError as exc:  # pragma: no cover - exercised by install shape
+    raise ImportError(
+        "dt_tools.components requires numpy. Install it with:  "
+        "pip install dt_tools[physics]"
+    ) from exc
 
 __all__ = [
     "Constant",
@@ -170,7 +176,8 @@ class Interpolated(CrossSection):
             ValueError: If ``strict`` and the value is out of range.
         """
         x = float(ctx[self.key])
-        if self.strict and not (self.points[0] <= x <= self.points[-1]):
+        in_range = self.points[0] <= x <= self.points[-1]
+        if self.strict and not in_range:
             raise ValueError(
                 f"{self.key}={x} is outside the tabulated range "
                 f"[{self.points[0]}, {self.points[-1]}]"

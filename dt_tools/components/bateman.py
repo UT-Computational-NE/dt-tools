@@ -60,7 +60,7 @@ try:
     import numpy as np
 except ImportError as exc:  # pragma: no cover - exercised by install shape
     raise ImportError(
-        "dt_tools.components.bateman requires numpy. Install it with:  "
+        "dt_tools.components requires numpy. Install it with:  "
         "pip install dt_tools[physics]"
     ) from exc
 
@@ -566,7 +566,9 @@ class BatemanComponent(Component):
             ctx[key] = float(value)
         self.write_derived(ctx)
 
-    def write_derived(self, ctx: Any) -> None:
+    # ctx is unused in the default no-op, but names the interface
+    # subclasses override against.
+    def write_derived(self, ctx: Any) -> None:  # pylint: disable=unused-argument
         """Write the keys named in ``derived_provides``.
 
         Called at the end of :meth:`execute`, so the concentrations are
@@ -629,7 +631,8 @@ class BatemanComponent(Component):
         """
         ...
 
-    def source_vector(self, ctx: Mapping[str, Any]) -> np.ndarray:
+    # ctx is unused by the zero default; overrides read it.
+    def source_vector(self, ctx: Mapping[str, Any]) -> np.ndarray:  # pylint: disable=unused-argument
         """Return the ``(n,)`` external source *S* for this step.
 
         Args:
