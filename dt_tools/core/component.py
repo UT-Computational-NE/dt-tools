@@ -8,7 +8,8 @@ to determine execution order.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from dt_tools.core.context import Context
@@ -22,6 +23,15 @@ class Component(ABC):
         - provides: class attribute or property returning set of provided keys
         - name: class attribute or property returning the component name
         - execute: method that runs the component logic
+
+    Subclasses that carry state between time steps may also supply:
+        - finalizes_from: keys read by finalize_step
+        - finalize_step: advances that state once per step
+
+    ``execute`` is called repeatedly while a coupled group iterates, so it
+    must be free of side effects: reading the context and writing its
+    provided keys, nothing more.  Anything that advances in time belongs in
+    ``finalize_step``, which runs exactly once per step.
 
     Example:
         >>> class Adder(Component):
@@ -65,6 +75,26 @@ class Component(ABC):
         """
         ...
 
+    @property
+    def finalizes_from(self) -> set[str]:
+        """Return the context keys read by :meth:`finalize_step`.
+
+        These keys create *no* dependency edge.  ``finalize_step`` runs
+        after the whole plan has converged, so the values are already
+        available and cannot constrain the execution order -- which is
+        exactly how a component consumes a quantity it also, indirectly,
+        helps produce without forming a cycle.
+
+        The resolver still checks that every key here is produced during
+        the step or supplied as an initial value, so an unsatisfiable
+        finalize read fails loudly rather than silently reading a stale
+        value.
+
+        Returns:
+            A set of string keys.  Empty unless overridden.
+        """
+        return set()
+
     @abstractmethod
     def execute(self, ctx: Context) -> None:
         """Execute the component logic.
@@ -72,10 +102,39 @@ class Component(ABC):
         This method should read required keys from the context,
         perform its computation, and write provided keys to the context.
 
+        It may be called many times within a single step while a coupled
+        group iterates, so it must be repeatable: it must not mutate the
+        component's own state.  Use :meth:`finalize_step` for that.
+
         Args:
             ctx: The shared context for reading inputs and writing outputs.
         """
         ...
+
+    def finalize_step(self, ctx: Mapping[str, Any]) -> None:
+        """Advance internal state at the end of a converged step.
+
+        Called once per :meth:`~dt_tools.core.twin.Twin.step`, after the
+        entire plan has run and every coupled group has converged.  This is
+        the only place a component may change its own state.
+
+        Components are finalized in an unspecified order.  That is safe
+        because *ctx* is read-only here: with no writes, no component can
+        observe another's finalization, so the order cannot matter.
+
+        Keeping state here rather than in the context means a component can
+        retain as much history as its own scheme needs -- a multi-step
+        integrator's past values, or its order and step-size record --
+        without any of it becoming a public key.
+
+        Args:
+            ctx: Read-only view of the converged context.  Writing to it
+                raises TypeError.
+
+        Returns:
+            None.  The default implementation does nothing.
+        """
+        return None
 
     def __repr__(self) -> str:
         """Return a string representation of the component."""

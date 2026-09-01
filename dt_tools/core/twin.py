@@ -9,7 +9,9 @@ group using a Gauss-Seidel scheme until convergence.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from dt_tools.core.component import Component
@@ -22,21 +24,56 @@ from dt_tools.core.resolve import (
 )
 
 
-def _compute_residual(old: dict[str, Any], new: dict[str, Any]) -> float:
-    """Compute the L2 norm of the change in feedback keys.
+def _convergence_metric(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    atol: float,
+    rtol: float,
+) -> tuple[float, str | None, float, float]:
+    """Normalised convergence error across a group's feedback keys.
 
-    For numeric values the residual is ``sqrt(sum((new - old)**2))``.
-    Non-numeric values use 0 if equal, 1 otherwise.
+    Each key's change is measured against the change allowed for *that key*,
+    ``atol + rtol * |value|``.  The group has converged when the worst key
+    scores below 1.0.
+
+    The mixed form matters whenever one group couples quantities of different
+    magnitude.  A purely absolute test cannot converge a key of magnitude
+    1e13 against a tolerance of 1e-6; a purely relative test cannot converge
+    a key heading to 0.0, because its change and its value shrink together
+    and their ratio never falls.  Scaling by ``atol + rtol * |value|`` is
+    relative for large values and absolute near zero.
+
+    Non-numeric values contribute 0 when unchanged and 1 otherwise, so a
+    flipped flag counts as not-yet-converged.
+
+    Args:
+        old: Feedback-key values before the sweep.
+        new: Feedback-key values after the sweep.
+        atol: Absolute tolerance; must be > 0 so the scale is never zero.
+        rtol: Relative tolerance.
+
+    Returns:
+        ``(worst error, worst key, that key's change, that key's magnitude)``.
+        The key is None only when there are no feedback keys.
     """
-    total = 0.0
+    worst = 0.0
+    worst_key: str | None = None
+    worst_delta = 0.0
+    worst_value = 0.0
+
     for key in old:
         o, n = old[key], new[key]
         try:
-            diff = float(n) - float(o)
-            total += diff * diff
+            delta = abs(float(n) - float(o))
+            value = abs(float(n))
         except (TypeError, ValueError):
-            total += 0.0 if o == n else 1.0
-    return math.sqrt(total)
+            delta = 0.0 if o == n else 1.0
+            value = 0.0
+        error = delta / (atol + rtol * value)
+        if worst_key is None or error > worst:
+            worst, worst_key, worst_delta, worst_value = error, key, delta, value
+
+    return worst, worst_key, worst_delta, worst_value
 
 
 @dataclass
@@ -55,7 +92,16 @@ class Twin:
         components: List of components to execute.
         initial_data: Initial data to populate the context before execution.
         max_iterations: Maximum iterations for coupled groups.
-        tolerance: Convergence tolerance for coupled groups.
+        atol: Absolute convergence tolerance for feedback keys.  Dominates
+            the test for keys at or near zero.  Must be > 0.
+        rtol: Relative convergence tolerance for feedback keys.  Dominates
+            the test for large-magnitude keys such as a neutron flux.  The
+            default is tighter than a bare 1e-6 so that ordinary-scale
+            models are not silently converged less far than they were under
+            the old absolute-only test.
+        tolerance: Deprecated.  Setting it is equivalent to
+            ``atol=tolerance, rtol=0`` -- a purely absolute test, which
+            cannot converge a key whose magnitude far exceeds it.
 
     Example:
         >>> twin = Twin()
@@ -69,7 +115,62 @@ class Twin:
     components: list[Component] = field(default_factory=list)
     initial_data: dict[str, Any] = field(default_factory=dict)
     max_iterations: int = 100
-    tolerance: float = 1e-6
+    atol: float = 1e-9
+    rtol: float = 1e-8
+    tolerance: float | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the iteration and convergence settings.
+
+        Raises:
+            ValueError: If *max_iterations* < 1, *atol* <= 0, *rtol* < 0,
+                or a *tolerance* <= 0 is supplied.
+        """
+        if self.max_iterations < 1:
+            raise ValueError(
+                f"max_iterations must be >= 1, got {self.max_iterations}"
+            )
+        self._check_tolerances()
+
+    def _check_tolerances(self) -> None:
+        """Validate the tolerance settings.
+
+        *atol* must be strictly positive: it is the floor of the per-key
+        scale ``atol + rtol * |value|``, so a zero *atol* would divide by
+        zero for a feedback key sitting at 0.0.
+
+        Raises:
+            ValueError: If any tolerance is out of range.
+        """
+        if self.tolerance is not None and self.tolerance <= 0:
+            raise ValueError(f"tolerance must be > 0, got {self.tolerance}")
+        if self.atol <= 0:
+            raise ValueError(f"atol must be > 0, got {self.atol}")
+        if self.rtol < 0:
+            raise ValueError(f"rtol must be >= 0, got {self.rtol}")
+
+    def _effective_tolerances(self) -> tuple[float, float]:
+        """Resolve the (atol, rtol) pair actually used for convergence.
+
+        Resolved per run rather than cached in ``__post_init__`` so that
+        assigning ``twin.tolerance`` after construction still takes effect.
+
+        Returns:
+            The (atol, rtol) pair to use.
+        """
+        self._check_tolerances()
+        if self.tolerance is not None:
+            warnings.warn(
+                "Twin.tolerance is deprecated; use atol and rtol instead. "
+                f"tolerance={self.tolerance!r} is being applied as "
+                f"atol={self.tolerance!r}, rtol=0 -- a purely absolute test, "
+                "which cannot converge feedback keys whose magnitude is much "
+                "larger than that.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+            return self.tolerance, 0.0
+        return self.atol, self.rtol
 
     def add(self, component: Component) -> "Twin":
         """Add a component to the twin.
@@ -129,6 +230,8 @@ class Twin:
         3. Executes each component (or iterates coupled groups) in order
         4. Returns the final context
 
+        It does *not* advance component state; use :meth:`step` for that.
+
         Args:
             inputs: Optional additional inputs to merge with initial_data.
                    These take precedence over initial_data for duplicate keys.
@@ -160,6 +263,43 @@ class Twin:
 
         return ctx
 
+    def step(self, inputs: dict[str, Any] | None = None) -> Context:
+        """Run one time step: execute the plan, then advance component state.
+
+        Equivalent to :meth:`run` followed by a call to
+        ``finalize_step`` on every component.  Call it repeatedly to march
+        a model through time; each call resolves and executes exactly as
+        :meth:`run` does, and components carry their own state across calls.
+
+        :meth:`run` deliberately does *not* finalize, so it stays usable for
+        evaluating a model without advancing it.
+
+        Args:
+            inputs: Optional additional inputs, as for :meth:`run`.
+
+        Returns:
+            The context after the plan has run.  Note that state advanced
+            during finalization lives inside the components, not here.
+
+        Raises:
+            ResolutionError: If dependency resolution fails.
+            ConvergenceError: If a coupled group does not converge.
+        """
+        ctx = self.run(inputs)
+        self._finalize(ctx)
+        return ctx
+
+    def _finalize(self, ctx: Context) -> None:
+        """Call finalize_step on every component with a read-only context.
+
+        The order is unspecified by contract.  Handing each component a
+        read-only view is what makes that safe: no component can write, so
+        none can observe another's finalization.
+        """
+        view = MappingProxyType(ctx.data)
+        for component in self.components:
+            component.finalize_step(view)
+
     def _iterate_coupled_group(
         self, group: CoupledGroup, ctx: Context
     ) -> None:
@@ -167,13 +307,21 @@ class Twin:
 
         Each iteration executes every component in the group sequentially,
         using the latest context values (Gauss-Seidel).  After each full
-        sweep the residual of the feedback keys is checked.
+        sweep the feedback keys are tested against ``atol``/``rtol``.
 
         Raises:
             ConvergenceError: If convergence is not achieved within
                 *max_iterations*.
         """
-        for iteration in range(1, self.max_iterations + 1):
+        atol, rtol = self._effective_tolerances()
+
+        # Guard: __post_init__ keeps max_iterations >= 1, so the loop runs.
+        error = math.inf
+        worst_key: str | None = None
+        worst_delta = 0.0
+        worst_value = 0.0
+
+        for _iteration in range(1, self.max_iterations + 1):
             # Snapshot feedback-key values before the sweep
             old_values = {key: ctx[key] for key in group.feedback_keys}
 
@@ -184,14 +332,21 @@ class Twin:
             # Snapshot feedback-key values after the sweep
             new_values = {key: ctx[key] for key in group.feedback_keys}
 
-            residual = _compute_residual(old_values, new_values)
-            if residual < self.tolerance:
+            error, worst_key, worst_delta, worst_value = _convergence_metric(
+                old_values, new_values, atol, rtol
+            )
+            if error < 1.0:
                 return
 
         raise ConvergenceError(
             group_names=group.names,
             iterations=self.max_iterations,
-            residual=residual,
+            residual=error,
+            worst_key=worst_key,
+            worst_delta=worst_delta,
+            worst_value=worst_value,
+            atol=atol,
+            rtol=rtol,
         )
 
     def validate(

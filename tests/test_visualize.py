@@ -164,3 +164,104 @@ class TestPlotGraph:
             assert fig is not None
         except ImportError:
             pytest.skip("networkx/matplotlib not installed")
+
+
+# --- Regression: feedback edge labelling ---
+
+
+class MultiKeyProducer(Component):
+    """Closes a cycle while also feeding two forward keys into it."""
+
+    @property
+    def name(self) -> str:
+        return "producer"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"x"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"y", "z"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["y"] = ctx["x"] + 1
+        ctx["z"] = 0.0
+
+
+class MultiKeyConsumer(Component):
+    """Consumes both forward keys and provides the cycle's feedback key."""
+
+    @property
+    def name(self) -> str:
+        return "consumer"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"y", "z"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"x"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["x"] = ctx["y"] / 2 + ctx["z"]
+
+
+class TestFeedbackEdgeLabelling:
+    """Only genuine feedback edges are tagged '(feedback)'."""
+
+    @staticmethod
+    def _twin() -> Twin:
+        twin = Twin()
+        twin.add_all([MultiKeyConsumer(), MultiKeyProducer()])
+        twin.set_initial("x", 1.0)
+        return twin
+
+    def test_only_feedback_keys_are_tagged(self) -> None:
+        """Three intra-group edges, one feedback key -> exactly one tag."""
+        twin = self._twin()
+        plan = twin.validate()
+
+        assert isinstance(plan[0], CoupledGroup)
+        assert plan[0].feedback_keys == {"x"}
+
+        text = twin.print_graph(file=io.StringIO())
+        assert text.count("(feedback)") == 1
+
+    def test_tag_is_on_the_feedback_edge(self) -> None:
+        """The tagged edge is the one carrying the feedback key."""
+        twin = self._twin()
+
+        text = twin.print_graph(file=io.StringIO())
+        tagged = [line for line in text.splitlines() if "(feedback)" in line]
+
+        assert len(tagged) == 1
+        assert "(x)" in tagged[0]
+
+    def test_forward_intra_group_edges_untagged(self) -> None:
+        """Non-feedback edges inside the group carry no tag."""
+        twin = self._twin()
+
+        text = twin.print_graph(file=io.StringIO())
+        for line in text.splitlines():
+            if "(y)" in line or "(z)" in line:
+                assert "(feedback)" not in line
+
+    def test_dag_has_no_feedback_tags(self) -> None:
+        """A cycle-free graph tags nothing."""
+        twin = Twin()
+        twin.add(Source())
+
+        text = twin.print_graph(file=io.StringIO())
+        assert "(feedback)" not in text
+
+    def test_feedback_edges_helper_returns_keyed_triples(self) -> None:
+        """_feedback_edges reports (src, dst, key), shared by both views."""
+        from dt_tools.core.visualize import _build_edges, _feedback_edges
+
+        twin = self._twin()
+        plan = twin.validate()
+        _, _, edges = _build_edges(twin.components)
+
+        assert _feedback_edges(plan, edges) == {("consumer", "producer", "x")}

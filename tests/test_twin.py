@@ -5,7 +5,7 @@ import pytest
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
 from dt_tools.core.resolve import ConvergenceError, CoupledGroup, MissingInitialGuessError, MissingKeysError
-from dt_tools.core.twin import Twin
+from dt_tools.core.twin import Twin, _convergence_metric
 
 
 # --- Test Components ---
@@ -646,3 +646,793 @@ class TestContext:
 
         with pytest.raises(KeyError):
             _ = ctx["nonexistent"]
+
+
+# --- Regression: convergence settings validation ---
+
+
+class TestIterationSettings:
+    """Twin validates its convergence settings up front."""
+
+    @pytest.mark.parametrize("max_iterations", [0, -1, -100])
+    def test_invalid_max_iterations(self, max_iterations: int) -> None:
+        """max_iterations below 1 is rejected at construction."""
+        with pytest.raises(ValueError, match="max_iterations"):
+            Twin(max_iterations=max_iterations)
+
+    @pytest.mark.parametrize("tolerance", [0, 0.0, -1e-9, -1.0])
+    def test_invalid_tolerance(self, tolerance: float) -> None:
+        """A non-positive tolerance is rejected at construction."""
+        with pytest.raises(ValueError, match="tolerance"):
+            Twin(tolerance=tolerance)
+
+    def test_valid_settings_accepted(self) -> None:
+        """Boundary-valid settings construct fine."""
+        twin = Twin(max_iterations=1, tolerance=1e-12)
+
+        assert twin.max_iterations == 1
+        assert twin.tolerance == 1e-12
+
+    def test_defaults_are_valid(self) -> None:
+        """The default Twin constructs without complaint."""
+        twin = Twin()
+
+        assert twin.max_iterations == 100
+        assert twin.atol == 1e-9
+        assert twin.rtol == 1e-8
+        assert twin.tolerance is None
+
+    @pytest.mark.parametrize("atol", [0, 0.0, -1e-12, -1.0])
+    def test_invalid_atol(self, atol: float) -> None:
+        """atol must be strictly positive -- it is the near-zero scale floor."""
+        with pytest.raises(ValueError, match="atol"):
+            Twin(atol=atol)
+
+    @pytest.mark.parametrize("rtol", [-1e-12, -1.0])
+    def test_invalid_rtol(self, rtol: float) -> None:
+        """A negative rtol is rejected."""
+        with pytest.raises(ValueError, match="rtol"):
+            Twin(rtol=rtol)
+
+    def test_zero_rtol_allowed(self) -> None:
+        """rtol=0 is legal: it selects a purely absolute test."""
+        twin = Twin(rtol=0.0)
+
+        assert twin.rtol == 0.0
+
+
+# --- Regression: self-coupled component execution ---
+
+
+class SqrtNewton(Component):
+    """Newton iteration for sqrt(4); requires and provides the same key."""
+
+    @property
+    def name(self) -> str:
+        return "sqrt_newton"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"v"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"v"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["v"] = (ctx["v"] + 4 / ctx["v"]) / 2
+
+
+class TestSelfCoupledExecution:
+    """A self-dependent component must be iterated, not run once."""
+
+    def test_self_loop_converges(self) -> None:
+        """The Newton iteration reaches its fixed point, not one step of it."""
+        twin = Twin()
+        twin.add(SqrtNewton())
+
+        result = twin.run({"v": 1.0})
+
+        assert result["v"] == pytest.approx(2.0)
+
+    def test_self_loop_resolves_to_coupled_group(self) -> None:
+        """validate reports the self-loop as a coupled group."""
+        twin = Twin()
+        twin.add(SqrtNewton())
+
+        plan = twin.validate({"v": 1.0})
+
+        assert len(plan) == 1
+        assert isinstance(plan[0], CoupledGroup)
+        assert plan[0].feedback_keys == {"v"}
+
+    def test_self_loop_without_seed_raises(self) -> None:
+        """A self-loop needs an initial guess like any other feedback key."""
+        twin = Twin()
+        twin.add(SqrtNewton())
+
+        with pytest.raises(MissingInitialGuessError):
+            twin.run()
+
+    def test_non_converging_self_loop_raises(self) -> None:
+        """A diverging self-loop reports ConvergenceError, not a wrong answer."""
+
+        class Diverge(Component):
+            @property
+            def name(self) -> str:
+                return "diverge"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"w"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"w"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["w"] = ctx["w"] * 2 + 1
+
+        twin = Twin(max_iterations=5)
+        twin.add(Diverge())
+
+        with pytest.raises(ConvergenceError):
+            twin.run({"w": 1.0})
+
+
+class TestContextDunders:
+    """Context's remaining dict-like protocol methods."""
+
+    def test_delitem_missing_key_raises(self) -> None:
+        """Deleting an absent key raises KeyError."""
+        ctx = Context()
+
+        with pytest.raises(KeyError):
+            del ctx["nope"]
+
+    def test_contains(self) -> None:
+        """__contains__ reflects present and absent keys."""
+        ctx = Context()
+        ctx["present"] = 1
+
+        assert "present" in ctx
+        assert "absent" not in ctx
+
+    def test_len_tracks_size(self) -> None:
+        """__len__ follows insertions and deletions."""
+        ctx = Context()
+        assert len(ctx) == 0
+
+        ctx.update({"a": 1, "b": 2})
+        assert len(ctx) == 2
+
+        del ctx["a"]
+        assert len(ctx) == 1
+
+    def test_repr_shows_data(self) -> None:
+        """__repr__ includes the underlying mapping."""
+        ctx = Context()
+        ctx["temperature"] = 300.0
+
+        text = repr(ctx)
+        assert text.startswith("Context(")
+        assert "temperature" in text
+
+    def test_overwrite_replaces_value(self) -> None:
+        """__setitem__ on an existing key replaces rather than appends."""
+        ctx = Context()
+        ctx["k"] = 1
+        ctx["k"] = 2
+
+        assert ctx["k"] == 2
+        assert len(ctx) == 1
+
+
+# --- Regression: mixed absolute/relative convergence ---
+
+
+class LargeScaleProducer(Component):
+    """Feeds a large-magnitude key back into a loop (flux-like, ~1e13)."""
+
+    @property
+    def name(self) -> str:
+        return "large_producer"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"big"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"small"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["small"] = ctx["big"] / 4.0
+
+
+class LargeScaleConsumer(Component):
+    """Closes the loop; fixed point is big = 2e13."""
+
+    @property
+    def name(self) -> str:
+        return "large_consumer"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"small"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"big"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["big"] = ctx["small"] + 1.5e13
+
+
+class ZeroSeekingController(Component):
+    """Drives its own feedback key to exactly 0.0."""
+
+    @property
+    def name(self) -> str:
+        return "zero_controller"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"rho"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"rod"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["rod"] = -ctx["rho"] * 0.5
+
+
+class ZeroSeekingBalance(Component):
+    """Fixed point is rho = 0.0 exactly."""
+
+    @property
+    def name(self) -> str:
+        return "zero_balance"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"rod"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"rho"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["rho"] = ctx["rod"]
+
+
+class TestMixedConvergence:
+    """atol + rtol must handle both very large and near-zero feedback keys."""
+
+    def test_large_magnitude_key_converges(self) -> None:
+        """A ~1e13 feedback key converges on the relative half of the test."""
+        twin = Twin()
+        twin.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+
+        ctx = twin.run({"big": 1.0e13, "small": 0.0})
+
+        assert ctx["big"] == pytest.approx(2.0e13, rel=1e-6)
+
+    def test_absolute_only_needs_a_bigger_budget(self) -> None:
+        """Within one budget, mixed converges the 1e13 key and absolute cannot.
+
+        An absolute 1e-6 on a 1e13 quantity asks for a change far below the
+        ulp of the value (~2e-3), so it can only ever succeed by landing on
+        an exact floating-point fixed point -- which takes far longer, and
+        for a nonlinear loop may never happen at all.
+        """
+        budget = 18
+        inputs = {"big": 1.0e13, "small": 0.0}
+
+        mixed = Twin(max_iterations=budget)
+        mixed.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+        assert mixed.run(inputs)["big"] == pytest.approx(2.0e13, rel=1e-6)
+
+        absolute = Twin(max_iterations=budget, rtol=0.0, atol=1e-6)
+        absolute.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+        with pytest.raises(ConvergenceError):
+            absolute.run(inputs)
+
+    def test_key_converging_to_zero_converges(self) -> None:
+        """A feedback key heading to 0.0 converges on the absolute half.
+
+        A purely relative test never converges here: the change and the
+        value shrink at the same rate, so their ratio is constant.
+        """
+        twin = Twin()
+        twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+
+        ctx = twin.run({"rho": 1.0e-3})
+
+        assert ctx["rho"] == pytest.approx(0.0, abs=1e-8)
+
+    def test_key_converging_to_zero_fails_a_purely_relative_test(self) -> None:
+        """With atol driven to nothing, the zero-seeking key cannot converge."""
+        twin = Twin(atol=1e-300, rtol=1e-8, max_iterations=50)
+        twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+
+        with pytest.raises(ConvergenceError):
+            twin.run({"rho": 1.0e-3})
+
+    def test_mixed_scales_in_one_group(self) -> None:
+        """One group holding both a 1e13 key and a ~1 key converges."""
+
+        class Coupler(Component):
+            @property
+            def name(self) -> str:
+                return "coupler"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"huge"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"tiny"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["tiny"] = ctx["huge"] * 1e-13
+
+        class Backfeed(Component):
+            @property
+            def name(self) -> str:
+                return "backfeed"
+
+            @property
+            def requires(self) -> set[str]:
+                return {"tiny"}
+
+            @property
+            def provides(self) -> set[str]:
+                return {"huge"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["huge"] = 1e13 + ctx["tiny"] * 1e12
+
+        twin = Twin()
+        twin.add_all([Coupler(), Backfeed()])
+
+        ctx = twin.run({"huge": 1.0e13, "tiny": 0.0})
+
+        assert ctx["huge"] > 1e13
+        assert 0.0 < ctx["tiny"] < 100.0
+
+
+class TestDeprecatedTolerance:
+    """The old absolute-only tolerance keeps working, loudly."""
+
+    def test_tolerance_still_converges(self) -> None:
+        """A legacy tolerance value still drives convergence."""
+        twin = Twin(tolerance=1e-10)
+        twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+
+        with pytest.deprecated_call():
+            ctx = twin.run({"rho": 1.0e-3})
+
+        assert ctx["rho"] == pytest.approx(0.0, abs=1e-9)
+
+    def test_tolerance_warns(self) -> None:
+        """Using tolerance emits a DeprecationWarning naming the replacement."""
+        twin = Twin(tolerance=1e-8)
+        twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+
+        with pytest.warns(DeprecationWarning, match="atol and rtol"):
+            twin.run({"rho": 1.0e-3})
+
+    def test_tolerance_assigned_after_construction_takes_effect(self) -> None:
+        """tolerance set post-construction is honoured, not just at __init__."""
+        twin = Twin()
+        twin.tolerance = 1e-11
+
+        with pytest.deprecated_call():
+            twin.add_all([ZeroSeekingController(), ZeroSeekingBalance()])
+            twin.run({"rho": 1.0e-3})
+
+    def test_tolerance_is_absolute_only(self) -> None:
+        """tolerance maps to rtol=0, so a large-scale key stays hard to converge."""
+        twin = Twin(tolerance=1e-6, max_iterations=18)
+        twin.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+
+        with pytest.raises(ConvergenceError), pytest.deprecated_call():
+            twin.run({"big": 1.0e13, "small": 0.0})
+
+
+class TestConvergenceDiagnostics:
+    """ConvergenceError should say which key failed and why."""
+
+    def _failing_twin(self) -> Twin:
+        twin = Twin(rtol=0.0, atol=1e-6, max_iterations=20)
+        twin.add_all([LargeScaleProducer(), LargeScaleConsumer()])
+        return twin
+
+    def test_names_the_worst_key(self) -> None:
+        """The offending feedback key is reported."""
+        with pytest.raises(ConvergenceError) as exc_info:
+            self._failing_twin().run({"big": 1.0e13, "small": 0.0})
+
+        assert exc_info.value.worst_key in {"big", "small"}
+
+    def test_reports_tolerances_in_force(self) -> None:
+        """The error carries the atol/rtol actually used."""
+        with pytest.raises(ConvergenceError) as exc_info:
+            self._failing_twin().run({"big": 1.0e13, "small": 0.0})
+
+        assert exc_info.value.atol == 1e-6
+        assert exc_info.value.rtol == 0.0
+
+    def test_message_shows_scale_mismatch(self) -> None:
+        """The message contrasts the change against what was allowed."""
+        with pytest.raises(ConvergenceError) as exc_info:
+            self._failing_twin().run({"big": 1.0e13, "small": 0.0})
+
+        message = str(exc_info.value)
+        assert "worst key" in message
+        assert "allows |change| <=" in message
+        assert "normalised error" in message
+
+
+class TestConvergenceCriterion:
+    """Unit tests for the mixed criterion itself, independent of any model."""
+
+    def test_scale_awareness_for_large_values(self) -> None:
+        """A 1e-7 relative change passes mixed but not absolute-only."""
+        old = {"flux": 1.0e13}
+        new = {"flux": 1.0e13 + 1.0e6}
+
+        absolute, _, _, _ = _convergence_metric(old, new, atol=1e-6, rtol=0.0)
+        mixed, _, _, _ = _convergence_metric(old, new, atol=1e-9, rtol=1e-6)
+
+        assert absolute > 1e11  # hopeless
+        assert mixed < 1.0  # converged
+
+    def test_absolute_floor_near_zero(self) -> None:
+        """A 50% relative change at 1e-12 passes mixed but not relative-only."""
+        old = {"rho": 2.0e-12}
+        new = {"rho": 1.0e-12}
+
+        relative, _, _, _ = _convergence_metric(old, new, atol=1e-300, rtol=1e-8)
+        mixed, _, _, _ = _convergence_metric(old, new, atol=1e-9, rtol=1e-8)
+
+        assert relative > 1.0  # never converges
+        assert mixed < 1.0  # converged
+
+    def test_reports_the_worst_key(self) -> None:
+        """The worst-scoring key is identified, not merely the largest change."""
+        old = {"flux": 1.0e13, "rho": 0.0}
+        new = {"flux": 1.0e13 + 1.0, "rho": 1.0e-3}
+
+        _, key, delta, value = _convergence_metric(old, new, atol=1e-9, rtol=1e-8)
+
+        # flux moved by 1.0 but that is tiny relative to 1e13;
+        # rho moved by only 1e-3 yet is far outside its own allowance.
+        assert key == "rho"
+        assert delta == pytest.approx(1.0e-3)
+        assert value == pytest.approx(1.0e-3)
+
+    def test_no_feedback_keys_is_converged(self) -> None:
+        """An empty feedback set scores zero rather than raising."""
+        error, key, _, _ = _convergence_metric({}, {}, atol=1e-9, rtol=1e-8)
+
+        assert error == 0.0
+        assert key is None
+
+    def test_unchanged_values_score_zero(self) -> None:
+        """Identical sweeps converge immediately."""
+        values = {"a": 1.0e13, "b": 0.0, "c": -3.5}
+
+        error, _, _, _ = _convergence_metric(values, dict(values), 1e-9, 1e-8)
+
+        assert error == 0.0
+
+    def test_non_numeric_counts_as_unconverged_when_changed(self) -> None:
+        """A flipped non-numeric flag blocks convergence."""
+        changed, _, _, _ = _convergence_metric(
+            {"mode": "startup"}, {"mode": "power"}, atol=1e-9, rtol=1e-8
+        )
+        same, _, _, _ = _convergence_metric(
+            {"mode": "power"}, {"mode": "power"}, atol=1e-9, rtol=1e-8
+        )
+
+        assert changed > 1.0
+        assert same == 0.0
+
+
+# --- Regression: the two-phase step ---
+
+
+class Driver(Component):
+    """Publishes a value derived from a seeded input."""
+
+    @property
+    def name(self) -> str:
+        return "driver"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"seed"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"driver_out"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["driver_out"] = ctx["seed"] * 2.0
+
+
+class Recorder(Component):
+    """Counts execute and finalize calls, and keeps what it saw."""
+
+    def __init__(self) -> None:
+        self.executes = 0
+        self.finalizes = 0
+        self.seen: list[float] = []
+
+    @property
+    def name(self) -> str:
+        return "recorder"
+
+    @property
+    def requires(self) -> set[str]:
+        return set()
+
+    @property
+    def provides(self) -> set[str]:
+        return {"recorder_out"}
+
+    @property
+    def finalizes_from(self) -> set[str]:
+        return {"driver_out"}
+
+    def execute(self, ctx: Context) -> None:
+        self.executes += 1
+        ctx["recorder_out"] = 0.0
+
+    def finalize_step(self, ctx) -> None:
+        self.finalizes += 1
+        self.seen.append(ctx["driver_out"])
+
+
+class TestStep:
+    """Twin.step() runs the plan, then advances component state."""
+
+    @staticmethod
+    def _twin() -> tuple[Twin, Recorder]:
+        recorder = Recorder()
+        twin = Twin()
+        twin.add_all([Driver(), recorder])
+        return twin, recorder
+
+    def test_step_finalizes_once_per_component(self) -> None:
+        """One step means exactly one finalize call."""
+        twin, recorder = self._twin()
+
+        twin.step({"seed": 1.0})
+
+        assert recorder.finalizes == 1
+
+    def test_run_does_not_finalize(self) -> None:
+        """run() evaluates without advancing state."""
+        twin, recorder = self._twin()
+
+        twin.run({"seed": 1.0})
+
+        assert recorder.finalizes == 0
+        assert recorder.executes == 1
+
+    def test_finalize_sees_the_completed_plan(self) -> None:
+        """finalize_step runs after every component, not interleaved."""
+        twin, recorder = self._twin()
+
+        twin.step({"seed": 3.0})
+
+        # driver_out is only available once driver has run
+        assert recorder.seen == [6.0]
+
+    def test_state_advances_across_steps(self) -> None:
+        """Repeated steps accumulate state inside the component."""
+        twin, recorder = self._twin()
+
+        for value in (1.0, 2.0, 3.0):
+            twin.step({"seed": value})
+
+        assert recorder.seen == [2.0, 4.0, 6.0]
+        assert recorder.finalizes == 3
+
+    def test_step_returns_the_context(self) -> None:
+        """step() hands back the same context run() would."""
+        twin, _ = self._twin()
+
+        ctx = twin.step({"seed": 2.0})
+
+        assert ctx["driver_out"] == 4.0
+
+    def test_default_finalize_is_a_noop(self) -> None:
+        """Components that never override finalize_step are unaffected."""
+        twin = Twin()
+        twin.add_all([InputComponent(), ComputeComponent()])
+
+        ctx = twin.step({"raw_input": 5.0})
+
+        assert ctx["result"] == 20.0
+
+    def test_finalize_runs_after_a_coupled_group_converges(self) -> None:
+        """A finalize read of a feedback key sees the converged value."""
+
+        class Watcher(Component):
+            def __init__(self) -> None:
+                self.seen: list[float] = []
+
+            name = "watcher"
+            requires = set()
+            provides = {"watcher_out"}
+            finalizes_from = {"x"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["watcher_out"] = 0.0
+
+            def finalize_step(self, ctx) -> None:
+                self.seen.append(ctx["x"])
+
+        class CompX(Component):
+            name = "comp_x"
+            requires = {"y"}
+            provides = {"x"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["x"] = (ctx["y"] + 1.0) / 2.0
+
+        class CompY(Component):
+            name = "comp_y"
+            requires = {"x"}
+            provides = {"y"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["y"] = (ctx["x"] + 1.0) / 3.0
+
+        watcher = Watcher()
+        twin = Twin()
+        twin.add_all([CompX(), CompY(), watcher])
+        twin.set_initial_data({"x": 0.0, "y": 0.0})
+
+        twin.step()
+
+        # x = (y+1)/2, y = (x+1)/3  ->  x = 0.8
+        assert watcher.seen == [pytest.approx(0.8)]
+        assert len(watcher.seen) == 1  # once, not once per sweep
+
+
+class TestFinalizeContextIsReadOnly:
+    """finalize_step may not write to the context."""
+
+    @staticmethod
+    def _run(finalize_body) -> None:
+        class Writer(Component):
+            name = "writer"
+            requires = {"seed"}
+            provides = {"writer_out"}
+            finalizes_from = {"seed"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["writer_out"] = 1.0
+
+            def finalize_step(self, ctx) -> None:
+                finalize_body(ctx)
+
+        twin = Twin()
+        twin.add(Writer())
+        twin.step({"seed": 1.0})
+
+    def test_setitem_raises(self) -> None:
+        """Assigning a key during finalize is rejected."""
+
+        def write(ctx):
+            ctx["sneaky"] = 1.0
+
+        with pytest.raises(TypeError, match="does not support item assignment"):
+            self._run(write)
+
+    def test_delitem_raises(self) -> None:
+        """Deleting a key during finalize is rejected."""
+
+        def delete(ctx):
+            del ctx["seed"]
+
+        with pytest.raises(TypeError, match="does not support item deletion"):
+            self._run(delete)
+
+    def test_the_underlying_context_is_unchanged(self) -> None:
+        """A blocked write leaves no trace in the real context."""
+        twin = Twin()
+        captured: list = []
+
+        class Peek(Component):
+            name = "peek"
+            requires = {"seed"}
+            provides = {"peek_out"}
+            finalizes_from = {"seed"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["peek_out"] = 1.0
+
+            def finalize_step(self, ctx) -> None:
+                captured.append(dict(ctx))
+
+        twin.add(Peek())
+        ctx = twin.step({"seed": 1.0})
+
+        assert "sneaky" not in ctx
+        assert captured == [{"seed": 1.0, "peek_out": 1.0}]
+
+    def test_reads_still_work(self) -> None:
+        """Reading is unaffected -- the view is a Mapping."""
+        captured: list = []
+
+        def body(ctx):
+            captured.append((ctx["seed"], "seed" in ctx, len(ctx) > 0))
+
+        self._run(body)
+        assert captured == [(1.0, True, True)]
+
+
+class TestComponentOwnedHistory:
+    """A component may keep as much history as its scheme needs."""
+
+    def test_multi_level_history(self) -> None:
+        """A BDF-style component retains several past values."""
+
+        class HistoryKeeper(Component):
+            def __init__(self, depth: int) -> None:
+                self.history: list[float] = []
+                self._depth = depth
+
+            name = "history_keeper"
+            requires = set()
+            provides = {"levels"}
+            finalizes_from = {"driver_out"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["levels"] = float(len(self.history))
+
+            def finalize_step(self, ctx) -> None:
+                self.history.append(ctx["driver_out"])
+                del self.history[: -self._depth]
+
+        keeper = HistoryKeeper(depth=3)
+        twin = Twin()
+        twin.add_all([Driver(), keeper])
+
+        for value in (1.0, 2.0, 3.0, 4.0, 5.0):
+            twin.step({"seed": value})
+
+        assert keeper.history == [6.0, 8.0, 10.0]
+
+    def test_history_depth_is_invisible_to_the_graph(self) -> None:
+        """Keeping more history does not change the resolved plan."""
+
+        class Deep(Component):
+            def __init__(self) -> None:
+                self.history: list[float] = []
+
+            name = "deep"
+            requires = set()
+            provides = {"deep_out"}
+            finalizes_from = {"driver_out"}
+
+            def execute(self, ctx: Context) -> None:
+                ctx["deep_out"] = 0.0
+
+            def finalize_step(self, ctx) -> None:
+                self.history.append(ctx["driver_out"])
+
+        twin = Twin()
+        twin.add_all([Driver(), Deep()])
+
+        plan = twin.validate({"seed": 1.0})
+
+        assert [step.name for step in plan] == ["deep", "driver"]

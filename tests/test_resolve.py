@@ -8,6 +8,7 @@ from dt_tools.core.resolve import (
     CollisionError,
     CoupledGroup,
     DependencyResolver,
+    MissingFinalizeKeysError,
     MissingInitialGuessError,
     MissingKeysError,
 )
@@ -654,3 +655,294 @@ class TestSCCDetection:
                     assert a.names == b.names
                 else:
                     assert a.name == b.name
+
+
+# --- Regression: self-coupled components ---
+
+
+class SelfCoupled(Component):
+    """Requires and provides the same key -- a one-node cycle."""
+
+    @property
+    def name(self) -> str:
+        return "self_coupled"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"v"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"v"}
+
+    def execute(self, ctx: Context) -> None:
+        # Newton iteration for sqrt(4); fixed point is 2.0
+        ctx["v"] = (ctx["v"] + 4 / ctx["v"]) / 2
+
+
+class TestSelfCoupling:
+    """A component depending on its own output is a coupled group."""
+
+    def test_self_loop_becomes_coupled_group(self) -> None:
+        """A single-node SCC with a self-edge is not a plain component."""
+        resolver = DependencyResolver(initial_keys={"v"})
+        result = resolver.resolve([SelfCoupled()])
+
+        assert len(result) == 1
+        assert isinstance(result[0], CoupledGroup)
+
+    def test_self_loop_feedback_keys(self) -> None:
+        """Feedback keys are the keys both required and provided."""
+        resolver = DependencyResolver(initial_keys={"v"})
+        result = resolver.resolve([SelfCoupled()])
+
+        assert isinstance(result[0], CoupledGroup)
+        assert result[0].feedback_keys == {"v"}
+        assert result[0].names == ["self_coupled"]
+
+    def test_self_loop_needs_initial_guess(self) -> None:
+        """Without a seed value the self-loop reports a missing guess."""
+        resolver = DependencyResolver()
+
+        with pytest.raises(MissingInitialGuessError):
+            resolver.resolve([SelfCoupled()])
+
+    def test_plain_component_stays_plain(self) -> None:
+        """A component with no self-edge is still a bare Component."""
+        resolver = DependencyResolver()
+        result = resolver.resolve([ComponentA()])
+
+        assert not isinstance(result[0], CoupledGroup)
+
+
+class TestErrorMessageDetail:
+    """MissingInitialGuessError names the group's whole key exchange."""
+
+    def test_message_lists_exchanged_keys(self) -> None:
+        """The message tells the user which key to seed and what the group swaps."""
+        resolver = DependencyResolver()
+        with pytest.raises(MissingInitialGuessError) as exc_info:
+            resolver.resolve([ComponentCycleX(), ComponentCycleY()])
+
+        message = str(exc_info.value)
+        assert "Seed ctx[" in message
+        assert "internally exchanges" in message
+
+    def test_group_keys_populated(self) -> None:
+        """group_keys maps each missing key to every key the group provides."""
+        resolver = DependencyResolver()
+        with pytest.raises(MissingInitialGuessError) as exc_info:
+            resolver.resolve([ComponentCycleX(), ComponentCycleY()])
+
+        group_keys = exc_info.value.group_keys
+        assert group_keys
+        for missing_key, exchanged in group_keys.items():
+            assert missing_key in exchanged
+            assert exchanged == {"x", "y"}
+
+
+class TestScale:
+    """Graph algorithms must not be bounded by the interpreter stack."""
+
+    @staticmethod
+    def _chain(count: int, reverse_names: bool) -> list[Component]:
+        """Build a linear chain k0 -> k1 -> ... of *count* components.
+
+        When *reverse_names* is True the component names sort in the
+        opposite order to their dependencies, which forces the deepest
+        possible depth-first traversal.
+        """
+        components: list[Component] = []
+        for i in range(count):
+            index = count - i if reverse_names else i
+            components.append(
+                type(
+                    f"Chain{i}",
+                    (Component,),
+                    {
+                        "name": f"c{index:05d}",
+                        "requires": {f"k{i}"},
+                        "provides": {f"k{i + 1}"},
+                        "execute": lambda self, ctx: None,
+                    },
+                )()
+            )
+        return components
+
+    def test_deep_chain_reverse_sorted_names(self) -> None:
+        """A 3000-long chain resolves without exhausting the stack."""
+        resolver = DependencyResolver(initial_keys={"k0"})
+        result = resolver.resolve(self._chain(3000, reverse_names=True))
+
+        assert len(result) == 3000
+
+    def test_deep_chain_forward_sorted_names(self) -> None:
+        """The same chain resolves when names sort with the dependencies."""
+        resolver = DependencyResolver(initial_keys={"k0"})
+        result = resolver.resolve(self._chain(3000, reverse_names=False))
+
+        assert len(result) == 3000
+
+    def test_deep_chain_execution_order_is_valid(self) -> None:
+        """Every component still runs after the one it depends on."""
+        resolver = DependencyResolver(initial_keys={"k0"})
+        result = resolver.resolve(self._chain(500, reverse_names=True))
+
+        provided = {"k0"}
+        for step in result:
+            assert not isinstance(step, CoupledGroup)
+            assert step.requires <= provided
+            provided |= step.provides
+
+
+class TestPublicApi:
+    """The package surface is consistent and properly typed."""
+
+    def test_execution_step_is_a_real_type_alias(self) -> None:
+        """ExecutionStep must not be a bare string."""
+        from dt_tools.core.resolve import ExecutionStep
+
+        assert not isinstance(ExecutionStep, str)
+
+    def test_top_level_exports_match_core(self) -> None:
+        """dt_tools and dt_tools.core expose the same names."""
+        import dt_tools
+        import dt_tools.core
+
+        assert dt_tools.__all__ == dt_tools.core.__all__
+
+    def test_errors_importable_from_top_level(self) -> None:
+        """Every public name in __all__ is actually reachable."""
+        import dt_tools
+
+        for name in dt_tools.__all__:
+            assert hasattr(dt_tools, name), name
+
+    def test_importing_package_does_not_require_matplotlib(self) -> None:
+        """The viz extra stays optional -- plot_graph imports lazily."""
+        import subprocess
+        import sys
+
+        code = (
+            "import sys, dt_tools; "
+            "assert 'matplotlib.pyplot' not in sys.modules"
+        )
+        assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
+# --- Regression: finalize-time reads ---
+
+
+class FinalizeConsumer(Component):
+    """Provides 'a' with no inputs, but reads 'b' when finalizing."""
+
+    @property
+    def name(self) -> str:
+        return "consumer"
+
+    @property
+    def requires(self) -> set[str]:
+        return set()
+
+    @property
+    def provides(self) -> set[str]:
+        return {"a"}
+
+    @property
+    def finalizes_from(self) -> set[str]:
+        return {"b"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["a"] = 1.0
+
+
+class FinalizeProducer(Component):
+    """Consumes 'a' and provides 'b' -- the key the consumer finalizes from."""
+
+    @property
+    def name(self) -> str:
+        return "producer"
+
+    @property
+    def requires(self) -> set[str]:
+        return {"a"}
+
+    @property
+    def provides(self) -> set[str]:
+        return {"b"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["b"] = ctx["a"] * 2.0
+
+
+class TestFinalizeKeys:
+    """finalizes_from constrains nothing, but must still be satisfiable."""
+
+    def test_creates_no_dependency_edge(self) -> None:
+        """A finalize read of a downstream key must not form a cycle.
+
+        producer depends on consumer via 'a'. consumer finalizes from 'b',
+        which producer provides. Were that an edge, the two would be a
+        coupled group; it is not, so they stay a plain chain.
+        """
+        resolver = DependencyResolver()
+        result = resolver.resolve([FinalizeProducer(), FinalizeConsumer()])
+
+        assert not any(isinstance(step, CoupledGroup) for step in result)
+        assert [step.name for step in result] == ["consumer", "producer"]
+
+    def test_satisfied_by_a_provider(self) -> None:
+        """A finalize key produced during the step resolves cleanly."""
+        resolver = DependencyResolver()
+
+        assert len(resolver.resolve([FinalizeProducer(), FinalizeConsumer()])) == 2
+
+    def test_satisfied_by_an_initial_key(self) -> None:
+        """A finalize key supplied as an initial value is acceptable."""
+        resolver = DependencyResolver(initial_keys={"b"})
+        result = resolver.resolve([FinalizeConsumer()])
+
+        assert [step.name for step in result] == ["consumer"]
+
+    def test_unsatisfiable_key_raises(self) -> None:
+        """A finalize key nobody provides is a resolve-time error."""
+        resolver = DependencyResolver()
+
+        with pytest.raises(MissingFinalizeKeysError):
+            resolver.resolve([FinalizeConsumer()])
+
+    def test_error_names_key_and_component(self) -> None:
+        """The message identifies the key and who declared it."""
+        resolver = DependencyResolver()
+        with pytest.raises(MissingFinalizeKeysError) as exc_info:
+            resolver.resolve([FinalizeConsumer()])
+
+        message = str(exc_info.value)
+        assert "'b'" in message
+        assert "consumer" in message
+        assert exc_info.value.missing == {"b": ["consumer"]}
+
+    def test_default_is_empty(self) -> None:
+        """Components that never override finalizes_from declare nothing."""
+        assert ComponentA().finalizes_from == set()
+
+    def test_plain_components_still_resolve(self) -> None:
+        """Adding the check does not disturb models that never finalize."""
+        resolver = DependencyResolver()
+        result = resolver.resolve([ComponentB(), ComponentA()])
+
+        assert [step.name for step in result] == ["comp_a", "comp_b"]
+
+    def test_error_is_a_resolution_error(self) -> None:
+        """It joins the existing resolution error hierarchy."""
+        from dt_tools.core.resolve import ResolutionError
+
+        assert issubclass(MissingFinalizeKeysError, ResolutionError)
+
+    def test_exported_from_both_packages(self) -> None:
+        """The new error is reachable from the top-level package."""
+        import dt_tools
+        import dt_tools.core
+
+        assert dt_tools.MissingFinalizeKeysError is MissingFinalizeKeysError
+        assert dt_tools.__all__ == dt_tools.core.__all__
