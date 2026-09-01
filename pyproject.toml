@@ -67,6 +67,13 @@ disable = [
     "unnecessary-ellipsis",
 ]
 
+[tool.pylint.basic]
+# A, S and N are the symbols in dN/dt = A N + S, and G is the networkx
+# convention for a graph. The Bateman module and its docstrings are written
+# in that notation; renaming them to satisfy snake_case would disconnect the
+# code from the equation it implements.
+good-names = ["A", "S", "N", "_N", "G", "i", "j", "k", "n", "x", "y", "_"]
+
 [tool.pylint.design]
 # Raised to what the resolver and the graph plotter actually need, rather
 # than disabled -- the checks still fire past these.
