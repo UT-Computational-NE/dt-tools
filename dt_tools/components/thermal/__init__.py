@@ -38,6 +38,30 @@ and every property, radius, mesh density and correlation is replaceable.
 
 Temperatures are in **kelvin** throughout, and lengths in metres.
 
+Where the drop sits
+-------------------
+
+For a TRIGA element, solved at a few powers (all in Celsius for legibility):
+
+======  ==========  ========  =========  =========  ========  =========
+power   centreline  fuel avg  fuel surf  clad wall  gap drop  film drop
+(kW)
+======  ==========  ========  =========  =========  ========  =========
+10      24.5        23.9      23.4       22.5       0.8       2.5
+100     62.9        57.9      53.2       44.4       8.1       24.4
+500     200.4       178.7     157.9      114.8      40.0      94.8
+======  ==========  ========  =========  =========  ========  =========
+
+Two things to read off it.  The rise is not proportional to power, because
+the fuel conductivity climbs with temperature while the surface coefficient
+climbs with power -- so a constant K/kW is wrong in both directions at once.
+And the gap carries the largest single drop, which is exactly what a lumped
+fuel-plus-clad capacity discards.
+
+Note the shipped surface correlation is single phase, and the clad wall
+passes 100 C at about 388 kW.  Nothing here knows that; substitute a
+correlation covering boiling before trusting temperatures above it.
+
 Properties
 ----------
 

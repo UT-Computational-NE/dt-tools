@@ -26,6 +26,7 @@ import numpy as np
 
 from dt_tools import Component, Twin
 from dt_tools.components import (ChainBatemanComponent, Function,
+                                 FuelTemperature, triga_pin,
                                  xenon_samarium_chain)
 from dt_tools.core.resolve import CoupledGroup
 
@@ -36,10 +37,8 @@ LAMBDA = np.array([1.27e-2, 3.18e-2, 1.16e-1, 3.11e-1, 1.40e0, 3.87e0])
 BETA_EFF = 0.0070      # total delayed neutron fraction, dk/k
 GEN_TIME = 4.0e-5      # prompt neutron generation time, s
 
-ALPHA_T = -1.05e-4     # fuel temperature coefficient, dk/k per degC
-T_COOLANT = 30.0       # pool temperature, degC
-HEAT_CAP = 1.5e4       # lumped core heat capacity, J/degC
-THERM_RES = 3.0e-4     # core-to-pool thermal resistance, degC/W
+ALPHA_T = -1.05e-4     # fuel temperature coefficient, dk/k per K
+T_COOLANT = 293.15     # pool temperature, K
 
 P0 = 1.0e5             # initial power, W
 FLUX_PER_WATT = 1.0e7  # core-average flux per watt, n/cm^2/s/W
@@ -98,37 +97,24 @@ class PointKinetics(Component):
         self._y = self._advance(ctx["rho_total"], ctx["dt"])
 
 
-class FuelTemperature(Component):
-    """Lumped fuel temperature with its own thermal inertia.
+class TemperatureFeedback(Component):
+    """Reactivity from the fuel temperature.
 
-    Same two-phase split: ``execute`` solves for the end-of-step temperature
-    from the *committed* previous temperature, so it is repeatable;
-    ``finalize_step`` commits the converged result.
+    Split out from the conduction solve rather than bundled into it. The
+    pin knows how hot it is; only the core physics knows what that is worth
+    in reactivity, and the two are replaceable independently.
     """
 
-    name = "fuel_temperature"
-    requires = {"power"}
-    provides = {"fuel_temp", "rho_temp"}
-    finalizes_from = {"fuel_temp"}
-
-    def __init__(self, t0=T_COOLANT):
-        self._T = t0
+    name = "temperature_feedback"
+    requires = {"fuel_temp"}
+    provides = {"rho_temp"}
 
     def execute(self, ctx):
-        dt = ctx.get("dt", DT)
-        tau = THERM_RES * HEAT_CAP
-        temp = (self._T + dt * (ctx["power"] / HEAT_CAP + T_COOLANT / tau)) / (
-            1.0 + dt / tau
-        )
-        ctx["fuel_temp"] = temp
-        ctx["rho_temp"] = ALPHA_T * (temp - T_COOLANT)
-
-    def finalize_step(self, ctx):
-        self._T = ctx["fuel_temp"]
+        ctx["rho_temp"] = ALPHA_T * (ctx["fuel_temp"] - T_COOLANT)
 
 
 XE135_XS_REF = 2.65e-18   # Xe-135 absorption at 293 K, cm^2
-T_REF_K = 293.0
+T_REF_K = 293.15
 
 
 def poison_chain(doppler=False):
@@ -144,7 +130,7 @@ def poison_chain(doppler=False):
     xe135_xs = None
     if doppler:
         xe135_xs = Function(
-            lambda ctx: XE135_XS_REF * (T_REF_K / (ctx["fuel_temp"] + 273.15)) ** 0.5,
+            lambda ctx: XE135_XS_REF * (T_REF_K / ctx["fuel_temp"]) ** 0.5,
             depends_on={"fuel_temp"},
         )
     return xenon_samarium_chain(SIGMA_F, xe135_xs=xe135_xs)
@@ -200,7 +186,9 @@ class XenonSamarium(ChainBatemanComponent):
 # to exactly cancel the temperature defect and the poison worth -- which is
 # what rod withdrawal does in the real reactor.
 
-T_EQ = T_COOLANT + P0 * THERM_RES
+# The pin, and the fuel temperature it settles at on the initial power.
+PIN = triga_pin()
+T_EQ = PIN.average(PIN.solve(P0), heated_only=True)
 FLUX_EQ = P0 * FLUX_PER_WATT
 
 
@@ -217,14 +205,17 @@ def build_twin(doppler=False):
     return Twin().add_all([
         ReactivityBalance(),
         PointKinetics(P0),
-        FuelTemperature(T_EQ),
+        FuelTemperature(triga_pin()).initialise(P0),
+        TemperatureFeedback(),
         XenonSamarium(chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE),
     ])
 
 
 def main():
     twin = build_twin()
-    static = {"dt": DT, "rho_ext": 0.0, "rho_temp": 0.0}
+    # Seeding fuel_temp, not rho_temp: adding the conduction solve changed
+    # which edge the resolver cuts, and it says so by name when it is wrong.
+    static = {"dt": DT, "rho_ext": 0.0, "fuel_temp": T_EQ}
 
     print("Resolved plan\n" + "-" * 60)
     for i, s in enumerate(twin.validate(static), 1):
@@ -235,24 +226,38 @@ def main():
             print(f"  [{i}] {s.name}")
 
     print(f"""
-  Started at equilibrium: {P0/1e3:.0f} kW, {T_EQ:.0f} C, poisons saturated.
+  Started at equilibrium: {P0/1e3:.0f} kW, {T_EQ-273.15:.0f} C fuel, poisons saturated.
   rho_ext is biased {RHO_BIAS/BETA_EFF:+.3f}$ to hold it critical there --
   the temperature defect plus the poison worth.
 
-  At t=0 a further +0.15$ is inserted. Power rises until the negative
-  temperature coefficient cancels the step, then the poisons readjust to
-  the new flux over the following hours.
+  At t=0 a further +0.15$ is inserted. Power jumps, then falls back as the
+  fuel heats and its negative coefficient cancels the step. The poisons
+  follow the new flux over the hour after that.
 """)
-    print(f"{'t (h)':>7} {'power (kW)':>11} {'T_fuel (C)':>11} "
-          f"{'rho_temp ($)':>13} {'rho_xe ($)':>11} {'Xe-135':>11}")
+    print(f"{'t':>8} {'power (kW)':>11} {'T_fuel (C)':>11} {'T_clad (C)':>11} "
+          f"{'rho_temp ($)':>13} {'rho_xe ($)':>11}")
 
-    steps = int(6 * 3600 / DT)
-    for n in range(1, steps + 1):
+    marks = {1: "0.5 s", 20: "10 s", 60: "30 s", 120: "1 min", 240: "2 min",
+             600: "5 min", 1200: "10 min", 2400: "20 min", 3600: "30 min",
+             7200: "60 min"}
+    for step in range(1, 7201):
         ctx = twin.step({**static, "rho_ext": RHO_BIAS + 0.15 * BETA_EFF})
-        if n % (3600 // int(DT * 2)) == 0 or n == 1:
-            print(f"{n * DT / 3600:>7.2f} {ctx['power'] / 1e3:>11.3f} "
-                  f"{ctx['fuel_temp']:>11.2f} {ctx['rho_temp'] / BETA_EFF:>13.4f} "
-                  f"{ctx['rho_xenon'] / BETA_EFF:>11.4f} {ctx['n_xe135']:>11.3e}")
+        if step in marks:
+            print(f"{marks[step]:>8} {ctx['power']/1e3:>11.3f} "
+                  f"{ctx['fuel_temp']-273.15:>11.2f} "
+                  f"{ctx['clad_temp']-273.15:>11.2f} "
+                  f"{ctx['rho_temp']/BETA_EFF:>13.4f} "
+                  f"{ctx['rho_xenon']/BETA_EFF:>11.4f}")
+
+    settled = PIN.average(PIN.solve(ctx["power"]), heated_only=True)
+    print(f"""
+  The fuel lags: at 10 s it is still climbing, and settles over a few
+  minutes. Fuel and clad move on visibly different timescales, which is what
+  resolving them separately buys -- a lumped capacity has only one.
+
+  The steady pin temperature at the final {ctx['power']/1e3:.1f} kW is
+  {settled-273.15:.2f} C, against {ctx['fuel_temp']-273.15:.2f} C reached here.
+""")
 
 
 def doppler_demo():
@@ -260,7 +265,9 @@ def doppler_demo():
     print("\n\nState-dependent cross sections\n" + "=" * 60)
     for label, doppler in (("constant", False), ("Doppler-broadened", True)):
         chain = poison_chain(doppler)
-        poisons = XenonSamarium(chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE)
+        poisons = XenonSamarium(
+            chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE
+        )
         print(f"\n  Xe-135 absorption {label}:")
         print(f"    chain.depends_on      = {set(chain.depends_on) or '{}'}")
         print(f"    component.requires    = {poisons.requires or '{}'}")

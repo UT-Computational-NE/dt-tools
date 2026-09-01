@@ -141,8 +141,7 @@ Each directory under `examples/` is runnable with `python run.py`.
 |---|---|
 | `00_minimal_twin` | the contract, three acyclic components |
 | `01_coupled_twin` | a feedback loop, checked against its analytical solution |
-| `02_simple_triga` | kinetics, fuel temperature and poisons: a coupled group plus a lagged chain |
-| `04_fuel_pin` | radial conduction in a clad pin, steady state and transient |
+| `02_simple_triga` | kinetics, radial fuel conduction and poisons: a coupled group plus a lagged chain |
 
 ## Development
 
