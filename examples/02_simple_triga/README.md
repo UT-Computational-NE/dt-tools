@@ -1,13 +1,14 @@
 # 02 — A simplified UT TRIGA twin
 
-Four components: reactivity balance, point kinetics, fuel temperature, and
-xenon/samarium. It is the smallest model that shows both structures the
-framework exists to handle.
+Five components: reactivity balance, point kinetics, radial fuel conduction,
+temperature feedback, and xenon/samarium. It is the smallest model that shows
+both structures the framework exists to handle.
 
 ```
 [1] xenon_samarium
-[2] CoupledGroup ['reactivity_balance', 'point_kinetics', 'fuel_temperature']
-      feedback keys: ['rho_temp']
+[2] CoupledGroup ['temperature_feedback', 'reactivity_balance',
+                  'point_kinetics', 'fuel_temperature']
+      feedback keys: ['fuel_temp']
 ```
 
 ## The coupled group
@@ -39,15 +40,44 @@ advances it exactly once, in `finalize_step`:
 | component | `execute` | `finalize_step` |
 |---|---|---|
 | `point_kinetics` | solve for power from the *committed* precursors | commit precursors at the converged reactivity |
-| `fuel_temperature` | solve for end-of-step T from the *committed* T | commit T |
+| `fuel_temperature` | solve the pin from the *committed* profile | commit the profile |
 | `xenon_samarium` | report the current inventory | advance the inventory one Bateman step |
 
-Point kinetics and fuel temperature solve inside `execute` because power and
+Point kinetics and the pin solve inside `execute` because power and
 temperature must respond to reactivity within the step — that is what makes
 the cycle real. Both read committed state without touching it, so a repeated
-sweep gives a repeated answer, and both redo the solve once at the converged
-value in `finalize_step`. The duplicated solve is a 7×7 system; correctness
-is worth more than avoiding it.
+sweep gives a repeated answer.
+
+`temperature_feedback` holds no state at all; it is a pure function of the
+fuel temperature.
+
+## Fuel temperature is a real conduction solve
+
+`fuel_temperature` is `FuelTemperature(triga_pin())` from
+`dt_tools.components` — a radial finite-volume solve through the zirconium
+rod, the fuel annulus, the helium gap and the clad, with temperature-dependent
+properties. The example contributes the geometry choice and nothing else:
+
+```python
+FuelTemperature(triga_pin()).initialise(P0)
+```
+
+It replaced a lumped capacity with a fixed resistance to the coolant, and the
+difference is not cosmetic. After the same +0.15\$ insertion the lumped model
+settled at **133.3 kW** and the pin settles at **127.8 kW**, because the pin
+sheds heat *better* as it heats up: the fuel conductivity rises with
+temperature and the surface coefficient rises with power. A constant K/kW
+cannot represent that.
+
+Splitting `temperature_feedback` out of the conduction solve is deliberate.
+The pin knows how hot it is; only the core physics knows what that is worth in
+reactivity. The two are then replaceable independently.
+
+**One thing to notice:** adding the conduction solve changed which edge the
+resolver cuts — the feedback key moved from `rho_temp` to `fuel_temp`, so
+`fuel_temp` is what now needs seeding. Which key that is remains an internal
+detail of the resolver, and it names the one you are missing when you get it
+wrong.
 
 ## Xenon/samarium comes from the framework
 
@@ -138,19 +168,25 @@ does in the real reactor.
 A +0.15\$ insertion on top of that equilibrium:
 
 ```
-  t (h)  power (kW)  T_fuel (C)  rho_temp ($)  rho_xe ($)      Xe-135
-   0.00     119.314       60.58       -0.4587     -1.3905   3.639e+14
-   0.50     133.421       70.03       -0.6004     -1.3901   3.637e+14
-   ...
-   6.00     130.259       69.08       -0.5862     -1.4044   3.732e+14
+       t  power (kW)  T_fuel (C)  T_clad (C)  rho_temp ($)  rho_xe ($)
+   0.5 s     120.478       58.04       44.78       -0.5705     -1.3457
+    10 s     143.528       61.03       46.53       -0.6154     -1.3457
+    30 s     140.445       66.36       50.09       -0.6953     -1.3457
+   1 min     129.040       68.23       51.44       -0.7235     -1.3457
+   2 min     127.410       67.87       51.21       -0.7181     -1.3456
+  60 min     127.803       67.95       51.26       -0.7193     -1.3453
 ```
 
-Power rises until the negative temperature coefficient cancels the step,
-then the poisons readjust to the higher flux over the following hours.
+The prompt jump takes power to 120 kW, delayed neutrons carry it to a peak
+near 143 kW while the fuel is still cold, and the temperature coefficient then
+pulls it back to 127.8 kW. Fuel and clad settle on visibly different
+timescales — which is the thing a single lumped capacity cannot show, since it
+has only one.
 
-Both numbers check out by hand. The temperature coefficient must absorb the
-insertion, so ΔT = 0.15 × β / |α_T| = 10.0 °C, against 10.03 °C observed;
-that puts the new power at (70 − 30)/R = 133.3 kW, against 133.4 kW.
+Two checks by hand. The temperature coefficient has to absorb the insertion,
+so the fuel must rise by 0.15 × β / |α_T| = **10.0 °C**; it rises 9.91. And
+solving the pin directly at the settled 127.8 kW gives **67.95 °C**, exactly
+what the transient reaches.
 
 ## Run it
 

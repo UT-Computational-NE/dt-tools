@@ -20,6 +20,19 @@ from dt_tools.components.chains import (
     xenon_chain,
     xenon_samarium_chain,
 )
+from dt_tools.components.thermal import (
+    FuelPin,
+    FuelTemperature,
+    Gap,
+    Layer,
+    Material,
+    ThermalConvergenceError,
+    triga_clad,
+    triga_fuel,
+    triga_pin,
+    triga_surface_htc,
+    triga_zirconium,
+)
 from dt_tools.components.xs import (
     Constant,
     CrossSection,
@@ -34,13 +47,29 @@ __all__ = [
     "Constant",
     "CrossSection",
     "DecayChain",
+    "FuelPin",
+    "FuelTemperature",
     "Function",
+    "Gap",
     "Interpolated",
+    "Layer",
+    "Material",
     "NUCLEAR_DATA",
     "Nuclide",
+    "ThermalConvergenceError",
     "Transition",
     "as_cross_section",
     "samarium_chain",
+    "triga_clad",
+    "triga_fuel",
+    "triga_pin",
+    "triga_surface_htc",
+    "triga_zirconium",
     "xenon_chain",
     "xenon_samarium_chain",
 ]
+
+# Note: thermal.Polynomial / Tabulated / Function and xs.Constant / Function
+# share names, so the property classes stay behind
+# ``dt_tools.components.thermal``. Material accepts numbers, polynomial
+# coefficient sequences and plain callables, so most models never need them.
