@@ -66,7 +66,7 @@ class Material:
             conductivity: Thermal conductivity, W/m/K.
             density: Mass density, kg/m^3.  Taken as constant.
             specific_heat: Specific heat, J/kg/K.
-            
+
         Returns:
             A material whose ``heat_capacity`` is ``density * specific_heat``.
 
@@ -106,10 +106,11 @@ class Layer:
 class Gap:
     """An unmeshed annulus represented by a contact conductance.
 
-    A helium gap is thin, has negligible heat capacity, and usually carries
-    the largest single temperature drop in the pin.  Modelling it as a
-    resistance rather than a meshed region avoids putting cells where they
-    buy nothing.
+    A helium gap is thin, has negligible heat capacity, and carries a
+    temperature drop out of all proportion to its thickness -- in a TRIGA
+    element at 100 kW, 128 K/mm against 1.3 for the clad and 0.6 for the
+    fuel.  Modelling it as a resistance rather than a meshed region puts that
+    resistance where it belongs without spending cells on 63 um of helium.
 
     The gap occupies radial space, so it displaces the layers outside it,
     but it stores no energy and its own conduction is not resolved.

@@ -657,6 +657,80 @@ class TestPropertyRangeGuards:
         assert "after 1 sweeps" in str(info.value)
 
 
+class TestResistanceSplit:
+    """Where the temperature drop sits, which the documentation claims.
+
+    A prose claim about which resistance dominates is exactly the kind that
+    drifts, so it is pinned here.  An earlier draft asserted the gap carried
+    the largest drop -- true for an LWR pin, false for this one.
+    """
+
+    def _drops(self, power: float) -> dict[str, float]:
+        """The four series resistances, as temperature drops in K."""
+        pin = triga_pin()
+        profile = pin.solve(power)
+        wall = pin.wall_temperature(profile, power)
+        fuel = np.flatnonzero(pin.heated)
+        return {
+            "fuel": profile[0] - profile[fuel[-1]],
+            "gap": profile[fuel[-1]] - profile[fuel[-1] + 1],
+            "clad": profile[fuel[-1] + 1] - wall,
+            "film": wall - pin.coolant_temperature,
+        }
+
+    @pytest.mark.parametrize("power", [1.0e4, 1.0e5, 5.0e5, 1.0e6])
+    def test_the_four_drops_account_for_the_whole_rise(self, power: float) -> None:
+        """Nothing is unaccounted for, so the split is the whole budget."""
+        pin = triga_pin()
+        profile = pin.solve(power)
+        total = profile[0] - pin.coolant_temperature
+        assert sum(self._drops(power).values()) == pytest.approx(total, rel=1e-9)
+
+    @pytest.mark.parametrize("power", [1.0e4, 1.0e5, 5.0e5, 1.0e6])
+    def test_the_film_dominates_at_every_power(self, power: float) -> None:
+        """Not the gap: this fuel conducts well behind a very thin gap."""
+        drops = self._drops(power)
+        assert max(drops, key=drops.get) == "film"
+
+    @pytest.mark.parametrize("power", [1.0e4, 1.0e5, 5.0e5, 1.0e6])
+    def test_the_ordering_is_film_fuel_gap_clad(self, power: float) -> None:
+        """The exact ordering the module docstring states."""
+        drops = self._drops(power)
+        assert drops["film"] > drops["fuel"] > drops["gap"] > drops["clad"]
+
+    def test_the_gap_is_the_worst_resistance_per_unit_thickness(self) -> None:
+        """Which is the real reason it earns a contact conductance."""
+        drops = self._drops(1.0e5)
+        thickness = {
+            "fuel": 0.018161 - 0.003175,
+            "gap": 0.0182245 - 0.018161,
+            "clad": 0.0187325 - 0.0182245,
+        }
+        per_mm = {
+            name: drops[name] / (metres * 1e3)
+            for name, metres in thickness.items()
+        }
+        assert max(per_mm, key=per_mm.get) == "gap"
+        assert per_mm["gap"] > 50 * max(per_mm["fuel"], per_mm["clad"])
+
+    def test_the_rise_is_not_proportional_to_power(self) -> None:
+        """The other documented claim: a constant K/kW would be wrong."""
+        pin = triga_pin()
+        base = pin.average(pin.solve(1.0e5), heated_only=True) - pin.coolant_temperature
+        tenfold = (
+            pin.average(pin.solve(1.0e6), heated_only=True) - pin.coolant_temperature
+        )
+        # Ten times the power gives less than ten times the rise.
+        assert tenfold < 10 * base
+
+    def test_the_wall_passes_saturation_near_the_documented_power(self) -> None:
+        """The single-phase caveat names 388 kW; hold the docs to it."""
+        pin = triga_pin()
+        below = pin.wall_temperature(pin.solve(3.7e5), 3.7e5)
+        above = pin.wall_temperature(pin.solve(4.0e5), 4.0e5)
+        assert below < 373.15 < above
+
+
 class TestTrigaDefaults:
     """The shipped TRIGA configuration."""
 

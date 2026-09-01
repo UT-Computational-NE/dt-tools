@@ -59,6 +59,10 @@ class FuelTemperature(Component):
             one pin in a model.
         profile_key: Publish the whole radial profile under this key as
             well.  None keeps it private.
+
+    Raises:
+        ValueError: If no layer of *pin* generates heat, so that there is no
+            fuel temperature to report.
     """
 
     def __init__(

@@ -14,8 +14,10 @@ Three things make this worth solving rather than lumping:
   rises with power.
 * The clad is thin and has a much larger volumetric heat capacity than the
   fuel, so the two respond on different timescales.
-* The gap dominates the total resistance, so lumping fuel and clad together
-  loses the largest single term.
+* The fuel's own gradient is large -- at 1 MW the centreline runs 82 K above
+  the fuel surface -- and the two numbers a model needs sit at opposite ends
+  of it: the safety limit is on the centreline, the reactivity feedback on
+  the volume average.  A single lumped temperature is neither.
 
 Layout
 ------
@@ -41,22 +43,32 @@ Temperatures are in **kelvin** throughout, and lengths in metres.
 Where the drop sits
 -------------------
 
-For a TRIGA element, solved at a few powers (all in Celsius for legibility):
+The fuel-to-coolant difference splits across four resistances in series.  For
+a TRIGA element:
 
-======  ==========  ========  =========  =========  ========  =========
-power   centreline  fuel avg  fuel surf  clad wall  gap drop  film drop
-(kW)
-======  ==========  ========  =========  =========  ========  =========
-10      24.5        23.9      23.4       22.5       0.8       2.5
-100     62.9        57.9      53.2       44.4       8.1       24.4
-500     200.4       178.7     157.9      114.8      40.0      94.8
-======  ==========  ========  =========  =========  ========  =========
+======  =========  =====  =========  ======  ==========
+power   fuel cond  gap    clad cond  film    centreline
+(kW)    (K)        (K)    (K)        (K)     (C)
+======  =========  =====  =========  ======  ==========
+10      1.0        0.8    0.1        2.5     24.5
+100     9.7        8.1    0.6        24.4    62.9
+500     42.6       40.0   3.0        94.8    200.4
+1000    82.2       79.7   5.9        124.9   312.7
+======  =========  =====  =========  ======  ==========
 
-Two things to read off it.  The rise is not proportional to power, because
-the fuel conductivity climbs with temperature while the surface coefficient
-climbs with power -- so a constant K/kW is wrong in both directions at once.
-And the gap carries the largest single drop, which is exactly what a lumped
-fuel-plus-clad capacity discards.
+Two things to read off it.
+
+The rise is not proportional to power, because the fuel conductivity climbs
+with temperature while the surface coefficient climbs with power -- so a
+constant K/kW is wrong in both directions at once.
+
+And the surface film is the largest resistance at every power, followed by
+the fuel's own conduction, then the gap, then the clad.  That ordering is
+worth stating because the LWR intuition is the opposite: there the gap does
+dominate, but that is a wide gap around a low-conductivity oxide pellet at
+high linear power.  A TRIGA element is a hydride conducting several times
+better, behind a 63 um gap at 2840 W/m^2/K, at a far lower power density.
+Which resistance dominates is a property of the design, not of fuel pins.
 
 Note the shipped surface correlation is single phase, and the clad wall
 passes 100 C at about 388 kW.  Nothing here knows that; substitute a
