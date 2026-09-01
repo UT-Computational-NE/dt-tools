@@ -1,0 +1,172 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+# A new push to a PR makes the in-flight run obsolete.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests (python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      # Report every version, rather than hiding the rest behind the first
+      # failure -- a break on one version only is the interesting case.
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,viz]"
+
+      - name: Test
+        run: pytest --cov=dt_tools --cov-report=term-missing --cov-fail-under=95
+
+  lint:
+    name: pylint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # The lowest supported version, so anything that only parses on a
+          # newer one is caught here.
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,viz]"
+
+      - name: Lint the package
+        run: pylint dt_tools
+
+      - name: Lint the tests
+        # Tests are held to the same standard bar four rules that do not
+        # apply to them: one-line component stubs need no docstrings or
+        # public methods, a test file may be long, and pylint cannot infer
+        # that a dynamically built Component subclass is concrete.
+        run: |
+          pylint tests \
+            --disable=missing-class-docstring \
+            --disable=too-few-public-methods \
+            --disable=too-many-lines \
+            --disable=abstract-class-instantiated \
+            --disable=use-implicit-booleaness-not-comparison
+
+  minimal-install:
+    name: core installs without extras
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install with no extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Core must import with no third-party dependencies
+        # The viz extra is optional by design: plot_graph imports matplotlib
+        # and networkx inside the function body. This job is what keeps that
+        # true -- a stray top-level import would make the extra mandatory
+        # without anyone noticing.
+        run: |
+          python - <<'PY'
+          import sys
+          import dt_tools
+          from dt_tools import Component, Context, Twin, print_graph
+          leaked = sorted(
+              m for m in ("numpy", "matplotlib", "networkx") if m in sys.modules
+          )
+          assert not leaked, f"importing dt_tools pulled in {leaked}"
+          print(f"dt_tools {dt_tools.__version__} imports cleanly, no extras")
+          PY
+
+  examples:
+    name: examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[viz]"
+
+      - name: Run every example
+        # The examples are executable documentation; if one stops running,
+        # the docs are wrong.
+        run: |
+          for example in examples/*/run.py; do
+            echo "::group::$example"
+            python "$example"
+            echo "::endgroup::"
+          done
+
+      - name: Coupled example must still match its analytical solution
+        # The most sensitive regression guard on the Gauss-Seidel path: this
+        # caught nothing during the iterative-DFS rewrite, which is the point.
+        run: |
+          python - <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          out = subprocess.run(
+              [sys.executable, "examples/01_coupled_twin/run.py"],
+              capture_output=True, text=True, check=True,
+          ).stdout
+          match = re.search(r"Error = ([0-9.eE+-]+)", out)
+          assert match, f"no error line in output:\n{out}"
+          error = float(match.group(1))
+          print(f"analytical error = {error:.3e}")
+          assert error < 1e-8, f"convergence regressed: {error:.3e}"
+          PY
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build the wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+
+      - name: Check the package metadata
+        run: twine check dist/*

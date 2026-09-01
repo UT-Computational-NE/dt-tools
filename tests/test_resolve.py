@@ -827,7 +827,10 @@ class TestPublicApi:
             "import sys, dt_tools; "
             "assert 'matplotlib.pyplot' not in sys.modules"
         )
-        assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+        completed = subprocess.run(
+            [sys.executable, "-c", code], check=False
+        )
+        assert completed.returncode == 0
 
 
 # --- Regression: finalize-time reads ---

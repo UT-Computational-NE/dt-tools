@@ -4,7 +4,12 @@ import pytest
 
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
-from dt_tools.core.resolve import ConvergenceError, CoupledGroup, MissingInitialGuessError, MissingKeysError
+from dt_tools.core.resolve import (
+    ConvergenceError,
+    CoupledGroup,
+    MissingInitialGuessError,
+    MissingKeysError,
+)
 from dt_tools.core.twin import Twin, _convergence_metric
 
 

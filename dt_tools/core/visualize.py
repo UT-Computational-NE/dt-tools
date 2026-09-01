@@ -160,9 +160,7 @@ def print_graph(
         if isinstance(step, CoupledGroup):
             step_num += 1
             lines.append("")
-            lines.append(
-                f"┌─ Coupled Group (iterate until convergence) ────"
-            )
+            lines.append("┌─ Coupled Group (iterate until convergence) ────")
             lines.append(
                 f"│  feedback keys: {{{', '.join(sorted(step.feedback_keys))}}}"
             )
@@ -211,7 +209,7 @@ def _append_component_lines(
 # ======================================================================
 
 
-def plot_graph(
+def plot_graph(  # pylint: disable=too-many-locals
     twin_or_steps: Twin | list[ExecutionStep],
     inputs: dict[str, Any] | None = None,
     *,
@@ -255,7 +253,7 @@ def plot_graph(
     }
 
     # Build networkx DiGraph
-    G = nx.DiGraph()
+    G = nx.DiGraph()  # pylint: disable=invalid-name  # networkx convention
     for c in components:
         G.add_node(c.name)
     edge_labels: dict[tuple[str, str], str] = {}

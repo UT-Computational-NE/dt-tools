@@ -7,7 +7,7 @@ name = "dt_tools"
 version = "0.1.0"
 description = "Digital Twin Tools - A plug-and-play component-based simulation framework"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.11"
 authors = [
     {name = "Veracity Nuclear"}
@@ -15,7 +15,6 @@ authors = [
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -26,6 +25,7 @@ classifiers = [
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
+    "pylint>=3.0",
 ]
 viz = [
     "networkx>=3.0",
@@ -41,3 +41,33 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "-v"
+
+[tool.pylint.main]
+# The examples are teaching material with their own conventions; the tests
+# use short throwaway component names by design.
+ignore-paths = ["examples", "build"]
+
+[tool.pylint."messages control"]
+# Each of these is a deliberate choice in this codebase, not a backlog.
+disable = [
+    # Three lazy imports are load-bearing. twin -> visualize and
+    # visualize -> twin would be circular at module level, and matplotlib
+    # and networkx are imported inside plot_graph so that the viz extra
+    # stays genuinely optional. Hoisting any of them breaks something.
+    "import-outside-toplevel",
+    # dt_tools.__all__ and dt_tools.core.__all__ are identical on purpose,
+    # and a test asserts they stay that way.
+    "duplicate-code",
+    # `...` in an abstract method body is the conventional marker for "no
+    # implementation", even alongside a docstring.
+    "unnecessary-ellipsis",
+]
+
+[tool.pylint.design]
+# Raised to what the resolver and the graph plotter actually need, rather
+# than disabled -- the checks still fire past these.
+max-locals = 25
+max-branches = 15
+max-args = 7
+max-positional-arguments = 7
+max-attributes = 10

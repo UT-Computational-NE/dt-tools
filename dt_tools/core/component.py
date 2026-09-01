@@ -111,7 +111,9 @@ class Component(ABC):
         """
         ...
 
-    def finalize_step(self, ctx: Mapping[str, Any]) -> None:
+    # ctx is unused in the default no-op, but names the interface subclasses
+    # override against.
+    def finalize_step(self, ctx: Mapping[str, Any]) -> None:  # pylint: disable=unused-argument
         """Advance internal state at the end of a converged step.
 
         Called once per :meth:`~dt_tools.core.twin.Twin.step`, after the

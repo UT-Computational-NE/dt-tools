@@ -25,8 +25,6 @@ if TYPE_CHECKING:
 class ResolutionError(Exception):
     """Base exception for dependency resolution errors."""
 
-    pass
-
 
 @dataclass
 class MissingKeysError(ResolutionError):
@@ -197,6 +195,11 @@ class CoupledGroup:
 
     @property
     def names(self) -> list[str]:
+        """Component names, in the group's internal execution order.
+
+        Returns:
+            The names, ordered as the Gauss-Seidel sweep will run them.
+        """
         return [c.name for c in self.components]
 
     def __repr__(self) -> str:
@@ -338,7 +341,7 @@ class DependencyResolver:
                 scc_steps.append(comp_by_name[scc[0]])
             else:
                 group = self._build_coupled_group(
-                    scc, comp_by_name, dependencies, key_provider
+                    scc, comp_by_name, dependencies
                 )
                 scc_steps.append(group)
 
@@ -552,7 +555,6 @@ class DependencyResolver:
         scc: list[str],
         comp_by_name: dict[str, Component],
         dependencies: dict[str, set[str]],
-        key_provider: dict[str, str],
     ) -> CoupledGroup:
         """Build a CoupledGroup from a multi-node SCC.
 
