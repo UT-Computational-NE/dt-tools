@@ -272,6 +272,8 @@ class DependencyResolver:
         Raises:
             CollisionError: If multiple components provide the same key.
             MissingKeysError: If required keys are not provided.
+            MissingFinalizeKeysError: If a key in finalizes_from is never
+                produced during the step nor supplied as an initial value.
             MissingInitialGuessError: If feedback keys lack initial values.
         """
         if not components:

@@ -5,7 +5,7 @@ import pytest
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
 from dt_tools.core.resolve import ConvergenceError, CoupledGroup, MissingInitialGuessError, MissingKeysError
-from dt_tools.core.twin import Twin, _convergence_error
+from dt_tools.core.twin import Twin, _convergence_metric
 
 
 # --- Test Components ---
@@ -1085,8 +1085,8 @@ class TestConvergenceCriterion:
         old = {"flux": 1.0e13}
         new = {"flux": 1.0e13 + 1.0e6}
 
-        absolute, _, _, _ = _convergence_error(old, new, atol=1e-6, rtol=0.0)
-        mixed, _, _, _ = _convergence_error(old, new, atol=1e-9, rtol=1e-6)
+        absolute, _, _, _ = _convergence_metric(old, new, atol=1e-6, rtol=0.0)
+        mixed, _, _, _ = _convergence_metric(old, new, atol=1e-9, rtol=1e-6)
 
         assert absolute > 1e11  # hopeless
         assert mixed < 1.0  # converged
@@ -1096,8 +1096,8 @@ class TestConvergenceCriterion:
         old = {"rho": 2.0e-12}
         new = {"rho": 1.0e-12}
 
-        relative, _, _, _ = _convergence_error(old, new, atol=1e-300, rtol=1e-8)
-        mixed, _, _, _ = _convergence_error(old, new, atol=1e-9, rtol=1e-8)
+        relative, _, _, _ = _convergence_metric(old, new, atol=1e-300, rtol=1e-8)
+        mixed, _, _, _ = _convergence_metric(old, new, atol=1e-9, rtol=1e-8)
 
         assert relative > 1.0  # never converges
         assert mixed < 1.0  # converged
@@ -1107,7 +1107,7 @@ class TestConvergenceCriterion:
         old = {"flux": 1.0e13, "rho": 0.0}
         new = {"flux": 1.0e13 + 1.0, "rho": 1.0e-3}
 
-        _, key, delta, value = _convergence_error(old, new, atol=1e-9, rtol=1e-8)
+        _, key, delta, value = _convergence_metric(old, new, atol=1e-9, rtol=1e-8)
 
         # flux moved by 1.0 but that is tiny relative to 1e13;
         # rho moved by only 1e-3 yet is far outside its own allowance.
@@ -1117,7 +1117,7 @@ class TestConvergenceCriterion:
 
     def test_no_feedback_keys_is_converged(self) -> None:
         """An empty feedback set scores zero rather than raising."""
-        error, key, _, _ = _convergence_error({}, {}, atol=1e-9, rtol=1e-8)
+        error, key, _, _ = _convergence_metric({}, {}, atol=1e-9, rtol=1e-8)
 
         assert error == 0.0
         assert key is None
@@ -1126,16 +1126,16 @@ class TestConvergenceCriterion:
         """Identical sweeps converge immediately."""
         values = {"a": 1.0e13, "b": 0.0, "c": -3.5}
 
-        error, _, _, _ = _convergence_error(values, dict(values), 1e-9, 1e-8)
+        error, _, _, _ = _convergence_metric(values, dict(values), 1e-9, 1e-8)
 
         assert error == 0.0
 
     def test_non_numeric_counts_as_unconverged_when_changed(self) -> None:
         """A flipped non-numeric flag blocks convergence."""
-        changed, _, _, _ = _convergence_error(
+        changed, _, _, _ = _convergence_metric(
             {"mode": "startup"}, {"mode": "power"}, atol=1e-9, rtol=1e-8
         )
-        same, _, _, _ = _convergence_error(
+        same, _, _, _ = _convergence_metric(
             {"mode": "power"}, {"mode": "power"}, atol=1e-9, rtol=1e-8
         )
 

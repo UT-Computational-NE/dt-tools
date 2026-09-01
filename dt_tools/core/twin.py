@@ -24,7 +24,7 @@ from dt_tools.core.resolve import (
 )
 
 
-def _convergence_error(
+def _convergence_metric(
     old: dict[str, Any],
     new: dict[str, Any],
     atol: float,
@@ -332,7 +332,7 @@ class Twin:
             # Snapshot feedback-key values after the sweep
             new_values = {key: ctx[key] for key in group.feedback_keys}
 
-            error, worst_key, worst_delta, worst_value = _convergence_error(
+            error, worst_key, worst_delta, worst_value = _convergence_metric(
                 old_values, new_values, atol, rtol
             )
             if error < 1.0:
