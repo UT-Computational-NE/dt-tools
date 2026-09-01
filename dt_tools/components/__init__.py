@@ -14,11 +14,33 @@ from dt_tools.components.bateman import (
     Nuclide,
     Transition,
 )
+from dt_tools.components.chains import (
+    NUCLEAR_DATA,
+    samarium_chain,
+    xenon_chain,
+    xenon_samarium_chain,
+)
+from dt_tools.components.xs import (
+    Constant,
+    CrossSection,
+    Function,
+    Interpolated,
+    as_cross_section,
+)
 
 __all__ = [
     "BatemanComponent",
     "ChainBatemanComponent",
+    "Constant",
+    "CrossSection",
     "DecayChain",
+    "Function",
+    "Interpolated",
+    "NUCLEAR_DATA",
     "Nuclide",
     "Transition",
+    "as_cross_section",
+    "samarium_chain",
+    "xenon_chain",
+    "xenon_samarium_chain",
 ]

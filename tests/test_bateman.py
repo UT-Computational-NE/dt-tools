@@ -106,8 +106,15 @@ class TestDecayChainValidation:
     def test_negative_constants_rejected(self) -> None:
         with pytest.raises(ValueError, match="decay_constant must be >= 0"):
             DecayChain([Nuclide("a", decay_constant=-1.0)])
-        with pytest.raises(ValueError, match="absorption_xs must be >= 0"):
+        with pytest.raises(ValueError, match="must be >= 0"):
             DecayChain([Nuclide("a", absorption_xs=-1.0)])
+
+    def test_invalid_cross_section_names_the_nuclide(self) -> None:
+        """In a chain of six, which one is the part worth reporting."""
+        with pytest.raises(ValueError, match="'b': absorption_xs is invalid"):
+            DecayChain([Nuclide("a"), Nuclide("b", absorption_xs=-1.0)])
+        with pytest.raises(TypeError, match="fission_xs is invalid"):
+            DecayChain([Nuclide("a")], fission_xs="lots")
 
 
 class TestDecayChainMatrices:

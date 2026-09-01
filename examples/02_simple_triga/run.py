@@ -25,7 +25,8 @@ Run with: python run.py
 import numpy as np
 
 from dt_tools import Component, Twin
-from dt_tools.components import ChainBatemanComponent, DecayChain, Nuclide, Transition
+from dt_tools.components import (ChainBatemanComponent, Function,
+                                 xenon_samarium_chain)
 from dt_tools.core.resolve import CoupledGroup
 
 # Six-group delayed neutron data for U-235 thermal fission, and TRIGA
@@ -126,47 +127,69 @@ class FuelTemperature(Component):
         self._T = ctx["fuel_temp"]
 
 
+XE135_XS_REF = 2.65e-18   # Xe-135 absorption at 293 K, cm^2
+T_REF_K = 293.0
+
+
+def poison_chain(doppler=False):
+    """The standard Xe/Sm chain, optionally Doppler-broadened.
+
+    With ``doppler=True`` the Xe-135 absorption cross section becomes a
+    function of the fuel temperature the twin is already computing.  Nothing
+    else in the model changes: the cross section declares that it reads
+    ``fuel_temp``, the chain unions that into ``depends_on``, and the
+    component folds it into ``finalizes_from``, where the resolver checks
+    it.  Forget to provide the key and it fails at resolve time.
+    """
+    xe135_xs = None
+    if doppler:
+        xe135_xs = Function(
+            lambda ctx: XE135_XS_REF * (T_REF_K / (ctx["fuel_temp"] + 273.15)) ** 0.5,
+            depends_on={"fuel_temp"},
+        )
+    return xenon_samarium_chain(SIGMA_F, xe135_xs=xe135_xs)
+
+
+def poison_worth(chain, inventory, state=None):
+    """Poison absorption against core absorption, in dk/k.
+
+    Reads the cross sections back off the chain rather than restating them,
+    so the worth cannot drift from the chain actually being integrated.
+    """
+    return -chain.macroscopic_absorption(inventory, state or {}) / SIGMA_A_CORE
+
+
 class XenonSamarium(ChainBatemanComponent):
     """I-135 -> Xe-135 and Pm-149 -> Sm-149, and their reactivity worth.
 
-    The whole integrator is inherited.  This class contributes the chain
-    data and the one derived quantity the rest of the model needs.
+    The chain data comes from the library and the integrator is inherited.
+    This class contributes one thing: the poison worth.
+
+    That worth is computed in ``finalize_step``, not in ``execute``, for a
+    reason worth understanding.  This component runs *first* in the plan --
+    it has no requires, precisely so it stays out of the cycle -- so at
+    execute time ``fuel_temp`` has not been computed yet this step.  A
+    temperature-dependent cross section cannot be evaluated there.  At
+    finalize time the whole step has converged and every key is available,
+    so the worth is evaluated once and simply reported on the next sweep.
+
+    That is the same lag the inventory itself carries, and for the same
+    reason.
     """
 
     name = "xenon_samarium"
     derived_provides = {"rho_xenon"}
 
-    CHAIN = DecayChain(
-        [
-            Nuclide("i135", decay_constant=2.925e-5, fission_yield=0.0639),
-            Nuclide("xe135", decay_constant=2.107e-5, absorption_xs=2.65e-18,
-                    fission_yield=0.0025),
-            Nuclide("pm149", decay_constant=3.63e-6, fission_yield=0.0113),
-            Nuclide("sm149", absorption_xs=4.02e-20),
-        ],
-        [Transition("i135", "xe135"), Transition("pm149", "sm149")],
-        fission_xs=SIGMA_F,
-    )
-
-    def __init__(self, initial=None):
-        super().__init__(self.CHAIN, initial)
-
-    @classmethod
-    def worth(cls, inventory):
-        """Poison worth, dk/k: absorption in the poisons against the core.
-
-        A classmethod so the startup bias can be computed from an
-        equilibrium inventory before any component exists.
-        """
-        by_name = dict(zip(cls.CHAIN.names, inventory))
-        absorption = sum(
-            n.absorption_xs * by_name[n.name] for n in cls.CHAIN.nuclides
-        )
-        return -absorption / SIGMA_A_CORE
+    def __init__(self, chain, initial=None, state=None):
+        super().__init__(chain, initial)
+        self._worth = poison_worth(chain, self.inventory, state)
 
     def write_derived(self, ctx):
-        """Publish the poison worth alongside the concentrations."""
-        ctx["rho_xenon"] = self.worth(self.inventory)
+        ctx["rho_xenon"] = self._worth
+
+    def finalize_step(self, ctx):
+        super().finalize_step(ctx)
+        self._worth = poison_worth(self.chain, self.inventory, ctx)
 
 
 # --- Consistent initial condition -----------------------------------
@@ -179,16 +202,23 @@ class XenonSamarium(ChainBatemanComponent):
 
 T_EQ = T_COOLANT + P0 * THERM_RES
 FLUX_EQ = P0 * FLUX_PER_WATT
-N_EQ = XenonSamarium.CHAIN.equilibrium(FLUX_EQ)
-RHO_BIAS = -(ALPHA_T * (T_EQ - T_COOLANT) + XenonSamarium.worth(N_EQ))
 
 
-def build_twin():
+EQ_STATE = {"fuel_temp": T_EQ}
+_CHAIN_EQ = poison_chain()
+_N_EQ = _CHAIN_EQ.equilibrium(FLUX_EQ, EQ_STATE)
+RHO_BIAS = -(
+    ALPHA_T * (T_EQ - T_COOLANT) + poison_worth(_CHAIN_EQ, _N_EQ, EQ_STATE)
+)
+
+
+def build_twin(doppler=False):
+    chain = poison_chain(doppler)
     return Twin().add_all([
         ReactivityBalance(),
         PointKinetics(P0),
         FuelTemperature(T_EQ),
-        XenonSamarium(N_EQ),
+        XenonSamarium(chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE),
     ])
 
 
@@ -225,5 +255,28 @@ def main():
                   f"{ctx['rho_xenon'] / BETA_EFF:>11.4f} {ctx['n_xe135']:>11.3e}")
 
 
+def doppler_demo():
+    """Show what a state-dependent cross section changes -- and what it does not."""
+    print("\n\nState-dependent cross sections\n" + "=" * 60)
+    for label, doppler in (("constant", False), ("Doppler-broadened", True)):
+        chain = poison_chain(doppler)
+        poisons = XenonSamarium(chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE)
+        print(f"\n  Xe-135 absorption {label}:")
+        print(f"    chain.depends_on      = {set(chain.depends_on) or '{}'}")
+        print(f"    component.requires    = {poisons.requires or '{}'}")
+        print(f"    component.finalizes_from = {sorted(poisons.finalizes_from)}")
+
+    print("""
+  Declaring the cross section is the whole change. The key it reads
+  propagates on its own -- cross section to chain to component to resolver
+  -- so a model that forgets to provide fuel_temp fails at resolve time
+  rather than integrating the wrong chain.
+
+  Note what did *not* change: requires is still empty. The temperature is
+  read at finalize time, so it creates no dependency edge and no new cycle.
+  The execution plan is identical either way.""")
+
+
 if __name__ == "__main__":
     main()
+    doppler_demo()

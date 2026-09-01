@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from dt_tools.core.component import Component
+from dt_tools.components.xs import CrossSection, as_cross_section
 
 try:
     import numpy as np
@@ -86,10 +87,11 @@ class Nuclide:
         name: Identifier, unique within a chain.  Also names the context
             key the inventory is published under.
         decay_constant: Radioactive decay constant, 1/s.
-        absorption_xs: Neutron absorption cross section.  Multiplied by the
-            flux to give a removal rate in 1/s, so its units are whatever
-            makes that true for the flux in use -- cm^2 for a microscopic
-            cross section against a flux in n/cm^2/s.
+        absorption_xs: Neutron absorption cross section, as a number or a
+            :class:`~dt_tools.components.xs.CrossSection` that depends on
+            the model state.  Multiplied by the flux to give a removal rate
+            in 1/s, so its units are whatever makes that true -- cm^2 for a
+            microscopic cross section against a flux in n/cm^2/s.
         fission_yield: Atoms produced per fission.  Contributes to the
             source term as ``fission_yield * fission_xs * flux``, using the
             chain's ``fission_xs``.
@@ -97,12 +99,8 @@ class Nuclide:
 
     name: str
     decay_constant: float = 0.0
-    absorption_xs: float = 0.0
+    absorption_xs: float | CrossSection = 0.0
     fission_yield: float = 0.0
-
-    def removal_rate(self, flux: float) -> float:
-        """Total removal rate, 1/s: decay plus absorption at *flux*."""
-        return self.decay_constant + self.absorption_xs * flux
 
 
 @dataclass(frozen=True)
@@ -127,12 +125,6 @@ class Transition:
 
     MODES = ("decay", "capture")
 
-    def rate(self, parent: Nuclide, flux: float) -> float:
-        """Rate at which *parent* feeds the daughter, 1/s."""
-        if self.mode == "decay":
-            return self.branching * parent.decay_constant
-        return self.branching * parent.absorption_xs * flux
-
 
 class DecayChain:
     """A nuclide chain that assembles Bateman matrices.
@@ -142,6 +134,13 @@ class DecayChain:
     unique, transitions must reference known nuclides, branching ratios must
     lie in [0, 1], and the branchings out of a parent through one mode must
     not exceed 1.
+
+    Cross sections may be numbers or
+    :class:`~dt_tools.components.xs.CrossSection` objects that read the
+    model state.  Whatever those read is collected into :attr:`depends_on`
+    and reaches the resolver through the owning component, so a chain whose
+    cross sections need a fuel temperature says so without anyone wiring it
+    up by hand.
 
     Example:
         The iodine/xenon pair, with iodine fed by fission and xenon fed both
@@ -159,10 +158,13 @@ class DecayChain:
         nuclides: Species in the chain.  Order fixes the vector order.
         transitions: Parent-to-daughter links.
         fission_xs: Macroscopic fission cross section multiplying every
-            ``fission_yield`` in the source term.
+            ``fission_yield`` in the source term.  May itself depend on the
+            state -- it tracks fuel composition.
 
     Raises:
         ValueError: If the specification is inconsistent.
+        TypeError: If a cross section is neither a number nor a
+            :class:`~dt_tools.components.xs.CrossSection`.
     """
 
     def __init__(
@@ -170,13 +172,29 @@ class DecayChain:
         nuclides: Sequence[Nuclide],
         transitions: Iterable[Transition] = (),
         *,
-        fission_xs: float = 0.0,
+        fission_xs: float | CrossSection = 0.0,
     ) -> None:
         self.nuclides = tuple(nuclides)
         self.transitions = tuple(transitions)
-        self.fission_xs = float(fission_xs)
+        self.fission_xs = self._coerce_xs(fission_xs, "fission_xs")
+        self._absorption = tuple(
+            self._coerce_xs(n.absorption_xs, f"{n.name!r}: absorption_xs")
+            for n in self.nuclides
+        )
         self._index = {n.name: i for i, n in enumerate(self.nuclides)}
         self._validate()
+
+    @staticmethod
+    def _coerce_xs(value: float | CrossSection, what: str) -> CrossSection:
+        """Coerce a cross section, naming *what* failed if it is invalid.
+
+        The underlying error knows the value but not which nuclide carried
+        it, and in a chain of six that is the part worth reporting.
+        """
+        try:
+            return as_cross_section(value)
+        except (TypeError, ValueError) as exc:
+            raise type(exc)(f"{what} is invalid: {exc}") from None
 
     def _validate(self) -> None:
         """Reject chains that could not produce a meaningful inventory."""
@@ -192,11 +210,6 @@ class DecayChain:
                 raise ValueError(
                     f"{n.name!r}: decay_constant must be >= 0, "
                     f"got {n.decay_constant}"
-                )
-            if n.absorption_xs < 0:
-                raise ValueError(
-                    f"{n.name!r}: absorption_xs must be >= 0, "
-                    f"got {n.absorption_xs}"
                 )
 
         # Branching out of a parent through one mode cannot exceed unity.
@@ -236,11 +249,65 @@ class DecayChain:
         """Nuclide names, in vector order."""
         return tuple(n.name for n in self.nuclides)
 
+    @property
+    def depends_on(self) -> frozenset[str]:
+        """Context keys the cross sections read.
+
+        The union over every absorption cross section and the fission cross
+        section.  Empty for a chain of constants.
+        """
+        keys: frozenset[str] = self.fission_xs.depends_on
+        for xs in self._absorption:
+            keys = keys | xs.depends_on
+        return keys
+
     def __len__(self) -> int:
         """Number of nuclides in the chain."""
         return len(self.nuclides)
 
-    def matrix(self, flux: float = 0.0) -> np.ndarray:
+    def _state(self, ctx: Mapping[str, Any] | None) -> Mapping[str, Any]:
+        """Check *ctx* supplies every key the cross sections declared.
+
+        Raises:
+            KeyError: If a declared key is absent.  Catching it here names
+                the chain's requirement, rather than surfacing as a bare
+                KeyError from inside a cross section.
+        """
+        state = {} if ctx is None else ctx
+        missing = self.depends_on - set(state)
+        if missing:
+            raise KeyError(
+                f"cross sections in this chain need {sorted(missing)}, "
+                f"which the given state does not provide"
+            )
+        return state
+
+    def absorption_rate(
+        self, index: int, flux: float, ctx: Mapping[str, Any] | None = None
+    ) -> float:
+        """Absorption rate of one nuclide, 1/s.
+
+        Args:
+            index: Position in the chain.
+            flux: Neutron flux.
+            ctx: State for any state-dependent cross section.
+
+        Returns:
+            ``sigma_a * flux``.
+        """
+        return self._absorption[index](self._state(ctx)) * flux
+
+    def removal_rate(
+        self, index: int, flux: float, ctx: Mapping[str, Any] | None = None
+    ) -> float:
+        """Total removal rate of one nuclide, 1/s: decay plus absorption."""
+        return self.nuclides[index].decay_constant + self.absorption_rate(
+            index, flux, ctx
+        )
+
+    def matrix(
+        self, flux: float = 0.0, ctx: Mapping[str, Any] | None = None
+    ) -> np.ndarray:
         """Transition matrix *A* at *flux*.
 
         Removal appears on the diagonal as ``-(decay + absorption * flux)``;
@@ -248,36 +315,85 @@ class DecayChain:
 
         Args:
             flux: Neutron flux driving the capture channels.
+            ctx: State for any state-dependent cross section.  Required
+                only if :attr:`depends_on` is non-empty.
 
         Returns:
             An ``(n, n)`` array.
+
+        Raises:
+            KeyError: If *ctx* omits a key the cross sections declared.
         """
+        state = self._state(ctx)
         n = len(self.nuclides)
         A = np.zeros((n, n), dtype=float)
+        absorption = [xs(state) * flux for xs in self._absorption]
         for i, nuc in enumerate(self.nuclides):
-            A[i, i] = -nuc.removal_rate(flux)
+            A[i, i] = -(nuc.decay_constant + absorption[i])
         for t in self.transitions:
             parent_i = self._index[t.parent]
-            A[self._index[t.daughter], parent_i] += t.rate(
-                self.nuclides[parent_i], flux
+            driver = (
+                self.nuclides[parent_i].decay_constant
+                if t.mode == "decay"
+                else absorption[parent_i]
             )
+            A[self._index[t.daughter], parent_i] += t.branching * driver
         return A
 
-    def source(self, flux: float = 0.0) -> np.ndarray:
+    def source(
+        self, flux: float = 0.0, ctx: Mapping[str, Any] | None = None
+    ) -> np.ndarray:
         """External source vector *S* at *flux*.
 
         Args:
             flux: Neutron flux driving fission.
+            ctx: State for a state-dependent fission cross section.
 
         Returns:
             An ``(n,)`` array of ``fission_yield * fission_xs * flux``.
         """
+        sigma_f = self.fission_xs(self._state(ctx))
         return np.array(
-            [n.fission_yield * self.fission_xs * flux for n in self.nuclides],
+            [n.fission_yield * sigma_f * flux for n in self.nuclides],
             dtype=float,
         )
 
-    def equilibrium(self, flux: float) -> np.ndarray:
+    def macroscopic_absorption(
+        self,
+        inventory: Sequence[float],
+        ctx: Mapping[str, Any] | None = None,
+    ) -> float:
+        """Total absorption of the chain, ``sum(sigma_a_i * N_i)``.
+
+        The quantity a poison worth is built from.  Provided so a model does
+        not restate the cross sections it already declared -- two copies of
+        a number are two things to keep in step, and the copy is the one
+        that goes stale.
+
+        Args:
+            inventory: Atom densities in nuclide order.
+            ctx: State for any state-dependent cross section.
+
+        Returns:
+            The summed macroscopic absorption, in the units implied by the
+            cross sections and the inventory.
+
+        Raises:
+            ValueError: If *inventory* is the wrong length.
+        """
+        if len(inventory) != len(self.nuclides):
+            raise ValueError(
+                f"inventory has {len(inventory)} entries but the chain has "
+                f"{len(self.nuclides)} nuclides {list(self.names)!r}"
+            )
+        state = self._state(ctx)
+        return float(
+            sum(xs(state) * n for xs, n in zip(self._absorption, inventory))
+        )
+
+    def equilibrium(
+        self, flux: float, ctx: Mapping[str, Any] | None = None
+    ) -> np.ndarray:
         """Steady-state inventory at a constant *flux*.
 
         Solves ``A N + S = 0``.  Useful for starting a model already at
@@ -286,6 +402,7 @@ class DecayChain:
 
         Args:
             flux: The constant flux to equilibrate against.
+            ctx: State for any state-dependent cross section.
 
         Returns:
             An ``(n,)`` array, the inventory at which the chain is stationary.
@@ -296,15 +413,18 @@ class DecayChain:
                 only removal is absorption has none at zero flux, and one
                 that is genuinely stable never has one.
         """
+        state = self._state(ctx)
         stuck = [
-            n.name for n in self.nuclides if n.removal_rate(flux) <= 0.0
+            n.name
+            for i, n in enumerate(self.nuclides)
+            if n.decay_constant + self._absorption[i](state) * flux <= 0.0
         ]
         if stuck:
             raise ValueError(
                 f"no equilibrium at flux={flux}: {stuck} have no removal "
                 "path, so they accumulate without bound"
             )
-        return np.linalg.solve(-self.matrix(flux), self.source(flux))
+        return np.linalg.solve(-self.matrix(flux, state), self.source(flux, state))
 
     def __repr__(self) -> str:
         """Return a string representation of the chain."""
@@ -594,13 +714,19 @@ class ChainBatemanComponent(BatemanComponent):
 
     @property
     def driver_keys(self) -> set[str]:
-        """The flux, which drives both capture and fission."""
-        return {self.flux_key}
+        """The flux, plus whatever the chain's cross sections read.
+
+        Folding in ``chain.depends_on`` is what makes a state-dependent
+        cross section self-declaring: it lands in ``finalizes_from``, so the
+        resolver checks the key is produced without the model author
+        restating it here.
+        """
+        return {self.flux_key} | set(self.chain.depends_on)
 
     def transition_matrix(self, ctx: Mapping[str, Any]) -> np.ndarray:
-        """Build *A* from the chain at the context's flux."""
-        return self.chain.matrix(float(ctx[self.flux_key]))
+        """Build *A* from the chain at the context's flux and state."""
+        return self.chain.matrix(float(ctx[self.flux_key]), ctx)
 
     def source_vector(self, ctx: Mapping[str, Any]) -> np.ndarray:
-        """Build *S* from the chain at the context's flux."""
-        return self.chain.source(float(ctx[self.flux_key]))
+        """Build *S* from the chain at the context's flux and state."""
+        return self.chain.source(float(ctx[self.flux_key]), ctx)

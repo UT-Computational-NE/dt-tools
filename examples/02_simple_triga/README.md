@@ -51,28 +51,78 @@ is worth more than avoiding it.
 
 ## Xenon/samarium comes from the framework
 
-`XenonSamarium` inherits `ChainBatemanComponent`. It contributes chain data
-and one derived quantity; the integrator, the state vector, the validation
-and the context wiring are all inherited:
+`XenonSamarium` inherits `ChainBatemanComponent`, and the chain itself comes
+from the library, so the nuclear data is stated once for every model that
+wants it:
 
 ```python
+def poison_chain(doppler=False):
+    return xenon_samarium_chain(SIGMA_F, xe135_xs=...)
+
+
 class XenonSamarium(ChainBatemanComponent):
     name = "xenon_samarium"
     derived_provides = {"rho_xenon"}
 
-    CHAIN = DecayChain(
-        [Nuclide("i135",  decay_constant=2.925e-5, fission_yield=0.0639),
-         Nuclide("xe135", decay_constant=2.107e-5, absorption_xs=2.65e-18,
-                 fission_yield=0.0025),
-         Nuclide("pm149", decay_constant=3.63e-6,  fission_yield=0.0113),
-         Nuclide("sm149", absorption_xs=4.02e-20)],
-        [Transition("i135", "xe135"), Transition("pm149", "sm149")],
-        fission_xs=SIGMA_F,
-    )
-
     def write_derived(self, ctx):
-        ctx["rho_xenon"] = self.worth(self.inventory)
+        ctx["rho_xenon"] = self._worth
 ```
+
+The worth reads its cross sections back off the chain, via
+`chain.macroscopic_absorption(inventory)`, rather than restating them. Two
+copies of a number are two things to keep in step, and it is always the copy
+that goes stale.
+
+## State-dependent cross sections
+
+A constant cross section is the exception. Absorption in a resonance
+absorber broadens with fuel temperature; a macroscopic cross section tracks
+burnup and coolant density. Passing one is the whole change:
+
+```python
+xe135_xs = Function(
+    lambda ctx: XE135_XS_REF * (T_REF_K / (ctx["fuel_temp"] + 273.15)) ** 0.5,
+    depends_on={"fuel_temp"},
+)
+chain = xenon_samarium_chain(SIGMA_F, xe135_xs=xe135_xs)
+```
+
+The hard part is not evaluating such a cross section — any callable does
+that — but *knowing what it reads*, three levels below the component that
+has to declare it. So a `CrossSection` declares its dependencies, and they
+propagate on their own:
+
+```
+Xe-135 absorption constant:
+  chain.depends_on         = {}
+  component.requires       = {}
+  component.finalizes_from = ['dt', 'flux']
+
+Xe-135 absorption Doppler-broadened:
+  chain.depends_on         = {'fuel_temp'}
+  component.requires       = {}
+  component.finalizes_from = ['dt', 'flux', 'fuel_temp']
+```
+
+A model that forgets to provide `fuel_temp` now fails at resolve time
+instead of integrating the wrong chain.
+
+Note what did **not** change: `requires` is still empty. The temperature is
+read at finalize time, so it creates no dependency edge, no new cycle, and
+the execution plan is identical either way.
+
+### One consequence worth understanding
+
+The poison worth is computed in `finalize_step`, not in `execute`. This
+component runs *first* in the plan — it has no `requires`, precisely so it
+stays out of the cycle — so at execute time `fuel_temp` has not been
+computed yet this step, and a temperature-dependent cross section cannot be
+evaluated there.
+
+At finalize time the step has converged and every key is available. So the
+worth is evaluated once, then simply reported on the following sweeps —
+exactly the same lag the inventory itself carries, for exactly the same
+reason.
 
 ## Starting at equilibrium
 
