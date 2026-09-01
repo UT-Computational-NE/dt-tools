@@ -31,6 +31,9 @@ viz = [
     "networkx>=3.0",
     "matplotlib>=3.7",
 ]
+physics = [
+    "numpy>=1.24",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
