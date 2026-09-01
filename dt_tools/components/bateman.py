@@ -294,13 +294,28 @@ class DecayChain:
 
         Returns:
             ``sigma_a * flux``.
+
+        Raises:
+            KeyError: If *ctx* omits a key the cross sections declared.
         """
         return self._absorption[index](self._state(ctx)) * flux
 
     def removal_rate(
         self, index: int, flux: float, ctx: Mapping[str, Any] | None = None
     ) -> float:
-        """Total removal rate of one nuclide, 1/s: decay plus absorption."""
+        """Total removal rate of one nuclide, 1/s: decay plus absorption.
+
+        Args:
+            index: Position in the chain.
+            flux: Neutron flux.
+            ctx: State for any state-dependent cross section.
+
+        Returns:
+            ``decay_constant + sigma_a * flux``.
+
+        Raises:
+            KeyError: If *ctx* omits a key the cross sections declared.
+        """
         return self.nuclides[index].decay_constant + self.absorption_rate(
             index, flux, ctx
         )
@@ -351,6 +366,9 @@ class DecayChain:
 
         Returns:
             An ``(n,)`` array of ``fission_yield * fission_xs * flux``.
+
+        Raises:
+            KeyError: If *ctx* omits a key the cross sections declared.
         """
         sigma_f = self.fission_xs(self._state(ctx))
         return np.array(
@@ -380,6 +398,7 @@ class DecayChain:
 
         Raises:
             ValueError: If *inventory* is the wrong length.
+            KeyError: If *ctx* omits a key the cross sections declared.
         """
         if len(inventory) != len(self.nuclides):
             raise ValueError(
@@ -412,6 +431,7 @@ class DecayChain:
                 that no finite equilibrium exists.  A stable nuclide whose
                 only removal is absorption has none at zero flux, and one
                 that is genuinely stable never has one.
+            KeyError: If *ctx* omits a key the cross sections declared.
         """
         state = self._state(ctx)
         stuck = [

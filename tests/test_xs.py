@@ -210,6 +210,30 @@ class TestDependencyPropagation:
         with pytest.raises(KeyError, match="need.*burnup"):
             self._chain().matrix(1e13, {"fuel_temp": 600.0})
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(lambda c, s: c.matrix(1e13, s), id="matrix"),
+            pytest.param(lambda c, s: c.source(1e13, s), id="source"),
+            pytest.param(lambda c, s: c.equilibrium(1e13, s), id="equilibrium"),
+            pytest.param(lambda c, s: c.absorption_rate(1, 1e13, s), id="absorption_rate"),
+            pytest.param(lambda c, s: c.removal_rate(1, 1e13, s), id="removal_rate"),
+            pytest.param(
+                lambda c, s: c.macroscopic_absorption([1.0, 2.0], s),
+                id="macroscopic_absorption",
+            ),
+        ],
+    )
+    def test_every_public_method_reports_a_missing_key(self, call) -> None:
+        """Each entry point that evaluates a cross section raises the same way.
+
+        Documented on all of them, so it is worth holding them to it: a
+        method that let a bare KeyError through would name the cross
+        section's key rather than the chain's requirement.
+        """
+        with pytest.raises(KeyError, match="need.*burnup"):
+            call(self._chain(), {"fuel_temp": 600.0})
+
     def test_cross_section_actually_varies_the_matrix(self) -> None:
         """The declared state genuinely reaches the assembled matrix."""
         chain = self._chain()
