@@ -154,6 +154,64 @@ worth is evaluated once, then simply reported on the following sweeps —
 exactly the same lag the inventory itself carries, for exactly the same
 reason.
 
+## A surrogate for what the twin cannot compute
+
+The fifth component reconstructs the **radial pin power distribution** — all
+114 pin powers — from two numbers the twin already has. It is the shape of
+thing a surrogate is for: a detector cannot see it, and a full-core solve is
+far too slow to run every step.
+
+```python
+PredictionComponent(PinPowerSurrogate(), name="pin_power",
+                    predict=predict_pin_power)
+```
+
+`PredictionComponent` takes `requires` and `provides` **straight off the
+strategy** — the strategy already declares its input and predicted features,
+so there is nothing to restate and nothing to keep in step:
+
+```python
+component.requires == set(strategy.input_features)          # True
+component.provides == set(strategy.predicted_feature_names) # True
+```
+
+`PinPowerSurrogate` here is a closed-form stand-in, shaped like an
+[`ml_tools`](https://github.com/veracity-nuclear/ml_tools) prediction strategy,
+with a no-op `train` — so the example runs anywhere, including in CI, which
+cannot reasonably install tensorflow. **A real model swaps straight in:** train
+or load an `ml_tools` strategy, pass it to `PredictionComponent(strategy)`, and
+drop the `predict` argument. Nothing else changes.
+
+That `predict` argument is the whole reason `dt_tools` takes no dependency on
+`ml_tools`. Reading feature names needs no import — they are plain dicts and
+lists — so only the prediction call sits behind a seam, and it imports
+`ml_tools` on first use. `import ml_tools` costs about 2.5 s and pulls in
+tensorflow, keras, scikit-learn and lightgbm; `dt_tools.components` is 55 ms
+and stays that way.
+
+### Where the resolver puts it
+
+```
+[3] pin_power
+```
+
+On its own, after the coupled group. It consumes the group's converged power
+and fuel temperature and feeds nothing back, so it forms no cycle — the
+resolver works that out from the declarations without being told.
+
+### What it produces
+
+```
+       t  power (kW)  T_fuel (C)  peak pin (W)  peaking
+   0.5 s     120.478       58.04       1366.42   1.2929
+    10 s     143.528       61.03       1622.19   1.2885
+  60 min     127.803       67.95       1432.82   1.2781
+```
+
+The peaking factor falls as the fuel heats, because Doppler broadening
+flattens the distribution. The pin powers sum back to the core power exactly
+— a surrogate that loses energy is worse than no surrogate.
+
 ## Starting at equilibrium
 
 A twin started away from steady state spends its first minutes relaxing

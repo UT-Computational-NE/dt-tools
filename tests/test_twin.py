@@ -1441,3 +1441,110 @@ class TestComponentOwnedHistory:
         plan = twin.validate({"seed": 1.0})
 
         assert [step.name for step in plan] == ["deep", "driver"]
+
+
+class TestArrayFeedbackKeys:
+    """A feedback key holding a vector.
+
+    Before this was handled, such a group raised numpy's "truth value of an
+    array is ambiguous" from inside the convergence metric -- an opaque
+    failure a long way from its cause.  Profiles and reduced states are
+    ordinary things for a component to exchange, so the metric reduces an
+    array by its worst element.
+    """
+
+    @staticmethod
+    def _twin(gain: float, **kwargs) -> Twin:
+        """A two-component cycle exchanging a length-3 vector."""
+        import numpy as np
+
+        class Damped(Component):
+            name = "damped"
+            requires = {"y"}
+            provides = {"x"}
+
+            def execute(self, ctx):
+                ctx["x"] = np.asarray(ctx["y"], dtype=float) * gain
+
+        class Offset(Component):
+            name = "offset"
+            requires = {"x"}
+            provides = {"y"}
+
+            def execute(self, ctx):
+                ctx["y"] = np.asarray(ctx["x"], dtype=float) + np.array([1.0, 2.0, 3.0])
+
+        return Twin(**kwargs).add_all([Damped(), Offset()])
+
+    def test_a_vector_cycle_converges(self) -> None:
+        """x = gain*(x + b) has the fixed point b*gain/(1-gain)."""
+        import numpy as np
+
+        ctx = self._twin(0.5).run({"x": np.zeros(3)})
+        assert ctx["x"] == pytest.approx(np.array([1.0, 2.0, 3.0]))
+
+    def test_the_worst_element_decides(self) -> None:
+        """One unconverged entry holds the whole key back."""
+        old = {"k": [1.0, 2.0, 3.0]}
+        new = {"k": [1.0, 2.0, 3.5]}
+        error, key, delta, _ = _convergence_metric(old, new, 1e-9, 1e-8)
+        assert key == "k"
+        assert delta == pytest.approx(0.5)
+        assert error > 1.0
+
+    def test_an_unchanged_vector_scores_zero(self) -> None:
+        """No movement, no error."""
+        old = {"k": [1.0, 2.0]}
+        assert _convergence_metric(old, {"k": [1.0, 2.0]}, 1e-9, 1e-8)[0] == 0.0
+
+    def test_a_diverging_vector_raises_convergence_error(self) -> None:
+        """Not a numpy ValueError, which is what it used to do."""
+        import numpy as np
+
+        with pytest.raises(ConvergenceError):
+            self._twin(1.5, max_iterations=20).run({"x": np.zeros(3)})
+
+    def test_a_length_change_counts_as_unconverged(self) -> None:
+        """Nothing sensible to compare, so it must not look converged."""
+        error, _, _, _ = _convergence_metric(
+            {"k": [1.0]}, {"k": [1.0, 2.0]}, 1e-9, 1e-8
+        )
+        assert error > 1.0
+
+    def test_an_empty_vector_is_trivially_converged(self) -> None:
+        """Nothing to move, so nothing to converge."""
+        assert _convergence_metric({"k": []}, {"k": []}, 1e-9, 1e-8)[0] == 0.0
+
+    def test_multidimensional_arrays_are_flattened(self) -> None:
+        """Iterating a 2-D array gives rows, which are not numbers."""
+        import numpy as np
+
+        error, _, delta, _ = _convergence_metric(
+            {"k": np.zeros((2, 2))}, {"k": np.ones((2, 2))}, 1e-9, 1e-8
+        )
+        assert delta == pytest.approx(1.0)
+        assert error > 1.0
+
+    def test_scalars_are_unaffected(self) -> None:
+        """The array branch must not change what scalars already did."""
+        assert _convergence_metric({"k": 1.0}, {"k": 1.0}, 1e-9, 1e-8)[0] == 0.0
+        error, _, delta, value = _convergence_metric(
+            {"k": 2.0}, {"k": 2.5}, 1e-9, 1e-8
+        )
+        assert delta == pytest.approx(0.5) and value == pytest.approx(2.5)
+        assert error == pytest.approx(0.5 / (1e-9 + 1e-8 * 2.5))
+
+    def test_non_numeric_values_still_score_zero_or_one(self) -> None:
+        """The old fallback survives for things that are not numbers."""
+        assert _convergence_metric({"k": "a"}, {"k": "a"}, 1e-9, 1e-8)[1] == "k"
+        assert _convergence_metric({"k": "a"}, {"k": "a"}, 1e-9, 1e-8)[2] == 0.0
+        assert _convergence_metric({"k": "a"}, {"k": "b"}, 1e-9, 1e-8)[2] == 1.0
+
+    def test_a_ragged_non_numeric_comparison_does_not_raise(self) -> None:
+        """The ambiguous-truth-value crash, guarded at its source."""
+        import numpy as np
+
+        error, _, _, _ = _convergence_metric(
+            {"k": np.array(["a", "b"])}, {"k": np.array(["a", "c"])}, 1e-9, 1e-8
+        )
+        assert error > 1.0

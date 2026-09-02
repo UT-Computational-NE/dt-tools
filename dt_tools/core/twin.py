@@ -24,6 +24,46 @@ from dt_tools.core.resolve import (
 )
 
 
+def _flatten(value: Any) -> tuple[float, ...] | None:
+    """Return *value* as a flat tuple of floats, or None if it is not numeric.
+
+    Handles a scalar, an array of any shape, and a flat sequence, without
+    importing numpy -- core ``dt_tools`` has no third-party dependencies.
+    Anything exposing ``ravel`` is taken through it, so an n-dimensional
+    array is flattened rather than iterated a row at a time.
+
+    Args:
+        value: The value to reduce.
+
+    Returns:
+        Its elements as floats, or None if any of them is not a number.
+    """
+    try:
+        return (float(value),)
+    except (TypeError, ValueError):
+        pass
+    ravel = getattr(value, "ravel", None)
+    items = ravel() if callable(ravel) else value
+    try:
+        return tuple(float(item) for item in items)
+    except (TypeError, ValueError):
+        return None
+
+
+def _equal(left: Any, right: Any) -> bool:
+    """Compare two values, treating an ambiguous comparison as unequal.
+
+    ``==`` on two arrays returns an array, and taking its truth value
+    raises.  A key that cannot say whether it changed is treated as having
+    changed, which is the safe direction: it delays convergence rather than
+    declaring it early.
+    """
+    try:
+        return bool(left == right)
+    except (TypeError, ValueError):
+        return False
+
+
 def _convergence_metric(
     old: dict[str, Any],
     new: dict[str, Any],
@@ -42,6 +82,11 @@ def _convergence_metric(
     a key heading to 0.0, because its change and its value shrink together
     and their ratio never falls.  Scaling by ``atol + rtol * |value|`` is
     relative for large values and absolute near zero.
+
+    An array-valued key is reduced by its worst element: the largest change
+    against the largest magnitude.  One unconverged entry of a profile
+    therefore holds the whole key back, and a key whose length changed
+    counts as not converged at all.
 
     Non-numeric values contribute 0 when unchanged and 1 otherwise, so a
     flipped flag counts as not-yet-converged.
@@ -63,12 +108,16 @@ def _convergence_metric(
 
     for key in old:
         o, n = old[key], new[key]
-        try:
-            delta = abs(float(n) - float(o))
-            value = abs(float(n))
-        except (TypeError, ValueError):
-            delta = 0.0 if o == n else 1.0
+        before, after = _flatten(o), _flatten(n)
+        if before is None or after is None or len(before) != len(after):
+            delta = 0.0 if _equal(o, n) else 1.0
             value = 0.0
+        else:
+            # Worst element decides, so one unconverged entry of a profile
+            # holds the whole key back.  An empty array is trivially
+            # converged.
+            delta = max((abs(b - a) for a, b in zip(before, after)), default=0.0)
+            value = max((abs(b) for b in after), default=0.0)
         error = delta / (atol + rtol * value)
         if worst_key is None or error > worst:
             worst, worst_key, worst_delta, worst_value = error, key, delta, value
