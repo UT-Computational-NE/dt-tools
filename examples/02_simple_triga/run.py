@@ -28,7 +28,10 @@ from dt_tools import Component, Twin
 from dt_tools.components import (ChainBatemanComponent, Function,
                                  FuelTemperature, triga_pin,
                                  xenon_samarium_chain)
+from dt_tools.components.ml import PredictionComponent
 from dt_tools.core.resolve import CoupledGroup
+from ml_tools.model.feature_processor import NoProcessing
+from ml_tools.model.prediction_strategy import PredictionStrategy
 
 # Six-group delayed neutron data for U-235 thermal fission, and TRIGA
 # parameters.  Values match rom_refactor/dt_config.py.
@@ -46,6 +49,7 @@ SIGMA_F = 0.13         # macroscopic fission cross section, 1/cm
 SIGMA_A_CORE = 0.25    # macroscopic absorption cross section, 1/cm
 
 DT = 0.5               # one time grid for every component, s
+NUM_PINS = 114         # fuel elements in the core
 
 
 class ReactivityBalance(Component):
@@ -178,6 +182,75 @@ class XenonSamarium(ChainBatemanComponent):
         self._worth = poison_worth(self.chain, self.inventory, ctx)
 
 
+class PinPowerSurrogate(PredictionStrategy):
+    """Reconstructs the radial pin power distribution.
+
+    A real ``ml_tools`` strategy, not a look-alike: it subclasses
+    ``PredictionStrategy``, so
+    :class:`~dt_tools.components.ml.PredictionComponent` reads its wiring off
+    it and predicts through ml_tools' own machinery. ``train`` is a no-op
+    because this one is closed form -- swapping in a fitted GBM or neural net
+    changes nothing on the dt_tools side.
+
+    The quantity is what a detector cannot see and a full-core solve is too
+    slow to give every step. It is reconstructed from two numbers the twin
+    already has: the core power sets the level, and the fuel temperature sets
+    the shape, because Doppler broadening flattens the distribution as the
+    fuel heats.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.input_features = {"power": NoProcessing(),
+                               "fuel_temp": NoProcessing()}
+        self.predicted_features = {"pin_power": NoProcessing()}
+
+        # Normally set while training, from the shape of the target data.
+        # A closed-form strategy never trains, so it has to say how wide its
+        # output is or postprocessing has nothing to slice with.
+        self._predicted_feature_sizes = {"pin_power": NUM_PINS}
+
+    @property
+    def isTrained(self) -> bool:
+        """Always: there is nothing to fit."""
+        return True
+
+    def train(self, train_data, test_data=None, num_procs=1) -> None:
+        """No-op. A closed form has nothing to learn."""
+
+    @classmethod
+    def read_from_file(cls, file_name):
+        """Rebuild from nothing; the closed form carries no parameters."""
+        return cls()
+
+    def _params_to_dict(self):
+        """No hyperparameters to record."""
+        return {}
+
+    def _predict_one(self, state_series):
+        """Predict one series of states.
+
+        Receives the preprocessed inputs as ``(timesteps, features)`` in
+        ``input_features`` order, and returns ``(timesteps, NUM_PINS)``.
+        """
+        predicted = []
+        for power, fuel_temp in np.atleast_2d(state_series):
+            average = power / NUM_PINS
+            peaking = 1.35 - 1.5e-3 * (fuel_temp - T_COOLANT)
+
+            # A cosine across the core, rescaled to mean exactly 1 and peak
+            # exactly `peaking`. Dividing a raw cosine by its mean would not
+            # do that -- it would leave the peak-to-average somewhere else,
+            # and the parameter would no longer mean what it is named.
+            radius = np.linspace(-1.0, 1.0, NUM_PINS)
+            cosine = np.cos(0.5 * np.pi * radius)
+            shape = 1.0 + (peaking - 1.0) * (cosine - cosine.mean()) / (
+                cosine.max() - cosine.mean()
+            )
+            predicted.append(average * shape)
+        return np.asarray(predicted)
+
+
 # --- Consistent initial condition -----------------------------------
 #
 # A twin started away from steady state spends the first minutes relaxing
@@ -208,6 +281,7 @@ def build_twin(doppler=False):
         FuelTemperature(triga_pin()).initialise(P0),
         TemperatureFeedback(),
         XenonSamarium(chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE),
+        PredictionComponent(PinPowerSurrogate(), name="pin_power"),
     ])
 
 
@@ -235,7 +309,8 @@ def main():
   follow the new flux over the hour after that.
 """)
     print(f"{'t':>8} {'power (kW)':>11} {'T_fuel (C)':>11} {'T_clad (C)':>11} "
-          f"{'rho_temp ($)':>13} {'rho_xe ($)':>11}")
+          f"{'rho_temp ($)':>13} {'rho_xe ($)':>11} {'peak pin (W)':>13} "
+          f"{'peaking':>8}")
 
     marks = {1: "0.5 s", 20: "10 s", 60: "30 s", 120: "1 min", 240: "2 min",
              600: "5 min", 1200: "10 min", 2400: "20 min", 3600: "30 min",
@@ -243,13 +318,27 @@ def main():
     for step in range(1, 7201):
         ctx = twin.step({**static, "rho_ext": RHO_BIAS + 0.15 * BETA_EFF})
         if step in marks:
+            pins = ctx["pin_power"]
             print(f"{marks[step]:>8} {ctx['power']/1e3:>11.3f} "
                   f"{ctx['fuel_temp']-273.15:>11.2f} "
                   f"{ctx['clad_temp']-273.15:>11.2f} "
                   f"{ctx['rho_temp']/BETA_EFF:>13.4f} "
-                  f"{ctx['rho_xenon']/BETA_EFF:>11.4f}")
+                  f"{ctx['rho_xenon']/BETA_EFF:>11.4f} "
+                  f"{pins.max():>13.2f} {pins.max()/pins.mean():>8.4f}")
 
+    pins = ctx["pin_power"]
     settled = PIN.average(PIN.solve(ctx["power"]), heated_only=True)
+    print(f"""
+  The surrogate reconstructs all {NUM_PINS} pin powers from two numbers the
+  twin already has. They sum to {pins.sum()/1e3:.3f} kW against the
+  {ctx['power']/1e3:.3f} kW the kinetics produced -- a surrogate that loses
+  energy is worse than no surrogate -- and the peaking factor fell from
+  {1.35 - 1.5e-3*(T_EQ-T_COOLANT):.4f} at the starting temperature to
+  {pins.max()/pins.mean():.4f} as the fuel heated.
+
+  It requires only power and fuel_temp and provides pin_power, so the resolver
+  placed it after the coupled group on its own -- it consumes the group's
+  answer without feeding anything back in.""")
     print(f"""
   The fuel lags: at 10 s it is still climbing, and settles over a few
   minutes. Fuel and clad move on visibly different timescales, which is what

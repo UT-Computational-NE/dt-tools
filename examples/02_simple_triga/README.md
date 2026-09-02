@@ -154,6 +154,70 @@ worth is evaluated once, then simply reported on the following sweeps —
 exactly the same lag the inventory itself carries, for exactly the same
 reason.
 
+## A surrogate for what the twin cannot compute
+
+The fifth component reconstructs the **radial pin power distribution** — all
+114 pin powers — from two numbers the twin already has. It is the shape of
+thing a surrogate is for: a detector cannot see it, and a full-core solve is
+far too slow to run every step.
+
+```python
+PredictionComponent(PinPowerSurrogate(), name="pin_power",
+                    predict=predict_pin_power)
+```
+
+`PredictionComponent` takes `requires` and `provides` **straight off the
+strategy** — the strategy already declares its input and predicted features,
+so there is nothing to restate and nothing to keep in step:
+
+```python
+component.requires == set(strategy.input_features)          # True
+component.provides == set(strategy.predicted_feature_names) # True
+```
+
+`PinPowerSurrogate` **is a real `PredictionStrategy`** — it subclasses
+[`ml_tools`](https://github.com/veracity-nuclear/ml_tools)' own base class, so
+this runs through ml_tools' prediction machinery rather than a look-alike.
+Its `train` is a no-op because the model is closed form; swapping in a fitted
+GBM or neural net changes nothing on the dt_tools side.
+
+Two things a closed-form strategy has to know:
+
+- `_predicted_feature_sizes` is normally set while training, from the shape of
+  the target data. A strategy that never trains has to state how wide its
+  output is, or postprocessing has nothing to slice with.
+- `_predict_one` receives the preprocessed inputs as `(timesteps, features)`
+  in `input_features` order and returns `(timesteps, width)`.
+
+This example is therefore the one place `dt_tools` needs `ml_tools` installed,
+and the CI examples job installs it. Everything else — the library, the tests,
+the other examples — runs without it, which the `core installs without extras`
+job checks on every push. `PredictionComponent` itself never imports
+`ml_tools` at module load; only the prediction call does, on first use.
+
+### Where the resolver puts it
+
+```
+[3] pin_power
+```
+
+On its own, after the coupled group. It consumes the group's converged power
+and fuel temperature and feeds nothing back, so it forms no cycle — the
+resolver works that out from the declarations without being told.
+
+### What it produces
+
+```
+       t  power (kW)  T_fuel (C)  peak pin (W)  peaking
+   0.5 s     120.478       58.04       1366.42   1.2929
+    10 s     143.528       61.03       1622.19   1.2885
+  60 min     127.803       67.95       1432.82   1.2781
+```
+
+The peaking factor falls as the fuel heats, because Doppler broadening
+flattens the distribution. The pin powers sum back to the core power exactly
+— a surrogate that loses energy is worse than no surrogate.
+
 ## Starting at equilibrium
 
 A twin started away from steady state spends its first minutes relaxing

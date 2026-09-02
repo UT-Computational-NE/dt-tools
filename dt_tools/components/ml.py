@@ -1,0 +1,286 @@
+"""Wrap a trained prediction strategy as a component.
+
+A trained model maps named input features to named output features.  A
+``dt_tools`` component declares named ``requires`` and ``provides`` against a
+shared context.  Those are the same shape, so a surrogate should drop into a
+twin without per-model glue::
+
+    from dt_tools.components.ml import PredictionComponent
+
+    twin.add(PredictionComponent(trained_strategy))
+
+The component then requires whatever the strategy was trained on and provides
+whatever it predicts, and the resolver places it like any other component --
+including inside a coupled group, where a surrogate can stand in for the
+physics it was trained against.
+
+No dependency on ml_tools
+-------------------------
+
+This module does **not** import ``ml_tools`` when it is loaded, and
+``dt_tools`` does not depend on it.  Two reasons, both measured:
+``import ml_tools`` costs about 2.5 s and pulls in tensorflow, keras,
+scikit-learn, lightgbm, matplotlib, pandas and scipy -- some 4,800 modules --
+and every one of its submodules costs the same, because its package
+``__init__`` imports eagerly.  Putting that behind ``import
+dt_tools.components``, which is currently 55 ms, would hand tensorflow to
+every model that only wanted a decay chain.
+
+So this module is deliberately *not* re-exported from
+:mod:`dt_tools.components`; it is imported by its full path, by someone who
+has already decided to pay for it.
+
+Reading a strategy's feature names needs no import at all -- they are plain
+dicts and lists.  Only the prediction call needs ml_tools' container types,
+so only that sits behind a seam (:func:`mltools_predict`), imported on first
+use.  A caller with a different predictor supplies its own ``predict``, and
+the tests use a stub, which is what lets the suite run without ml_tools
+installed.
+
+What is expected of a strategy
+------------------------------
+
+============================  =============================================
+``strategy.input_features``   Iterable of input feature names.
+``strategy.predicted_feature_names``  Ordered output feature names.
+``strategy.isTrained``        Bool.  Optional; checked when present.
+============================  =============================================
+
+and whatever :func:`mltools_predict` needs, which for ``ml_tools`` is
+``strategy.predict(SeriesCollection) -> SeriesCollection``.
+
+Requires numpy::
+
+    pip install dt_tools[physics]
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from dt_tools.core.component import Component
+
+try:
+    import numpy as np
+except ImportError as exc:  # pragma: no cover - exercised by install shape
+    raise ImportError(
+        "dt_tools.components requires numpy. Install it with:  "
+        "pip install dt_tools[physics]"
+    ) from exc
+
+
+__all__ = ["PredictionComponent", "mltools_predict"]
+
+
+def mltools_predict(
+    strategy: Any, values: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Predict once from named values, using ``ml_tools`` containers.
+
+    ``ml_tools`` predicts over a ``SeriesCollection`` -- a batch of time
+    series of states -- so a single point is a collection of one series of
+    one state, read back at ``[0][0]``.
+
+    Imported here rather than at module load, so that merely importing this
+    module does not pull in tensorflow.
+
+    Args:
+        strategy: A trained ``ml_tools`` prediction strategy.
+        values: Input feature name to value.
+
+    Returns:
+        Predicted feature name to value, in whatever form the strategy
+        returns -- typically a 1-D array per feature.
+
+    Raises:
+        ImportError: If ``ml_tools`` is not installed.
+    """
+    try:
+        from ml_tools import (  # pylint: disable=import-outside-toplevel
+            SeriesCollection,
+            State,
+            StateSeries,
+        )
+    except ImportError as exc:  # pragma: no cover - depends on install
+        raise ImportError(
+            "predicting with an ml_tools strategy requires ml_tools. Install "
+            "it, or pass a `predict` callable of your own to "
+            "PredictionComponent."
+        ) from exc
+
+    state = State({name: np.atleast_1d(value) for name, value in values.items()})
+    predicted = strategy.predict(SeriesCollection([StateSeries([state])]))
+    return {name: predicted[0][0][name] for name in strategy.predicted_feature_names}
+
+
+def _feature_names(strategy: Any, attribute: str) -> tuple[str, ...]:
+    """Read an ordered tuple of feature names off a strategy.
+
+    Args:
+        strategy: The strategy to inspect.
+        attribute: ``input_features`` or ``predicted_feature_names``.
+
+    Returns:
+        The names, in declaration order.
+
+    Raises:
+        TypeError: If the attribute is missing or is not iterable, which
+            means this object is not a prediction strategy.
+        ValueError: If it is empty.
+    """
+    try:
+        value = getattr(strategy, attribute)
+    except AttributeError:
+        raise TypeError(
+            f"{type(strategy).__name__} has no {attribute!r}; a prediction "
+            "strategy must declare its input and predicted features"
+        ) from None
+    # A bare string is iterable, so it would silently become one feature per
+    # character. ml_tools accepts a bare str as a FeatureSpec when *setting*
+    # features, which makes this a realistic thing to be handed.
+    if isinstance(value, (str, bytes)):
+        raise TypeError(
+            f"{type(strategy).__name__}.{attribute} is the single value "
+            f"{value!r}; iterating it would split it into one feature per "
+            f"character. Wrap it in a list: [{value!r}]"
+        )
+    try:
+        names = tuple(str(name) for name in value)
+    except TypeError:
+        raise TypeError(
+            f"{type(strategy).__name__}.{attribute} is not iterable, so its "
+            "feature names cannot be read"
+        ) from None
+    if not names:
+        raise ValueError(
+            f"{type(strategy).__name__}.{attribute} is empty; a strategy with "
+            "no features cannot be wired into a context"
+        )
+    return names
+
+
+class PredictionComponent(Component):
+    """A trained model, as a component.
+
+    The strategy already declares what it needs and what it produces, so the
+    component takes ``requires`` and ``provides`` straight from it.  There is
+    nothing to restate and nothing to keep in step:
+
+        >>> component = PredictionComponent(strategy)
+        >>> component.requires == set(strategy.input_features)
+        True
+        >>> component.provides == set(strategy.predicted_feature_names)
+        True
+
+    Feature names are therefore context keys.  If a model was trained on
+    columns whose names do not match the keys a twin uses, rename one or the
+    other -- a component that renames keys is useful across the whole
+    framework, and belongs there rather than as a special case here.
+
+    Gathers its inputs from the context, predicts, and writes the results
+    back.  A trained model is a deterministic function of its inputs, so it
+    satisfies the repeatability contract that Gauss-Seidel iteration needs
+    with nothing extra: there is no state to advance and therefore no
+    ``finalize_step``.
+
+    A model that predicted a *time derivative*, or that carried history
+    between steps, would need one.  That is out of scope here; this wraps a
+    stateless point predictor.
+
+    A size-1 prediction is unwrapped to a float.  A strategy returns an array
+    per feature even for a scalar quantity, and the rest of a twin expects a
+    number -- a reactivity worth, not a one-element array.  Anything longer
+    is passed through untouched.
+
+    Args:
+        strategy: A trained prediction strategy.
+        name: Component name, which a model needs only to tell two
+            predictors apart.
+        predict: Called as ``predict(strategy, values) -> mapping``.
+            Defaults to :func:`mltools_predict`.  This is the seam that
+            keeps ``ml_tools`` out of the import path.
+
+    Raises:
+        TypeError: If *strategy* does not expose feature names.
+        ValueError: If the strategy declares no features, or reports
+            ``isTrained`` as False.
+    """
+
+    def __init__(
+        self,
+        strategy: Any,
+        *,
+        name: str = "prediction",
+        predict: Callable[[Any, Mapping[str, Any]], Mapping[str, Any]] | None = None,
+    ) -> None:
+        self.strategy = strategy
+        self._name = str(name)
+        self.predict = mltools_predict if predict is None else predict
+
+        self.input_names = _feature_names(strategy, "input_features")
+        self.output_names = _feature_names(strategy, "predicted_feature_names")
+
+        # Checked rather than assumed: an untrained strategy fails deep in
+        # the backend with nothing to say about which component it was.
+        if getattr(strategy, "isTrained", True) is False:
+            raise ValueError(
+                f"{self._name}: {type(strategy).__name__} is not trained, so "
+                "it cannot predict; train or load it first"
+            )
+
+    # -- Component contract ------------------------------------------
+
+    @property
+    def name(self) -> str:
+        """Component name."""
+        return self._name
+
+    @property
+    def requires(self) -> set[str]:
+        """The strategy's input features."""
+        return set(self.input_names)
+
+    @property
+    def provides(self) -> set[str]:
+        """The strategy's predicted features."""
+        return set(self.output_names)
+
+    def execute(self, ctx: Any) -> None:
+        """Gather inputs, predict, and write the outputs back.
+
+        Repeatable by construction: the strategy is a pure function of the
+        values handed to it, and nothing here is retained between calls.
+
+        Raises:
+            KeyError: If the strategy returns nothing for a feature it
+                declared, which would otherwise leave a provided key unset
+                and fail later somewhere unrelated.
+        """
+        values = {name: ctx[name] for name in self.input_names}
+        predicted = self.predict(self.strategy, values)
+
+        for name in self.output_names:
+            if name not in predicted:
+                raise KeyError(
+                    f"{self._name}: the strategy declared {name!r} among its "
+                    f"predicted features but returned {sorted(predicted)}"
+                )
+            ctx[name] = _as_scalar(predicted[name])
+
+    def __repr__(self) -> str:
+        """Return a string representation of the component."""
+        return (
+            f"PredictionComponent(name={self._name!r}, "
+            f"strategy={type(self.strategy).__name__}, "
+            f"requires={sorted(self.requires)!r}, "
+            f"provides={sorted(self.provides)!r})"
+        )
+
+
+def _as_scalar(value: Any) -> Any:
+    """Unwrap a size-1 prediction to a float, passing anything longer through."""
+    array = np.asarray(value)
+    if array.size == 1:
+        return float(array.reshape(-1)[0])
+    return value

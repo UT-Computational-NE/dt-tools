@@ -69,6 +69,13 @@ __all__ = [
     "xenon_samarium_chain",
 ]
 
+# Note: dt_tools.components.ml is deliberately absent from the imports above.
+# Importing it is cheap, but predicting with an ml_tools strategy pulls in
+# tensorflow -- about 2.5 s and 4,800 modules -- and nothing that only wanted
+# a decay chain should pay for that. Reach it by its full path:
+#
+#     from dt_tools.components.ml import PredictionComponent
+#
 # Note: thermal.Polynomial / Tabulated / Function and xs.Constant / Function
 # share names, so the property classes stay behind
 # ``dt_tools.components.thermal``. Material accepts numbers, polynomial
