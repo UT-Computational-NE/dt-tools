@@ -22,6 +22,11 @@ from dt_tools.components.multigroup.shapes import _broadcast, _vector
 from dt_tools.components.parameters import ParameterLike, as_parameter
 from dt_tools.core.component import Component
 
+#: Distinguishes "no normalisation given" from an explicit 1.0, so that
+#: supplying both a power constraint and a flux level is caught rather than
+#: one silently winning.
+_UNSET = object()
+
 try:
     import numpy as np
 except ImportError as exc:  # pragma: no cover - exercised by install shape
@@ -58,12 +63,23 @@ class MultigroupBalance(Component):
             the Δk/k that
             :class:`~dt_tools.components.kinetics.PointKinetics` expects.
             None keeps it out of the context.
+        power_key: Constrain the flux to the power held under this key.
+            Power is a *constraint* on a steady solve -- the eigenvalue
+            problem fixes only the spectrum, and imposing a power is what
+            fixes its amplitude -- so this key goes in ``requires``.  Needs
+            ``kappa_fission`` on the cross sections.  None leaves the
+            amplitude to *normalisation*, which is right when the balance is
+            being used for *k* and the spectrum alone.
         normalisation: Total the published flux is scaled to sum to.  May
-            itself depend on the state.
+            itself depend on the state.  Mutually exclusive with
+            *power_key*.
 
     Raises:
         TypeError: If *normalisation* is not a number, sequence, callable or
             :class:`~dt_tools.components.parameters.Parameter`.
+        ValueError: If both a power constraint and a flux normalisation are
+            given, or if a power constraint is asked for without an energy
+            release to convert it.
     """
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -74,14 +90,30 @@ class MultigroupBalance(Component):
         k_key: str = "k_eff",
         flux_key: str = "flux",
         reactivity_key: str | None = None,
-        normalisation: ParameterLike = 1.0,
+        power_key: str | None = None,
+        normalisation: ParameterLike = _UNSET,
     ) -> None:
+        if power_key is not None:
+            if normalisation is not _UNSET:
+                raise ValueError(
+                    "give either power_key or normalisation, not both: a "
+                    "power constraint already fixes the amplitude"
+                )
+            if cross_sections.kappa_fission is None:
+                raise ValueError(
+                    "normalising to a power needs an energy release; pass "
+                    "kappa_fission= to MultigroupCrossSections, or drop "
+                    "power_key to normalise on total flux instead"
+                )
         self.cross_sections = cross_sections
         self._name = str(name)
         self.k_key = k_key
         self.flux_key = flux_key
         self.reactivity_key = reactivity_key
-        self.normalisation = as_parameter(normalisation)
+        self.power_key = power_key
+        self.normalisation = as_parameter(
+            1.0 if normalisation is _UNSET else normalisation
+        )
 
     # -- Component contract ------------------------------------------
 
@@ -92,10 +124,13 @@ class MultigroupBalance(Component):
 
     @property
     def requires(self) -> set[str]:
-        """Whatever the cross sections and the normalisation read."""
-        return set(self.cross_sections.depends_on) | set(
+        """The power constraint, if any, plus whatever the parameters read."""
+        keys = set(self.cross_sections.depends_on) | set(
             self.normalisation.depends_on
         )
+        if self.power_key is not None:
+            keys.add(self.power_key)
+        return keys
 
     @property
     def provides(self) -> set[str]:
@@ -115,7 +150,12 @@ class MultigroupBalance(Component):
         operators = self.cross_sections.evaluate(ctx)
         k_eff, shape = operators.solve()
         ctx[self.k_key] = k_eff
-        ctx[self.flux_key] = shape * float(self.normalisation(ctx))
+        if self.power_key is None:
+            ctx[self.flux_key] = shape * float(self.normalisation(ctx))
+        else:
+            ctx[self.flux_key] = operators.scale_to_power(
+                shape, float(ctx[self.power_key])
+            )
         if self.reactivity_key is not None:
             if k_eff <= 0.0:
                 raise ValueError(
@@ -186,10 +226,13 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
         name: Component name.
         dt_key: Context key holding the step size, s.
         flux_key: Context key the flux is written to.
+        power_key: Context key the thermal power is written to.  Power is
+            *part of the solution* here, not a constraint: the amplitude is
+            what the transient solves for.  Needs ``kappa_fission`` on the
+            cross sections; set to None for a set that has none.
         fission_source_key: Also publish ``nu_sig_f^T phi``, the neutron
-            production rate, under this key.  Converting that to a power
-            needs an energy per fission, which is not this component's
-            business.
+            production rate, under this key.  That is neutrons rather than
+            joules, and is the more useful driver for a poison chain.
         precursor_key: Publish the precursor inventory under this key as
             well.  None keeps it private, which is usually right -- it is
             state, not an output.
@@ -203,7 +246,8 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
 
     Raises:
         ValueError: If *substeps* is less than one, *step_limit* is not
-            positive, or the cross sections carry no neutron speeds.
+            positive, or the cross sections carry no neutron speeds, or a
+            power was asked for without an energy release to convert it.
     """
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-locals
@@ -219,6 +263,7 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
         name: str = "multigroup_kinetics",
         dt_key: str = "dt",
         flux_key: str = "flux",
+        power_key: str | None = "power",
         fission_source_key: str | None = None,
         precursor_key: str | None = None,
         substeps: int = 1,
@@ -233,6 +278,12 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
             raise ValueError(
                 "a time-dependent solve needs neutron speeds; pass "
                 "velocities= to MultigroupCrossSections"
+            )
+        if power_key is not None and cross_sections.kappa_fission is None:
+            raise ValueError(
+                "reporting a power needs an energy release; pass "
+                "kappa_fission= to MultigroupCrossSections, or power_key="
+                "None to publish only the flux"
             )
         self.cross_sections = cross_sections
         self.data = data
@@ -250,6 +301,7 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
         self._name = str(name)
         self.dt_key = dt_key
         self.flux_key = flux_key
+        self.power_key = power_key
         self.fission_source_key = fission_source_key
         self.precursor_key = precursor_key
         self.substeps = int(substeps)
@@ -281,8 +333,10 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
 
     @property
     def provides(self) -> set[str]:
-        """The flux, plus whichever diagnostics were asked for."""
+        """The flux and power, plus whichever diagnostics were asked for."""
         keys = {self.flux_key}
+        if self.power_key is not None:
+            keys.add(self.power_key)
         if self.fission_source_key is not None:
             keys.add(self.fission_source_key)
         if self.precursor_key is not None:
@@ -298,9 +352,12 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
         groups = self.cross_sections.groups
         flux = state[:groups].copy()
         ctx[self.flux_key] = flux
-        if self.fission_source_key is not None:
+        if self.power_key is not None or self.fission_source_key is not None:
             operators = self.cross_sections.evaluate(ctx)
-            ctx[self.fission_source_key] = operators.fission_source(flux)
+            if self.power_key is not None:
+                ctx[self.power_key] = operators.power(flux)
+            if self.fission_source_key is not None:
+                ctx[self.fission_source_key] = operators.fission_source(flux)
         if self.precursor_key is not None:
             ctx[self.precursor_key] = state[groups:].copy()
 

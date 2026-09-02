@@ -24,16 +24,21 @@ class _Operators:
         absorption: Total minus out-scatter, per group.
         leakage: ``D * B^2``, per group.
         velocities: Neutron speeds, or None if none were supplied.
+        kappa_fission: Energy release per unit flux, or None if none was
+            supplied.
+        volume: Volume the flux fills.
     """
 
     __slots__ = (
         "absorption",
         "chi",
+        "kappa_fission",
         "leakage",
         "loss",
         "nu_fission",
         "production",
         "velocities",
+        "volume",
     )
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -46,6 +51,8 @@ class _Operators:
         absorption: np.ndarray,
         leakage: np.ndarray,
         velocities: np.ndarray | None,
+        kappa_fission: np.ndarray | None = None,
+        volume: float = 1.0,
     ) -> None:
         self.loss = loss
         self.production = production
@@ -54,6 +61,8 @@ class _Operators:
         self.absorption = absorption
         self.leakage = leakage
         self.velocities = velocities
+        self.kappa_fission = kappa_fission
+        self.volume = volume
 
     @property
     def groups(self) -> int:
@@ -98,6 +107,49 @@ class _Operators:
     def fission_source(self, flux: np.ndarray) -> float:
         """``nu_sig_f^T phi``, the neutron production rate."""
         return float(self.nu_fission @ flux)
+
+    def power(self, flux: np.ndarray) -> float:
+        """``kappa_sig_f^T phi * V``, the thermal power.
+
+        Args:
+            flux: The flux to integrate.
+
+        Returns:
+            The power, or the power density if no volume was given.
+
+        Raises:
+            ValueError: If the set carries no energy per fission, since
+                there is then nothing to convert neutrons into joules.
+        """
+        if self.kappa_fission is None:
+            raise ValueError(
+                "converting a flux to a power needs an energy release; pass "
+                "kappa_fission= to MultigroupCrossSections"
+            )
+        return float(self.kappa_fission @ flux) * self.volume
+
+    def scale_to_power(self, shape: np.ndarray, power: float) -> np.ndarray:
+        """Scale a flux *shape* so that it releases *power*.
+
+        Args:
+            shape: The spectrum, of any amplitude.
+            power: The power to impose.
+
+        Returns:
+            The scaled flux.
+
+        Raises:
+            ValueError: If the set carries no energy per fission, or if the
+                medium releases none, leaving the power unreachable.
+        """
+        per_unit = self.power(shape)
+        if per_unit <= 0.0:
+            raise ValueError(
+                f"this medium releases no energy (kappa_sig_f^T phi = "
+                f"{per_unit:.6g}), so a power of {power:.6g} cannot be "
+                "normalised to; check kappa_fission"
+            )
+        return shape * (power / per_unit)
 
     def prompt_multiplication(self, beta_eff: float) -> float:
         """``k (1 - beta)``, the multiplication on prompt neutrons alone.

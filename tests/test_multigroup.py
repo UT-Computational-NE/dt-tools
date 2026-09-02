@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from dt_tools import Twin
+from dt_tools.components import FuelTemperature, triga_pin
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     DelayedNeutronData,
@@ -49,6 +50,21 @@ TWO_GROUP = {
     "velocities": [1.0e7, 2.2e5],
 }
 
+#: Energy released per neutron produced: 200 MeV per fission over nu = 2.43.
+#: Lets the fixtures derive kappa_sig_f from nu_sig_f rather than carrying a
+#: second invented number that could silently disagree with the first.
+JOULES_PER_NEUTRON = 3.2e-11 / 2.43
+
+
+def _with_energy(settings):
+    """Add a kappa_sig_f consistent with the set's own nu_sig_f."""
+    if "kappa_fission" not in settings:
+        settings["kappa_fission"] = JOULES_PER_NEUTRON * np.asarray(
+            settings["nu_fission"], dtype=float
+        )
+    return settings
+
+
 #: One-group constants, with in-group scattering present so that the
 #: cancellation against the total cross section is actually exercised.
 ONE_SIG_A, ONE_SIG_IN, ONE_D, ONE_B2, ONE_V = 0.08, 0.40, 1.1, 0.0035, 2.2e5
@@ -69,8 +85,10 @@ def two_group(**kwargs):
     k(1 - beta) = 1.029 -- which is fine for steady-state algebra but not
     something to integrate in time. Use :func:`critical_two_group` for that.
     """
-    return MultigroupCrossSections(groups=2, **{**TWO_GROUP, "buckling": 2.5e-3,
-                                                **kwargs})
+    return MultigroupCrossSections(
+        groups=2,
+        **_with_energy({**TWO_GROUP, "buckling": 2.5e-3, **kwargs}),
+    )
 
 
 def critical_two_group(k_target=1.0, **kwargs):
@@ -84,14 +102,18 @@ def one_group(k_target=1.0, **kwargs):
     """A one-group set scaled to give exactly *k_target*."""
     return MultigroupCrossSections(
         groups=1,
-        total=[ONE_SIG_A + ONE_SIG_IN],
-        scatter=[[ONE_SIG_IN]],
-        nu_fission=[ONE_LOSS * k_target],
-        chi=[1.0],
-        diffusion=[ONE_D],
-        buckling=ONE_B2,
-        velocities=[ONE_V],
-        **kwargs,
+        **_with_energy(
+            {
+                "total": [ONE_SIG_A + ONE_SIG_IN],
+                "scatter": [[ONE_SIG_IN]],
+                "nu_fission": [ONE_LOSS * k_target],
+                "chi": [1.0],
+                "diffusion": [ONE_D],
+                "buckling": ONE_B2,
+                "velocities": [ONE_V],
+                **kwargs,
+            }
+        ),
     )
 
 
@@ -124,8 +146,11 @@ def random_set(groups, k_target, seed):
     guess = rng.uniform(0.02, 0.4, groups)
     trial = MultigroupCrossSections(nu_fission=guess, **common)
     found, _ = trial.evaluate({}).solve()
+    scaled = guess * (k_target / found)
     return MultigroupCrossSections(
-        nu_fission=guess * (k_target / found), **common
+        nu_fission=scaled,
+        kappa_fission=JOULES_PER_NEUTRON * scaled,
+        **common,
     )
 
 
@@ -861,6 +886,7 @@ class TestPromptCritical:
                 lambda ctx: ctx["squeeze"], depends_on={"squeeze"}
             ),
             velocities=[ONE_V],
+            kappa_fission=[JOULES_PER_NEUTRON * ONE_LOSS * 1.02],
         )
         kinetics = MultigroupKinetics(
             cross_sections, U235_THERMAL_6GROUP, beta_eff=BETA, substeps=4000
@@ -1146,7 +1172,7 @@ class TestKineticsComponent:
         kinetics = MultigroupKinetics(
             critical_two_group(), U235_THERMAL_6GROUP, beta_eff=BETA
         )
-        assert kinetics.provides == {"flux"}
+        assert kinetics.provides == {"flux", "power"}
         assert kinetics.requires == {"dt"}
 
     def test_diagnostics_are_opt_in(self) -> None:
@@ -1155,7 +1181,9 @@ class TestKineticsComponent:
             critical_two_group(), U235_THERMAL_6GROUP, beta_eff=BETA,
             fission_source_key="fissions", precursor_key="precursors",
         ).initialise(1.0e13)
-        assert kinetics.provides == {"flux", "fissions", "precursors"}
+        assert kinetics.provides == {
+            "flux", "power", "fissions", "precursors"
+        }
         ctx = Twin().add(kinetics).step({"dt": 0.1})
         assert ctx["precursors"].size == 6
         operators = critical_two_group().evaluate({})
@@ -1328,10 +1356,11 @@ class TestKineticsComponent:
         kinetics = MultigroupKinetics(
             critical_two_group(), U235_THERMAL_6GROUP, beta_eff=BETA,
             name="core_b", dt_key="step", flux_key="phi_b",
+            power_key="p_b",
         )
         assert kinetics.name == "core_b"
         assert kinetics.requires == {"step"}
-        assert kinetics.provides == {"phi_b"}
+        assert kinetics.provides == {"phi_b", "p_b"}
 
     def test_repr_names_both_group_counts(self) -> None:
         """The two numbers that matter for reading a failure."""
@@ -1365,6 +1394,16 @@ class TestOperatorsDirectly:
             k_eff * (1.0 - BETA), rel=1e-14
         )
 
+    def test_a_power_without_an_energy_release_is_refused(self) -> None:
+        """The components check at construction, but the layer stands alone."""
+        operators = MultigroupCrossSections(
+            groups=1, total=[0.48], scatter=[[0.4]], nu_fission=[0.08],
+            chi=[1.0], diffusion=[ONE_D], buckling=ONE_B2,
+        ).evaluate({})
+        assert operators.kappa_fission is None
+        with pytest.raises(ValueError, match="needs an energy release"):
+            operators.power(np.array([1.0e13]))
+
     def test_a_generator_without_speeds_is_refused(self) -> None:
         """The component checks this at construction, but the layer stands alone."""
         operators = MultigroupCrossSections(
@@ -1380,3 +1419,193 @@ class TestOperatorsDirectly:
                 decay_constants=data.decay_constants,
                 delayed_spectrum=np.tile(operators.chi, (data.groups, 1)),
             )
+
+
+class TestPower:
+    """Power: a constraint on the steady solve, a result of the transient."""
+
+    def test_the_balance_normalises_to_the_imposed_power(self) -> None:
+        """Round trip: impose P, and the published flux releases exactly P."""
+        cross_sections = two_group(volume=5.0e4)
+        balance = MultigroupBalance(cross_sections, power_key="power")
+        assert balance.requires == {"power"}
+        ctx = Twin().add(balance).step({"power": 2.5e6})
+        operators = cross_sections.evaluate({})
+        assert operators.power(ctx["flux"]) == pytest.approx(2.5e6, rel=1e-12)
+
+    def test_the_imposed_power_does_not_move_k(self) -> None:
+        """Amplitude and eigenvalue are independent, which is the whole point."""
+        balance = MultigroupBalance(two_group(), power_key="power")
+        twin = Twin().add(balance)
+        low = twin.step({"power": 1.0})
+        k_low, shape_low = low["k_eff"], low["flux"] / low["flux"].sum()
+        high = twin.step({"power": 1.0e9})
+        assert high["k_eff"] == pytest.approx(k_low, rel=1e-14)
+        assert high["flux"] / high["flux"].sum() == pytest.approx(shape_low)
+
+    def test_doubling_the_power_doubles_the_flux(self) -> None:
+        """Linear, since the operators do not depend on the amplitude."""
+        balance = MultigroupBalance(two_group(), power_key="power")
+        twin = Twin().add(balance)
+        once = twin.step({"power": 1.0e6})["flux"].copy()
+        twice = twin.step({"power": 2.0e6})["flux"]
+        assert twice == pytest.approx(once * 2.0)
+
+    def test_volume_scales_the_flux_needed_for_a_power(self) -> None:
+        """A bigger core makes the same power at a lower flux."""
+        small = MultigroupBalance(two_group(volume=1.0e4), power_key="power")
+        large = MultigroupBalance(two_group(volume=1.0e5), power_key="power")
+        thin = Twin().add(small).step({"power": 1.0e6})["flux"].sum()
+        thick = Twin().add(large).step({"power": 1.0e6})["flux"].sum()
+        assert thick == pytest.approx(thin / 10.0, rel=1e-12)
+
+    def test_a_unit_volume_gives_a_power_density(self) -> None:
+        """The documented default, stated rather than assumed."""
+        operators = two_group().evaluate({})
+        assert operators.volume == pytest.approx(1.0)
+        flux = np.array([1.0e14, 2.0e13])
+        assert operators.power(flux) == pytest.approx(
+            float(operators.kappa_fission @ flux)
+        )
+
+    def test_the_power_constraint_may_come_from_another_component(self) -> None:
+        """Which is what "constraint" means: something else supplies it."""
+        balance = MultigroupBalance(
+            two_group(volume=5.0e4), power_key="reactor_power"
+        )
+        twin = Twin().add(balance).set_initial("reactor_power", 7.5e5)
+        ctx = twin.step({})
+        operators = two_group(volume=5.0e4).evaluate({})
+        assert operators.power(ctx["flux"]) == pytest.approx(7.5e5, rel=1e-12)
+
+    def test_the_transient_publishes_power(self) -> None:
+        """Part of the solution, so it comes out rather than going in."""
+        cross_sections = critical_two_group(volume=5.0e4)
+        kinetics = MultigroupKinetics(
+            cross_sections, U235_THERMAL_6GROUP, beta_eff=BETA
+        ).initialise(1.0e14)
+        assert "power" in kinetics.provides
+        assert "power" not in kinetics.requires
+        ctx = Twin().add(kinetics).step({"dt": 0.1})
+        operators = cross_sections.evaluate({})
+        assert ctx["power"] == pytest.approx(
+            operators.power(ctx["flux"]), rel=1e-12
+        )
+
+    def test_the_published_power_follows_the_transient(self) -> None:
+        """It tracks the flux, rather than being pinned at its initial value."""
+        kinetics = MultigroupKinetics(
+            critical_two_group(1.0008, volume=5.0e4),
+            U235_THERMAL_6GROUP,
+            beta_eff=BETA,
+        ).initialise(1.0e14)
+        twin = Twin().add(kinetics)
+        start = twin.step({"dt": 0.1})["power"]
+        for _ in range(500):
+            ctx = twin.step({"dt": 0.1})
+        assert ctx["power"] > 2.0 * start
+
+    def test_the_transient_power_drives_the_thermal_solver(self) -> None:
+        """The composition the energy release exists for.
+
+        FuelTemperature requires 'power', so before kappa_fission there was
+        no way to connect the two without a hand-written adapter.
+        """
+        kinetics = MultigroupKinetics(
+            critical_two_group(volume=5.0e4),
+            U235_THERMAL_6GROUP,
+            beta_eff=BETA,
+        ).initialise(2.0e13)
+        thermal = FuelTemperature(triga_pin()).initialise(1.0e5)
+        twin = Twin().add(kinetics).add(thermal)
+        for _ in range(20):
+            ctx = twin.step({"dt": 0.5})
+        assert ctx["power"] > 0.0
+        assert ctx["fuel_temp"] > 293.15
+
+    @pytest.mark.parametrize(
+        "builder,match",
+        [
+            pytest.param(
+                lambda xs: MultigroupBalance(xs, power_key="power"),
+                "normalising to a power needs an energy release",
+                id="balance",
+            ),
+            pytest.param(
+                lambda xs: MultigroupKinetics(
+                    xs, U235_THERMAL_6GROUP, beta_eff=BETA
+                ),
+                "reporting a power needs an energy release",
+                id="kinetics",
+            ),
+        ],
+    )
+    def test_power_without_an_energy_release_is_refused(
+        self, builder, match
+    ) -> None:
+        """At construction, naming the parameter to add."""
+        bare = MultigroupCrossSections(
+            groups=1, total=[ONE_SIG_A + ONE_SIG_IN], scatter=[[ONE_SIG_IN]],
+            nu_fission=[ONE_LOSS], chi=[1.0], diffusion=[ONE_D],
+            buckling=ONE_B2, velocities=[ONE_V],
+        )
+        with pytest.raises(ValueError, match=match):
+            builder(bare)
+
+    def test_a_set_without_an_energy_release_still_solves(self) -> None:
+        """k and the spectrum need no energy release, so neither is forced."""
+        bare = MultigroupCrossSections(
+            groups=1, total=[ONE_SIG_A + ONE_SIG_IN], scatter=[[ONE_SIG_IN]],
+            nu_fission=[ONE_LOSS], chi=[1.0], diffusion=[ONE_D],
+            buckling=ONE_B2, velocities=[ONE_V],
+        )
+        ctx = Twin().add(MultigroupBalance(bare)).step({})
+        assert ctx["k_eff"] == pytest.approx(1.0, abs=1e-12)
+        kinetics = MultigroupKinetics(
+            bare, U235_THERMAL_6GROUP, beta_eff=BETA, power_key=None
+        ).initialise(1.0)
+        assert kinetics.provides == {"flux"}
+        Twin().add(kinetics).step({"dt": 0.1})
+
+    def test_a_power_constraint_and_a_flux_level_conflict(self) -> None:
+        """Two amplitude sources, so it is refused rather than one winning."""
+        with pytest.raises(ValueError, match="not both"):
+            MultigroupBalance(
+                two_group(), power_key="power", normalisation=1.0e13
+            )
+
+    def test_a_non_releasing_medium_cannot_be_held_at_power(self) -> None:
+        """Dividing by a zero energy release, caught with an explanation."""
+        operators = two_group(kappa_fission=[0.0, 0.0]).evaluate({})
+        _, shape = operators.solve()
+        with pytest.raises(ValueError, match="releases no energy"):
+            operators.scale_to_power(shape, 1.0e6)
+
+    def test_a_negative_energy_release_is_rejected(self) -> None:
+        """Fission does not absorb energy."""
+        with pytest.raises(ValueError, match="every entry of kappa_fission"):
+            two_group(kappa_fission=[-1.0e-13, 1.0e-13]).evaluate({})
+
+    @pytest.mark.parametrize("volume", [0.0, -1.0])
+    def test_a_non_positive_volume_is_rejected(self, volume) -> None:
+        """It divides a power, and a negative one has no meaning."""
+        with pytest.raises(ValueError, match="volume must be > 0"):
+            two_group(volume=volume).evaluate({})
+
+    def test_the_energy_release_may_depend_on_the_state(self) -> None:
+        """It tracks burnup as the fissile inventory shifts."""
+        cross_sections = two_group(
+            kappa_fission=Interpolated(
+                "burnup", [0.0, 30.0],
+                [[3.2e-16, 9.6e-15], [2.9e-16, 8.6e-15]],
+            ),
+            volume=5.0e4,
+        )
+        assert "burnup" in cross_sections.depends_on
+        balance = MultigroupBalance(cross_sections, power_key="power")
+        assert balance.requires == {"burnup", "power"}
+        twin = Twin().add(balance)
+        fresh = twin.step({"power": 1.0e6, "burnup": 0.0})["flux"].sum()
+        spent = twin.step({"power": 1.0e6, "burnup": 30.0})["flux"].sum()
+        # Less energy per fission means more flux for the same power.
+        assert spent > fresh

@@ -86,6 +86,28 @@ magnitude while still looking positive and plausible.  A check on the sign of
 the answer does not catch it, so :class:`MultigroupKinetics` tests
 ``dt * omega < 1`` *before* solving and raises :class:`StepTooLargeError`.
 
+Power
+-----
+
+Power enters the two components differently, because it plays a different
+role in each.
+
+For the **steady** balance it is a *constraint*.  The eigenvalue problem
+fixes only the spectrum, so an amplitude has to be imposed from outside, and
+a power is the usual thing to impose -- hence ``power_key`` lands in
+``requires``.  It is optional: a balance used for *k* and the spectrum alone
+constrains nothing and needs no power.
+
+For the **transient** it is *part of the solution*.  The amplitude is what
+the time-dependent equations solve for, so ``power_key`` lands in
+``provides`` and is on by default.
+
+Both directions need ``kappa_fission`` -- the energy release per unit flux --
+because ``nu_sig_f`` counts neutrons and nothing else here converts those to
+joules.  ``volume`` then turns a power density into a power; left at one, the
+figures *are* densities.  Without ``kappa_fission`` a set still solves
+perfectly well for *k*, the spectrum and the fission rate.
+
 Layout
 ------
 

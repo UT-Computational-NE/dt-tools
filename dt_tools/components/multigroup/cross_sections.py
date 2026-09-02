@@ -22,7 +22,9 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
     ) from exc
 
 
-class MultigroupCrossSections:
+# Eleven attributes, each one physical quantity of the group structure.
+# There is no grouping of them that is not arbitrary.
+class MultigroupCrossSections:  # pylint: disable=too-many-instance-attributes
     """The group constants, any of which may depend on the state.
 
     Scattering is given as a full matrix with ``scatter[g][g_from]`` the cross
@@ -67,6 +69,14 @@ class MultigroupCrossSections:
         buckling: Geometric buckling, 1/cm^2.  Scalar or per group.
         velocities: Neutron speed per group, cm/s.  Needed only by
             :class:`MultigroupKinetics`; the steady balance ignores it.
+        kappa_fission: Energy release per unit flux, per group -- the
+            product of the fission cross section and the energy per fission.
+            This is the only thing that converts a flux into a power, so it
+            is needed by anything that constrains or reports one, and may be
+            left out of a set used purely for *k* and the spectrum.
+        volume: Volume the flux is taken to fill.  Left at one, powers are
+            power *densities*, which is the honest reading rather than a
+            hidden assumption about geometry.
         name: For error messages and ``repr``.
 
     Raises:
@@ -86,6 +96,8 @@ class MultigroupCrossSections:
         diffusion: ParameterLike = 0.0,
         buckling: ParameterLike = 0.0,
         velocities: ParameterLike | None = None,
+        kappa_fission: ParameterLike | None = None,
+        volume: ParameterLike = 1.0,
         name: str = "",
     ) -> None:
         if int(groups) < 1:
@@ -101,6 +113,10 @@ class MultigroupCrossSections:
         self.velocities = (
             None if velocities is None else as_parameter(velocities)
         )
+        self.kappa_fission = (
+            None if kappa_fission is None else as_parameter(kappa_fission)
+        )
+        self.volume = as_parameter(volume)
 
     @property
     def _label(self) -> str:
@@ -123,10 +139,13 @@ class MultigroupCrossSections:
             self.chi,
             self.diffusion,
             self.buckling,
+            self.volume,
         ):
             keys = keys | parameter.depends_on
         if self.velocities is not None:
             keys = keys | self.velocities.depends_on
+        if self.kappa_fission is not None:
+            keys = keys | self.kappa_fission.depends_on
         return keys
 
     def evaluate(self, ctx: Mapping[str, Any]) -> "_Operators":
@@ -166,14 +185,23 @@ class MultigroupCrossSections:
             if self.velocities is None
             else _vector("velocities", self.velocities(ctx), groups)
         )
+        kappa_fission = (
+            None
+            if self.kappa_fission is None
+            else _vector("kappa_fission", self.kappa_fission(ctx), groups)
+        )
+        volume = float(self.volume(ctx))
 
-        for label, values in (
+        non_negative = [
             ("total", total),
             ("scatter", scatter),
             ("nu_fission", nu_fission),
             ("chi", chi),
             ("diffusion", diffusion),
-        ):
+        ]
+        if kappa_fission is not None:
+            non_negative.append(("kappa_fission", kappa_fission))
+        for label, values in non_negative:
             if np.any(values < 0.0):
                 raise ValueError(
                     f"{self._label}: every entry of {label} must be >= 0, "
@@ -183,6 +211,10 @@ class MultigroupCrossSections:
             raise ValueError(
                 f"{self._label}: every neutron speed must be > 0, got "
                 f"{velocities.tolist()}"
+            )
+        if volume <= 0.0:
+            raise ValueError(
+                f"{self._label}: volume must be > 0, got {volume}"
             )
         if chi.sum() <= 0.0:
             raise ValueError(
@@ -214,6 +246,8 @@ class MultigroupCrossSections:
             absorption=absorption,
             leakage=leakage,
             velocities=velocities,
+            kappa_fission=kappa_fission,
+            volume=volume,
         )
 
     def __repr__(self) -> str:
