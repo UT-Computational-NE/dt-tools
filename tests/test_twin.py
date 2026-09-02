@@ -10,7 +10,7 @@ from dt_tools.core.resolve import (
     MissingInitialGuessError,
     MissingKeysError,
 )
-from dt_tools.core.twin import Twin, _convergence_metric
+from dt_tools.core.twin import Twin, _convergence_metric, _flatten
 
 
 # --- Test Components ---
@@ -1539,6 +1539,29 @@ class TestArrayFeedbackKeys:
         assert _convergence_metric({"k": "a"}, {"k": "a"}, 1e-9, 1e-8)[1] == "k"
         assert _convergence_metric({"k": "a"}, {"k": "a"}, 1e-9, 1e-8)[2] == 0.0
         assert _convergence_metric({"k": "a"}, {"k": "b"}, 1e-9, 1e-8)[2] == 1.0
+
+    def test_a_mapping_is_compared_by_equality_not_by_its_keys(self) -> None:
+        """Iterating a dict yields keys, which are not what changed.
+
+        A dict keyed by numbers would otherwise report those keys as its
+        value and look converged however far the values moved.
+        """
+        before = {"k": {1.0: "a", 2.0: "b"}}
+        after = {"k": {1.0: "CHANGED", 2.0: "ALSO"}}
+        assert _flatten(before["k"]) is None
+        assert _convergence_metric(before, after, 1e-9, 1e-8)[0] > 1.0
+        assert _convergence_metric(before, dict(before), 1e-9, 1e-8)[0] == 0.0
+
+    def test_an_object_whose_ravel_takes_arguments_does_not_raise(self) -> None:
+        """ravel is a duck-typing hook, so something else may own the name."""
+
+        class NotAnArray:
+            # The signature is the point: ravel() with no arguments raises.
+            def ravel(self, order):  # pylint: disable=unused-argument
+                """Something else's ravel, which takes an argument."""
+                return [1.0]
+
+        assert _flatten(NotAnArray()) is None
 
     def test_a_ragged_non_numeric_comparison_does_not_raise(self) -> None:
         """The ambiguous-truth-value crash, guarded at its source."""

@@ -176,6 +176,18 @@ class TestValidation:
         del strategy.isTrained
         assert component(strategy).requires == {"a", "b"}
 
+    @pytest.mark.parametrize("attribute", ["input_features", "predicted_feature_names"])
+    def test_a_bare_string_is_rejected_not_split(self, attribute: str) -> None:
+        """"power" is iterable, so it would become five features.
+
+        ml_tools accepts a bare str as a FeatureSpec when *setting* features,
+        so being handed one is realistic rather than hypothetical.
+        """
+        strategy = StubStrategy()
+        setattr(strategy, attribute, "power")
+        with pytest.raises(TypeError, match=r"Wrap it in a list: \['power'\]"):
+            component(strategy)
+
     def test_object_without_features_rejected(self) -> None:
         """Not everything is a prediction strategy."""
         with pytest.raises(TypeError, match="has no 'input_features'"):

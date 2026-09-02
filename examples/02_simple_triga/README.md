@@ -175,19 +175,25 @@ component.requires == set(strategy.input_features)          # True
 component.provides == set(strategy.predicted_feature_names) # True
 ```
 
-`PinPowerSurrogate` here is a closed-form stand-in, shaped like an
-[`ml_tools`](https://github.com/veracity-nuclear/ml_tools) prediction strategy,
-with a no-op `train` — so the example runs anywhere, including in CI, which
-cannot reasonably install tensorflow. **A real model swaps straight in:** train
-or load an `ml_tools` strategy, pass it to `PredictionComponent(strategy)`, and
-drop the `predict` argument. Nothing else changes.
+`PinPowerSurrogate` **is a real `PredictionStrategy`** — it subclasses
+[`ml_tools`](https://github.com/veracity-nuclear/ml_tools)' own base class, so
+this runs through ml_tools' prediction machinery rather than a look-alike.
+Its `train` is a no-op because the model is closed form; swapping in a fitted
+GBM or neural net changes nothing on the dt_tools side.
 
-That `predict` argument is the whole reason `dt_tools` takes no dependency on
-`ml_tools`. Reading feature names needs no import — they are plain dicts and
-lists — so only the prediction call sits behind a seam, and it imports
-`ml_tools` on first use. `import ml_tools` costs about 2.5 s and pulls in
-tensorflow, keras, scikit-learn and lightgbm; `dt_tools.components` is 55 ms
-and stays that way.
+Two things a closed-form strategy has to know:
+
+- `_predicted_feature_sizes` is normally set while training, from the shape of
+  the target data. A strategy that never trains has to state how wide its
+  output is, or postprocessing has nothing to slice with.
+- `_predict_one` receives the preprocessed inputs as `(timesteps, features)`
+  in `input_features` order and returns `(timesteps, width)`.
+
+This example is therefore the one place `dt_tools` needs `ml_tools` installed,
+and the CI examples job installs it. Everything else — the library, the tests,
+the other examples — runs without it, which the `core installs without extras`
+job checks on every push. `PredictionComponent` itself never imports
+`ml_tools` at module load; only the prediction call does, on first use.
 
 ### Where the resolver puts it
 

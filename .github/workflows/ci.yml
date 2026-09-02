@@ -134,6 +134,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[viz,physics]"
 
+      - name: Install ml_tools
+        # Example 02's pin-power surrogate is a real ml_tools
+        # PredictionStrategy, so this job exercises that integration rather
+        # than a look-alike. It is only installed here: ml_tools pulls in
+        # tensorflow, and the point of the other jobs is that dt_tools does
+        # not need it.
+        run: pip install "git+https://github.com/veracity-nuclear/ml_tools.git@master"
+
       - name: Run every example
         # The examples are executable documentation; if one stops running,
         # the docs are wrong.

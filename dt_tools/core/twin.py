@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -29,8 +30,12 @@ def _flatten(value: Any) -> tuple[float, ...] | None:
 
     Handles a scalar, an array of any shape, and a flat sequence, without
     importing numpy -- core ``dt_tools`` has no third-party dependencies.
-    Anything exposing ``ravel`` is taken through it, so an n-dimensional
-    array is flattened rather than iterated a row at a time.
+    Anything exposing a no-argument ``ravel`` is taken through it, so an
+    n-dimensional array is flattened rather than iterated a row at a time.
+
+    Mappings are rejected rather than iterated: iterating one yields its
+    keys, so a dict keyed by numbers would report those keys as its value
+    and appear converged however much the values moved.
 
     Args:
         value: The value to reduce.
@@ -42,10 +47,22 @@ def _flatten(value: Any) -> tuple[float, ...] | None:
         return (float(value),)
     except (TypeError, ValueError):
         pass
+
+    # A mapping iterates its keys, so a dict of numeric keys would report the
+    # keys as its value and look converged however much the values moved.
+    if isinstance(value, Mapping):
+        return None
+
     ravel = getattr(value, "ravel", None)
-    items = ravel() if callable(ravel) else value
+    if callable(ravel):
+        try:
+            value = ravel()
+        except TypeError:
+            # Something else called ravel; it is not an array we can read.
+            return None
+
     try:
-        return tuple(float(item) for item in items)
+        return tuple(float(item) for item in value)
     except (TypeError, ValueError):
         return None
 

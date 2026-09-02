@@ -30,6 +30,8 @@ from dt_tools.components import (ChainBatemanComponent, Function,
                                  xenon_samarium_chain)
 from dt_tools.components.ml import PredictionComponent
 from dt_tools.core.resolve import CoupledGroup
+from ml_tools.model.feature_processor import NoProcessing
+from ml_tools.model.prediction_strategy import PredictionStrategy
 
 # Six-group delayed neutron data for U-235 thermal fission, and TRIGA
 # parameters.  Values match rom_refactor/dt_config.py.
@@ -180,55 +182,73 @@ class XenonSamarium(ChainBatemanComponent):
         self._worth = poison_worth(self.chain, self.inventory, ctx)
 
 
-class PinPowerSurrogate:
-    """A stand-in for a trained model that reconstructs the pin powers.
+class PinPowerSurrogate(PredictionStrategy):
+    """Reconstructs the radial pin power distribution.
 
-    Shaped like an ``ml_tools`` prediction strategy -- it declares its input
-    and predicted features and reports itself trained -- so
-    :class:`~dt_tools.components.ml.PredictionComponent` reads its wiring
-    off it and needs nothing else.  ``train`` is a no-op because this one
-    has nothing to learn: it is a closed form standing in for a real
-    surrogate, so the example runs without ml_tools installed.
+    A real ``ml_tools`` strategy, not a look-alike: it subclasses
+    ``PredictionStrategy``, so
+    :class:`~dt_tools.components.ml.PredictionComponent` reads its wiring off
+    it and predicts through ml_tools' own machinery. ``train`` is a no-op
+    because this one is closed form -- swapping in a fitted GBM or neural net
+    changes nothing on the dt_tools side.
 
-    A real model swaps straight in.  Train or load an ``ml_tools`` strategy,
-    hand it to ``PredictionComponent(strategy)``, and drop the ``predict``
-    argument below; everything else here is unchanged.
-
-    The quantity is the radial pin power distribution -- what a detector
-    cannot see and a full-core solve is too slow to give every step. It is
-    reconstructed from two numbers the twin already has: the core power sets
-    the level, and the fuel temperature sets the shape, because Doppler
-    broadening flattens the distribution as the fuel heats.
+    The quantity is what a detector cannot see and a full-core solve is too
+    slow to give every step. It is reconstructed from two numbers the twin
+    already has: the core power sets the level, and the fuel temperature sets
+    the shape, because Doppler broadening flattens the distribution as the
+    fuel heats.
     """
 
-    input_features = {"power": None, "fuel_temp": None}
-    predicted_feature_names = ["pin_power"]
-    isTrained = True
+    def __init__(self):
+        super().__init__()
+        self.input_features = {"power": NoProcessing(),
+                               "fuel_temp": NoProcessing()}
+        self.predicted_features = {"pin_power": NoProcessing()}
 
-    def train(self, *args, **kwargs):
-        """No-op: this stand-in has nothing to fit."""
+        # Normally set while training, from the shape of the target data.
+        # A closed-form strategy never trains, so it has to say how wide its
+        # output is or postprocessing has nothing to slice with.
+        self._predicted_feature_sizes = {"pin_power": NUM_PINS}
 
+    @property
+    def isTrained(self) -> bool:
+        """Always: there is nothing to fit."""
+        return True
 
-def predict_pin_power(_strategy, values):
-    """Reconstruct the pin powers from core power and fuel temperature.
+    def train(self, train_data, test_data=None, num_procs=1) -> None:
+        """No-op. A closed form has nothing to learn."""
 
-    Peak-to-average falls as the fuel heats, and the shape is renormalised
-    so the pin powers always sum back to the core power -- a surrogate that
-    loses energy is worse than no surrogate.
-    """
-    average = values["power"] / NUM_PINS
-    peaking = 1.35 - 1.5e-3 * (values["fuel_temp"] - T_COOLANT)
+    @classmethod
+    def read_from_file(cls, file_name):
+        """Rebuild from nothing; the closed form carries no parameters."""
+        return cls()
 
-    # A cosine across the core, rescaled to mean exactly 1 and peak exactly
-    # `peaking`. Dividing a raw cosine by its mean would not do that -- it
-    # would leave the peak-to-average somewhere else, and the parameter
-    # would no longer mean what it is named.
-    radius = np.linspace(-1.0, 1.0, NUM_PINS)
-    cosine = np.cos(0.5 * np.pi * radius)
-    shape = 1.0 + (peaking - 1.0) * (cosine - cosine.mean()) / (
-        cosine.max() - cosine.mean()
-    )
-    return {"pin_power": average * shape}
+    def _params_to_dict(self):
+        """No hyperparameters to record."""
+        return {}
+
+    def _predict_one(self, state_series):
+        """Predict one series of states.
+
+        Receives the preprocessed inputs as ``(timesteps, features)`` in
+        ``input_features`` order, and returns ``(timesteps, NUM_PINS)``.
+        """
+        predicted = []
+        for power, fuel_temp in np.atleast_2d(state_series):
+            average = power / NUM_PINS
+            peaking = 1.35 - 1.5e-3 * (fuel_temp - T_COOLANT)
+
+            # A cosine across the core, rescaled to mean exactly 1 and peak
+            # exactly `peaking`. Dividing a raw cosine by its mean would not
+            # do that -- it would leave the peak-to-average somewhere else,
+            # and the parameter would no longer mean what it is named.
+            radius = np.linspace(-1.0, 1.0, NUM_PINS)
+            cosine = np.cos(0.5 * np.pi * radius)
+            shape = 1.0 + (peaking - 1.0) * (cosine - cosine.mean()) / (
+                cosine.max() - cosine.mean()
+            )
+            predicted.append(average * shape)
+        return np.asarray(predicted)
 
 
 # --- Consistent initial condition -----------------------------------
@@ -261,8 +281,7 @@ def build_twin(doppler=False):
         FuelTemperature(triga_pin()).initialise(P0),
         TemperatureFeedback(),
         XenonSamarium(chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE),
-        PredictionComponent(PinPowerSurrogate(), name="pin_power",
-                            predict=predict_pin_power),
+        PredictionComponent(PinPowerSurrogate(), name="pin_power"),
     ])
 
 

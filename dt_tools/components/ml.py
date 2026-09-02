@@ -136,6 +136,15 @@ def _feature_names(strategy: Any, attribute: str) -> tuple[str, ...]:
             f"{type(strategy).__name__} has no {attribute!r}; a prediction "
             "strategy must declare its input and predicted features"
         ) from None
+    # A bare string is iterable, so it would silently become one feature per
+    # character. ml_tools accepts a bare str as a FeatureSpec when *setting*
+    # features, which makes this a realistic thing to be handed.
+    if isinstance(value, (str, bytes)):
+        raise TypeError(
+            f"{type(strategy).__name__}.{attribute} is the single value "
+            f"{value!r}; iterating it would split it into one feature per "
+            f"character. Wrap it in a list: [{value!r}]"
+        )
     try:
         names = tuple(str(name) for name in value)
     except TypeError:
