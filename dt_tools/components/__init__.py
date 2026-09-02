@@ -21,6 +21,13 @@ from dt_tools.components.kinetics import (
     PointKinetics,
     PromptCriticalError,
 )
+from dt_tools.components.multigroup import (
+    MultigroupBalance,
+    MultigroupCrossSections,
+    MultigroupKinetics,
+    StepTooLargeError,
+    SubcriticalRequiredError,
+)
 from dt_tools.components.parameters import Parameter, as_parameter
 from dt_tools.components.chains import (
     NUCLEAR_DATA,
@@ -64,11 +71,16 @@ __all__ = [
     "KineticsParameters",
     "Layer",
     "Material",
+    "MultigroupBalance",
+    "MultigroupCrossSections",
+    "MultigroupKinetics",
     "NUCLEAR_DATA",
     "Nuclide",
     "Parameter",
     "PointKinetics",
     "PromptCriticalError",
+    "StepTooLargeError",
+    "SubcriticalRequiredError",
     "ThermalConvergenceError",
     "Transition",
     "U235_THERMAL_6GROUP",

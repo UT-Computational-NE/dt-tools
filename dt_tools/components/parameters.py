@@ -16,17 +16,22 @@ owner unions them, the component folds that union into ``requires`` or
 ``finalizes_from``, and the resolver checks the keys.  Declaring the
 parameter is the whole of the wiring.
 
-Scalars and vectors
--------------------
+Shape
+-----
 
-A parameter may be either.  Per-group delayed neutron data is an N-vector, a
-multigroup cross section is a G-vector, and a generation time is a scalar --
-all of them the same kind of thing, so all of them this one abstraction::
+A parameter may be a scalar, a vector, or an array of any rank.  A generation
+time is a scalar, per-group delayed neutron data is an N-vector, a multigroup
+cross section is a G-vector, and a group-to-group scattering matrix is G x G
+-- all of them the same kind of thing, so all of them this one abstraction::
 
     Constant(4.6e-5)                                    # a scalar
     Constant([0.038, 0.213, 0.188, 0.407, 0.128, 0.026])  # six groups
+    Constant([[0.50, 0.00], [0.02, 1.10]])              # a 2 x 2 scattering matrix
     Interpolated("burnup", [0.0, 30.0], [[1.0, 2.0], [0.8, 1.7]])  # a vector per point
     Function(lambda ctx: ..., depends_on={"fuel_temp"})
+
+Whatever the rank, it is fixed: a parameter's shape may not depend on the
+state, because its consumer has already sized its operators around it.
 
 Sign
 ----
@@ -92,7 +97,8 @@ class Parameter(ABC):
             ctx: The model state.  Guaranteed to contain :attr:`depends_on`.
 
         Returns:
-            A float for a scalar parameter, an array for a vector one.
+            A float for a scalar parameter, an array for one of any higher
+            rank.
         """
         return self._check(self._evaluate(ctx))
 
@@ -122,22 +128,24 @@ class Constant(Parameter):
     """A parameter that does not depend on anything.
 
     Args:
-        value: A number, or a sequence for a vector parameter.
+        value: A number, or a nested sequence for a vector or matrix
+            parameter.
 
     Raises:
         ValueError: If a subclass's :meth:`Parameter._check` rejects it, or
-            if a sequence is empty.
+            if the value is empty.
         TypeError: If *value* is not numeric.
     """
 
-    def __init__(self, value: Union[float, Sequence[float]]) -> None:
+    def __init__(
+        self, value: Union[float, Sequence[float], Sequence[Sequence[float]]]
+    ) -> None:
         array = np.asarray(value, dtype=float)
-        if array.ndim > 1:
+        if array.ndim > 0 and array.size == 0:
             raise ValueError(
-                f"a parameter is a scalar or a vector, got shape {array.shape}"
+                f"a parameter needs at least one entry, got shape "
+                f"{array.shape}"
             )
-        if array.ndim == 1 and array.size == 0:
-            raise ValueError("a vector parameter needs at least one entry")
         # Checked now, so a bad constant is rejected where it is written.
         self._check(float(array) if array.ndim == 0 else array)
         self.value = float(array) if array.ndim == 0 else array
@@ -154,9 +162,11 @@ class Constant(Parameter):
 class Interpolated(Parameter):
     """Piecewise-linear lookup against one context key.
 
-    The usual way tabulated data enters a model.  *values* may be
-    one-dimensional for a scalar parameter, or ``(len(points), width)`` for a
-    vector one, in which case every component is interpolated independently.
+    The usual way tabulated data enters a model.  *values* is indexed by
+    point along its first axis: ``(len(points),)`` for a scalar parameter,
+    ``(len(points), width)`` for a vector one, ``(len(points), G, G)`` for a
+    matrix one.  Every entry of the trailing shape is interpolated
+    independently.
 
     Outside the tabulated range the end value is held rather than
     extrapolated: extrapolating physical data can walk it through zero and
@@ -178,7 +188,7 @@ class Interpolated(Parameter):
         self,
         key: str,
         points: Sequence[float],
-        values: Sequence[float] | Sequence[Sequence[float]],
+        values: Sequence[Any],
         *,
         strict: bool = False,
     ) -> None:
@@ -194,11 +204,13 @@ class Interpolated(Parameter):
                 f"{key!r}: interpolation points must be one-dimensional, got "
                 f"shape {self.points.shape}"
             )
-        if self.values.ndim not in (1, 2):
+        if self.values.ndim < 1:
             raise ValueError(
-                f"{key!r}: values must be one value or one vector per point, "
-                f"got shape {self.values.shape}"
+                f"{key!r}: values must be indexed by point along the first "
+                f"axis, got a scalar"
             )
+        if self.values.size == 0:
+            raise ValueError(f"{key!r}: interpolation table has no values")
         if self.values.shape[0] != self.points.size:
             raise ValueError(
                 f"{key!r}: table has {self.points.size} points but "
@@ -231,21 +243,25 @@ class Interpolated(Parameter):
             )
         if self.values.ndim == 1:
             return float(np.interp(x, self.points, self.values))
-        # One independent interpolation per component of the vector.
-        return np.array(
+        # One independent interpolation per entry of the trailing shape.
+        # Flattening those axes keeps this one loop whatever the rank, so a
+        # G x G scattering matrix works exactly as a G-vector does.
+        flat = self.values.reshape(self.points.size, -1)
+        interpolated = np.array(
             [
-                np.interp(x, self.points, self.values[:, column])
-                for column in range(self.values.shape[1])
+                np.interp(x, self.points, flat[:, column])
+                for column in range(flat.shape[1])
             ],
             dtype=float,
         )
+        return interpolated.reshape(self.values.shape[1:])
 
     def __repr__(self) -> str:
         """Return a string representation."""
-        width = "" if self.values.ndim == 1 else f" x {self.values.shape[1]}"
+        trailing = "".join(f" x {n}" for n in self.values.shape[1:])
         return (
             f"{type(self).__name__}({self.key!r}, {self.points.size} points"
-            f"{width}, [{self.points[0]}, {self.points[-1]}])"
+            f"{trailing}, [{self.points[0]}, {self.points[-1]}])"
         )
 
 
@@ -295,7 +311,7 @@ class Function(Parameter):
 
 ParameterLike = Union[
     float,
-    Sequence[float],
+    Sequence[Any],
     Callable[[Mapping[str, Any]], Union[float, np.ndarray]],
     Parameter,
 ]
