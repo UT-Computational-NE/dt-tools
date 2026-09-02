@@ -14,6 +14,14 @@ from dt_tools.components.bateman import (
     Nuclide,
     Transition,
 )
+from dt_tools.components.kinetics import (
+    U235_THERMAL_6GROUP,
+    DelayedNeutronData,
+    KineticsParameters,
+    PointKinetics,
+    PromptCriticalError,
+)
+from dt_tools.components.parameters import Parameter, as_parameter
 from dt_tools.components.chains import (
     NUCLEAR_DATA,
     samarium_chain,
@@ -47,18 +55,25 @@ __all__ = [
     "Constant",
     "CrossSection",
     "DecayChain",
+    "DelayedNeutronData",
     "FuelPin",
     "FuelTemperature",
     "Function",
     "Gap",
     "Interpolated",
+    "KineticsParameters",
     "Layer",
     "Material",
     "NUCLEAR_DATA",
     "Nuclide",
+    "Parameter",
+    "PointKinetics",
+    "PromptCriticalError",
     "ThermalConvergenceError",
     "Transition",
+    "U235_THERMAL_6GROUP",
     "as_cross_section",
+    "as_parameter",
     "samarium_chain",
     "triga_clad",
     "triga_fuel",
@@ -76,7 +91,11 @@ __all__ = [
 #
 #     from dt_tools.components.ml import PredictionComponent
 #
-# Note: thermal.Polynomial / Tabulated / Function and xs.Constant / Function
-# share names, so the property classes stay behind
-# ``dt_tools.components.thermal``. Material accepts numbers, polynomial
-# coefficient sequences and plain callables, so most models never need them.
+# Note: three modules define value-that-depends-on-something classes, and
+# their concrete names collide -- xs.Constant / Function / Interpolated,
+# parameters.Constant / Function / Interpolated, and thermal.Polynomial /
+# Tabulated / Function. Only the xs ones are re-exported here, since they came
+# first; the others stay behind ``dt_tools.components.parameters`` and
+# ``dt_tools.components.thermal``. Most models never name them, because
+# Material, DecayChain and KineticsParameters all accept plain numbers,
+# sequences and callables and coerce them.

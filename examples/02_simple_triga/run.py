@@ -25,20 +25,19 @@ Run with: python run.py
 import numpy as np
 
 from dt_tools import Component, Twin
-from dt_tools.components import (ChainBatemanComponent, Function,
-                                 FuelTemperature, triga_pin,
+from dt_tools.components import (U235_THERMAL_6GROUP, ChainBatemanComponent,
+                                 Function, FuelTemperature,
+                                 KineticsParameters, PointKinetics, triga_pin,
                                  xenon_samarium_chain)
 from dt_tools.components.ml import PredictionComponent
 from dt_tools.core.resolve import CoupledGroup
 from ml_tools.model.feature_processor import NoProcessing
 from ml_tools.model.prediction_strategy import PredictionStrategy
 
-# Six-group delayed neutron data for U-235 thermal fission, and TRIGA
-# parameters.  Values match rom_refactor/dt_config.py.
-BETA_FRAC = np.array([0.038, 0.213, 0.188, 0.407, 0.128, 0.026])
-LAMBDA = np.array([1.27e-2, 3.18e-2, 1.16e-1, 3.11e-1, 1.40e0, 3.87e0])
+# Six-group delayed neutron data now comes from the library rather than
+# being restated here; see U235_THERMAL_6GROUP.
 BETA_EFF = 0.0070      # total delayed neutron fraction, dk/k
-GEN_TIME = 4.0e-5      # prompt neutron generation time, s
+GEN_TIME = 4.6e-5      # prompt neutron generation time, s
 
 ALPHA_T = -1.05e-4     # fuel temperature coefficient, dk/k per K
 T_COOLANT = 293.15     # pool temperature, K
@@ -63,42 +62,20 @@ class ReactivityBalance(Component):
         ctx["rho_total"] = ctx["rho_ext"] + ctx["rho_temp"] + ctx["rho_xenon"]
 
 
-class PointKinetics(Component):
-    """Six-group point kinetics, implicit Euler.
+class FluxNormalisation(Component):
+    """Core-average flux from power.
 
-    The solve runs in ``execute`` because power must respond to reactivity
-    *within* the step -- that is what makes the group a genuine cycle.  It
-    reads the committed precursor state and does not touch it, so repeating
-    a sweep with the same reactivity gives the same answer.  ``finalize_step``
-    repeats the solve once at the converged reactivity and commits it.
+    Split out from the kinetics because it is a calibration of this core,
+    not part of the kinetics equations -- the library component provides
+    power and knows nothing about how many neutrons that implies.
     """
 
-    name = "point_kinetics"
-    requires = {"rho_total"}
-    provides = {"power", "flux"}
-    finalizes_from = {"rho_total", "dt"}
-
-    def __init__(self, power0=P0):
-        # Steady state: C_i = beta_i * n / (lambda_i * Lambda)
-        precursors = BETA_FRAC * BETA_EFF * power0 / (LAMBDA * GEN_TIME)
-        self._y = np.concatenate([[power0], precursors])
-
-    def _advance(self, rho, dt):
-        """One implicit-Euler step of the 7-state kinetics system."""
-        M = np.zeros((7, 7))
-        M[0, 0] = (rho - BETA_EFF) / GEN_TIME
-        M[0, 1:] = LAMBDA
-        M[1:, 0] = BETA_FRAC * BETA_EFF / GEN_TIME
-        M[1:, 1:] = -np.diag(LAMBDA)
-        return np.linalg.solve(np.eye(7) - dt * M, self._y)
+    name = "flux_normalisation"
+    requires = {"power"}
+    provides = {"flux"}
 
     def execute(self, ctx):
-        power = self._advance(ctx["rho_total"], ctx.get("dt", DT))[0]
-        ctx["power"] = power
-        ctx["flux"] = power * FLUX_PER_WATT
-
-    def finalize_step(self, ctx):
-        self._y = self._advance(ctx["rho_total"], ctx["dt"])
+        ctx["flux"] = ctx["power"] * FLUX_PER_WATT
 
 
 class TemperatureFeedback(Component):
@@ -277,7 +254,14 @@ def build_twin(doppler=False):
     chain = poison_chain(doppler)
     return Twin().add_all([
         ReactivityBalance(),
-        PointKinetics(P0),
+        PointKinetics(
+            KineticsParameters(
+                U235_THERMAL_6GROUP,
+                beta_eff=BETA_EFF,
+                generation_time=GEN_TIME,
+            )
+        ).initialise(power=P0),
+        FluxNormalisation(),
         FuelTemperature(triga_pin()).initialise(P0),
         TemperatureFeedback(),
         XenonSamarium(chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE),
