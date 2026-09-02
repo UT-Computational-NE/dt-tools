@@ -1,14 +1,17 @@
 # 02 — A simplified UT TRIGA twin
 
-Five components: reactivity balance, point kinetics, radial fuel conduction,
-temperature feedback, and xenon/samarium. It is the smallest model that shows
-both structures the framework exists to handle.
+Seven components: reactivity balance, point kinetics, flux normalisation,
+radial fuel conduction, temperature feedback, xenon/samarium, and a pin-power
+surrogate. It is the smallest model that shows both structures the framework
+exists to handle.
 
 ```
 [1] xenon_samarium
 [2] CoupledGroup ['temperature_feedback', 'reactivity_balance',
                   'point_kinetics', 'fuel_temperature']
       feedback keys: ['fuel_temp']
+[3] flux_normalisation
+[4] pin_power
 ```
 
 ## The coupled group
@@ -50,6 +53,43 @@ sweep gives a repeated answer.
 
 `temperature_feedback` holds no state at all; it is a pure function of the
 fuel temperature.
+
+## Point kinetics comes from the library
+
+`point_kinetics` is `PointKinetics` from `dt_tools.components`, and the
+six-group U-235 data comes with it rather than being restated here:
+
+```python
+PointKinetics(
+    KineticsParameters(
+        U235_THERMAL_6GROUP,
+        beta_eff=BETA_EFF,
+        generation_time=GEN_TIME,
+    )
+).initialise(power=P0)
+```
+
+The group count is read from the data, so one, six or eight groups all work
+without touching the solver. Any of `beta_eff`, the generation time, the
+source, or even the per-group arrays may be a constant, a table, or a
+function of the context — `beta_eff` and `Λ` do genuinely move with core
+state, and the relative delayed fractions shift as plutonium builds in.
+Whatever a parameter declares that it reads lands in the component's
+`requires`, where the resolver checks it.
+
+**Reactivity is absolute Δk/k here, never dollars.** The two differ by
+1/β ≈ 140 and nothing in the equations can tell them apart, so the component
+says so in its docstring and its errors. Dollars appear in this example only
+for display, by dividing at print time.
+
+`initialise(power)` puts the precursors at the inventory that holds that
+power at zero reactivity, so the run does not open with a spurious transient
+while they fill up.
+
+`flux_normalisation` is a separate four-line component, because flux per watt
+is a calibration of *this* core rather than part of the kinetics — the
+library component provides power and knows nothing about how many neutrons
+that implies.
 
 ## Fuel temperature is a real conduction solve
 

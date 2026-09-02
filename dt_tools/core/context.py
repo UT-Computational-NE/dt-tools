@@ -6,6 +6,7 @@ data and write provided data during execution.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -109,6 +110,18 @@ class Context:
     def __repr__(self) -> str:
         """Return a string representation of the context."""
         return f"Context({self.data!r})"
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate the keys, as a mapping does.
+
+        Without this, ``set(ctx)`` and ``dict(ctx)`` fall through to the old
+        sequence protocol and index the context with 0, 1, 2..., failing with
+        a bewildering ``KeyError: 0``.
+
+        Yields:
+            Each key currently in the context.
+        """
+        return iter(self.data)
 
     def __len__(self) -> int:
         """Return the number of items in the context."""
