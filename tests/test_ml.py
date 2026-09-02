@@ -333,6 +333,11 @@ class TestMLToolsSeam:
     def test_round_trip_through_a_real_strategy(self) -> None:
         """End to end against ml_tools itself, when it is available."""
         pytest.importorskip("ml_tools")
+
+        # Optional by design: CI does not install ml_tools, because doing so
+        # would pull in tensorflow. importorskip guards the run; pylint sees
+        # the imports statically and cannot know they are conditional.
+        # pylint: disable=import-error
         from sklearn.linear_model import LinearRegression
 
         from ml_tools import SeriesCollection, State, StateSeries
