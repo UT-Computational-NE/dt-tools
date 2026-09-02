@@ -1,8 +1,9 @@
 # 02 — A simplified UT TRIGA twin
 
-Six components: reactivity balance, point kinetics, radial fuel conduction,
-temperature feedback, xenon/samarium, and a pin-power surrogate. It is the
-smallest model that shows both structures the framework exists to handle.
+Seven components: reactivity balance, point kinetics, flux normalisation,
+radial fuel conduction, temperature feedback, xenon/samarium, and a pin-power
+surrogate. It is the smallest model that shows both structures the framework
+exists to handle.
 
 ```
 [1] xenon_samarium
