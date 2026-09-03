@@ -132,28 +132,36 @@ twin.add_filter(ScalarKalman("detector", measurement_variance=4.0))
 ```
 
 A filter is not a component. It has no `requires` or `provides`, never appears
-in the graph, and so can neither create a cycle nor cut one. A step becomes:
+in the graph, and so can neither create a cycle nor cut one.
 
-```
-seed the context  ->  pre filters  ->  run the plan  ->  post filters  ->  finalize
-```
+**Where it runs is inferred, not chosen.** A key nothing provides is a seeded
+input, conditioned before the plan. A key a component provides is conditioned
+*where it is produced* — immediately after its producer, so whatever reads it
+next reads the conditioned value. There is no `pre=`/`post=` argument to get
+wrong.
 
-Both passes sit *outside* the iteration. A filter applied inside a sweep moves
-the target the sweep is trying to hit, and the group stops converging;
-finalizing last means state advances on the filtered value rather than the
-noise. Filters apply in `step`, not in `run`, because a filter carries state.
+That includes a key produced *and consumed* inside a cycle, which is the case
+that matters: a noisy reconstructed power that a thermal solve reads and whose
+feedback returns to the power. It is conditioned on every sweep, so **the group
+converges on the filtered value.**
 
-**Which pass a filter lands in is inferred, not chosen.** A key nothing
-provides is a seeded input, so it can only be conditioned before the plan; a
-key a component provides does not exist until the plan has run, so it can only
-be conditioned after. There is no `pre=`/`post=` argument to get wrong.
+This works because conditioning is split from advancing, exactly as a
+component's `execute` is split from its `finalize_step`:
 
-When a key is produced *and* consumed inside the plan, neither end works — the
-consumer read the raw value long before the post pass. That is a
-`FilterPlacementError`, and the answer is an `Estimator`, which is a component
-and so has a position in the plan. It publishes its committed estimate in
-`execute` and folds the measurement in at `finalize_step`, which also removes
-the cycle, at the cost of one step of lag.
+| | |
+|---|---|
+| `estimate(value, ctx)` | conditions; pure, may run once per sweep |
+| `commit(value)` | folds the converged measurement in, once per step |
+
+Freezing the filter for the duration of the step is what makes a fixed point
+exist — and measurement shows the filtered loop converges *faster*, since a
+gain below one damps the feedback like under-relaxation. Advancing per sweep
+instead fails twice: the group barely converges, and the filter stops
+filtering, because fed one measurement repeatedly it converges onto it.
+
+`Estimator` is the other option: a component that publishes a committed
+estimate and folds the measurement in at finalize, which *removes* the cycle
+rather than converging inside it, at the cost of one step of lag.
 
 ## Errors
 
@@ -168,7 +176,6 @@ it names what to do about it:
 | `MissingFinalizeKeysError` | a `finalizes_from` key the step never produces |
 | `ConvergenceError` | a coupled group that did not converge, with the worst key and the tolerances in force |
 | `FilterKeyError` | a filtered key nothing provides or seeds — a silent no-op otherwise |
-| `FilterPlacementError` | a filtered key a component consumes, so the filter would run too late |
 | `FilterCollisionError` | a filter diagnostic that would overwrite a component's output |
 
 ## Examples

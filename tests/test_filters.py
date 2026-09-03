@@ -16,7 +16,6 @@ from dt_tools import (
     Filter,
     FilterCollisionError,
     FilterKeyError,
-    FilterPlacementError,
     KalmanEstimator,
     ScalarKalman,
     Twin,
@@ -78,6 +77,21 @@ class Feedback(Component):
         ctx["feedback"] = -1.0e-7 * (ctx["power"] - 1.0e6)
 
 
+def feed(conditioner, samples):
+    """Drive a filter through a step at a time, as the framework does.
+
+    Condition the key, then commit once -- which is the whole lifecycle, and
+    the only way to advance a filter now that conditioning is pure.
+    """
+    out = []
+    for sample in samples:
+        ctx = {conditioner.key: sample}
+        conditioner.apply_to(ctx)
+        out.append(ctx[conditioner.key])
+        conditioner.commit_step()
+    return out
+
+
 def kalman_by_hand(measurements, *, process, measurement, initial):
     """The scalar recursion, written out longhand for comparison."""
     estimate, variance = None, initial
@@ -100,7 +114,7 @@ class TestScalarKalmanMath:
     def test_first_sample_initialises_the_estimate(self) -> None:
         """There is nothing better to start from than the measurement."""
         kalman = ScalarKalman("x")
-        assert kalman.update(7.5, {}) == pytest.approx(7.5)
+        assert feed(kalman, [7.5]) == pytest.approx([7.5])
         assert kalman.innovation == pytest.approx(0.0)
 
     def test_matches_a_hand_worked_sequence(self) -> None:
@@ -110,7 +124,7 @@ class TestScalarKalmanMath:
             initial_variance=1.0,
         )
         samples = [10.0, 10.6, 9.4, 10.2, 9.9]
-        got = [kalman.update(z, {}) for z in samples]
+        got = feed(kalman, samples)
         want = kalman_by_hand(
             samples, process=1e-2, measurement=0.25, initial=1.0
         )
@@ -126,8 +140,7 @@ class TestScalarKalmanMath:
         kalman = ScalarKalman(
             "x", process_variance=process, measurement_variance=measurement
         )
-        for _ in range(500):
-            kalman.update(1.0, {})
+        feed(kalman, [1.0] * 500)
         expected = (
             -process + (process**2 + 4.0 * process * measurement) ** 0.5
         ) / 2.0
@@ -138,8 +151,8 @@ class TestScalarKalmanMath:
         trusting = ScalarKalman("x", measurement_variance=1e-4)
         sceptical = ScalarKalman("x", measurement_variance=1e4)
         for kalman in (trusting, sceptical):
-            kalman.update(0.0, {})
-        assert trusting.update(10.0, {}) > sceptical.update(10.0, {})
+            feed(kalman, [0.0])
+        assert feed(trusting, [10.0])[0] > feed(sceptical, [10.0])[0]
 
     def test_it_rejects_noise(self) -> None:
         """The point of the exercise: variance down on a constant signal."""
@@ -147,11 +160,8 @@ class TestScalarKalmanMath:
         kalman = ScalarKalman(
             "x", process_variance=1e-5, measurement_variance=1.0
         )
-        raw, filtered = [], []
-        for _ in range(500):
-            sample = 300.0 + rng.gauss(0.0, 2.0)
-            raw.append(sample)
-            filtered.append(kalman.update(sample, {}))
+        raw = [300.0 + rng.gauss(0.0, 2.0) for _ in range(500)]
+        filtered = feed(kalman, raw)
         settled = slice(100, None)
         raw_spread = _spread(raw[settled])
         filtered_spread = _spread(filtered[settled])
@@ -163,8 +173,7 @@ class TestScalarKalmanMath:
     def test_the_innovation_is_the_unpredicted_part(self) -> None:
         """z - H x^-, which is what tuning is read off."""
         kalman = ScalarKalman("x", process_variance=0.0, initial_variance=0.0)
-        kalman.update(5.0, {})
-        kalman.update(8.0, {})
+        feed(kalman, [5.0, 8.0])
         assert kalman.innovation == pytest.approx(3.0)
 
     @pytest.mark.parametrize(
@@ -196,7 +205,7 @@ def _spread(values):
 class TestPlacement:
     """Inferred from the provider map, never specified."""
 
-    def test_inputs_go_before_and_results_after(self) -> None:
+    def test_inputs_go_before_and_computed_keys_at_their_producer(self) -> None:
         """The whole of the rule."""
         twin = (
             Twin()
@@ -205,9 +214,12 @@ class TestPlacement:
             .add_filter(ScalarKalman("tc"))
             .add_filter(ScalarKalman("power"))
         )
-        before, after = twin.filter_placement()
-        assert [f.key for f in before] == ["tc"]
-        assert [f.key for f in after] == ["power"]
+        assert [f.key for f in twin.seeded_filters()] == ["tc"]
+        # pylint: disable=protected-access
+        by_provider = twin._filters_by_provider()
+        assert {n: [f.key for f in fs] for n, fs in by_provider.items()} == {
+            "terminal": ["power"]
+        }
 
     def test_a_pre_filter_is_what_the_component_actually_saw(self) -> None:
         """Not merely cleaned on the way out -- consumed already conditioned."""
@@ -225,7 +237,7 @@ class TestPlacement:
             300.0, abs=2.0
         )
 
-    def test_a_post_filter_conditions_the_result(self) -> None:
+    def test_a_computed_key_is_conditioned_where_it_is_produced(self) -> None:
         """And the caller sees the conditioned value."""
         twin = (
             Twin().add(Doubler()).add(Terminal())
@@ -247,7 +259,7 @@ class TestPlacement:
                 super().__init__(key)
                 self.amount = amount
 
-            def update(self, value, ctx):
+            def estimate(self, value, ctx):
                 return value + self.amount
 
         class Scale(Filter):
@@ -257,7 +269,7 @@ class TestPlacement:
                 super().__init__(key)
                 self.factor = factor
 
-            def update(self, value, ctx):
+            def estimate(self, value, ctx):
                 return value * self.factor
 
         add_then_scale = (
@@ -281,7 +293,7 @@ class TestPlacement:
     def test_declared_diagnostic_keys_match_what_is_written(self) -> None:
         """The declaration is what the collision check trusts."""
         kalman = ScalarKalman("tc")
-        kalman.update(1.0, {})
+        feed(kalman, [1.0])
         assert set(kalman.diagnostics()) == set(kalman.diagnostic_keys)
 
 
@@ -334,7 +346,7 @@ class TestOrderingWithinAStep:
     def test_a_twin_with_no_filters_is_unchanged(self) -> None:
         """The passes are no-ops, so nothing pays for the feature."""
         twin = Twin().add(Doubler()).add(Terminal())
-        assert twin.filter_placement() == ([], [])
+        assert twin.seeded_filters() == []
         assert twin.step({"tc": 5.0})["power"] == pytest.approx(110.0)
 
     def test_clear_drops_the_filters_too(self) -> None:
@@ -367,19 +379,6 @@ class TestWiringErrors:
             .add_filter(ScalarKalman("tc"))
         )
         twin.step({})
-
-    def test_a_consumed_key_is_rejected(self) -> None:
-        """The post pass runs after its consumer already read the raw value."""
-        twin = (
-            Twin().add(Rom()).add(Feedback()).set_initial("feedback", 0.0)
-            .add_filter(ScalarKalman("power"))
-        )
-        with pytest.raises(FilterPlacementError) as info:
-            twin.step({})
-        assert info.value.key == "power"
-        assert info.value.provider == "rom"
-        assert info.value.consumers == ["feedback"]
-        assert "Estimator" in str(info.value)
 
     def test_a_finalize_only_consumer_is_fine(self) -> None:
         """finalize_step runs after the filter, so it sees the good value.
@@ -449,7 +448,7 @@ class TestEstimator:
     def _twin(**kwargs):
         """A noisy ROM whose power feeds back, with an estimator between."""
 
-        class NoisyRom(Component):
+        class RawRom(Component):
             """Publishes a raw measurement nothing consumes directly."""
 
             name = "rom"
@@ -474,7 +473,7 @@ class TestEstimator:
             "kf", measurement_key="power_rom", estimate_key="power", **kwargs
         )
         twin = (
-            Twin().add(NoisyRom()).add(Loop()).add(estimator)
+            Twin().add(RawRom()).add(Loop()).add(estimator)
             .set_initial("feedback", 0.0)
         )
         return twin, estimator
@@ -604,7 +603,7 @@ class TestCustomFilter:
                 super().__init__(key)
                 self.low, self.high = low, high
 
-            def update(self, value, ctx):
+            def estimate(self, value, ctx):
                 return max(self.low, min(self.high, value))
 
         twin = Twin().add(Doubler()).add_filter(Clamp("tc", 0.0, 350.0))
@@ -617,7 +616,7 @@ class TestCustomFilter:
         class Scaled(Filter):
             """Scales by another key."""
 
-            def update(self, value, ctx):
+            def estimate(self, value, ctx):
                 return value * ctx["gain"]
 
         twin = Twin().add(Doubler()).add_filter(Scaled("tc"))
@@ -687,3 +686,173 @@ class TestCustomFilter:
     def test_filter_repr_names_the_key(self) -> None:
         """Enough to identify it in a traceback."""
         assert repr(ScalarKalman("detector")) == "ScalarKalman('detector')"
+
+
+class NoisyRom(Component):
+    """Power from reactivity, with noise that changes once per step.
+
+    The loop gain works out to -0.315, so the cycle contracts unaided: any
+    convergence trouble is the filter's doing, not the model's.
+    """
+
+    name = "rom"
+    requires = {"rho"}
+    provides = {"power"}
+
+    def __init__(self, seed=4, sigma=3.0e4) -> None:
+        self.rng = random.Random(seed)
+        self.sigma = sigma
+        self.noise = 0.0
+        self.sweeps = 0
+
+    def execute(self, ctx) -> None:
+        self.sweeps += 1
+        ctx["power"] = 1.0e6 * (1.0 + 3.0 * ctx["rho"]) + self.noise
+
+    def finalize_step(self, ctx) -> None:
+        self.noise = self.rng.gauss(0.0, self.sigma)
+
+
+class Conduction(Component):
+    """Temperature from power -- the consumer inside the loop."""
+
+    name = "conduction"
+    requires = {"power"}
+    provides = {"temp"}
+
+    def __init__(self) -> None:
+        self.seen: list[float] = []
+
+    def execute(self, ctx) -> None:
+        self.seen.append(ctx["power"])
+        ctx["temp"] = 293.15 + 1.0e-3 * ctx["power"]
+
+
+class Doppler(Component):
+    """Reactivity from temperature, closing the cycle."""
+
+    name = "doppler"
+    requires = {"temp"}
+    provides = {"rho"}
+
+    def execute(self, ctx) -> None:
+        ctx["rho"] = -1.05e-4 * (ctx["temp"] - 293.15)
+
+
+class TestFilteringInsideALoop:
+    """A key produced *and* consumed inside the plan.
+
+    The case that matters in practice: a noisy reconstructed power that a
+    thermal solve reads and whose feedback returns to the power. Conditioning
+    it after the plan would be pointless, so it is conditioned where it is
+    produced -- on every sweep -- and the group converges on the filtered
+    value.
+    """
+
+    @staticmethod
+    def _twin(filtered, **kwargs):
+        """The cycle, optionally with a filter on the mid-loop key."""
+        rom, conduction = NoisyRom(), Conduction()
+        twin = (
+            Twin().add(rom).add(conduction).add(Doppler())
+            .set_initial_data({"rho": 0.0, "temp": 293.15})
+        )
+        if filtered:
+            kwargs.setdefault("process_variance", 1e-3)
+            kwargs.setdefault("measurement_variance", 0.5)
+            twin.add_filter(ScalarKalman("power", **kwargs))
+        return twin, rom, conduction
+
+    def test_the_key_really_is_inside_a_cycle(self) -> None:
+        """The premise: without it, none of the rest means anything."""
+        twin, _, _ = self._twin(filtered=True)
+        plan = twin.validate({})
+        assert len(plan) == 1
+        assert isinstance(plan[0], CoupledGroup)
+        assert set(plan[0].names) == {"rom", "conduction", "doppler"}
+        assert "power" in {
+            key for c in plan[0].components for key in c.provides
+        }
+
+    def test_the_group_converges(self) -> None:
+        """No ConvergenceError, which is the thing I had assumed impossible."""
+        twin, _, _ = self._twin(filtered=True)
+        for _ in range(20):
+            twin.step({})
+
+    def test_it_converges_no_slower_than_unfiltered(self) -> None:
+        """It is in fact faster: a gain below one damps the feedback.
+
+        Sweeps are counted by the producer, which runs once per sweep.
+        """
+        plain_twin, plain_rom, _ = self._twin(filtered=False)
+        filtered_twin, filtered_rom, _ = self._twin(filtered=True)
+        for _ in range(20):
+            plain_twin.step({})
+            filtered_twin.step({})
+        assert filtered_rom.sweeps < plain_rom.sweeps
+
+    def test_the_consumer_sees_the_filtered_value(self) -> None:
+        """Not the raw one -- which is the whole point of being in-loop."""
+        twin, _, conduction = self._twin(filtered=True)
+        for _ in range(30):
+            ctx = twin.step({})
+        assert conduction.seen[-1] == pytest.approx(ctx["power"])
+
+    def test_it_actually_reduces_the_noise(self) -> None:
+        """A filter that converges but does not filter would be worthless."""
+        plain_twin, _, _ = self._twin(filtered=False)
+        filtered_twin, _, _ = self._twin(filtered=True)
+        plain, filtered = [], []
+        for _ in range(40):
+            plain.append(plain_twin.step({})["power"])
+            filtered.append(filtered_twin.step({})["power"])
+        assert _spread(filtered[10:]) < 0.4 * _spread(plain[10:])
+
+    def test_the_filter_is_frozen_during_the_sweeps(self) -> None:
+        """Which is what makes a fixed point exist.
+
+        estimate() runs once per sweep and must give the same answer each
+        time for the same input; commit() runs once per step.
+        """
+        commits = []
+
+        class Counting(ScalarKalman):
+            """Records every commit."""
+
+            def commit(self, value):
+                commits.append(value)
+                super().commit(value)
+
+        rom, conduction = NoisyRom(), Conduction()
+        twin = (
+            Twin().add(rom).add(conduction).add(Doppler())
+            .set_initial_data({"rho": 0.0, "temp": 293.15})
+            .add_filter(Counting("power", measurement_variance=0.5))
+        )
+        twin.step({})
+        assert rom.sweeps > 1          # the group really did iterate
+        assert len(commits) == 1       # and the filter advanced once
+
+    def test_a_stateless_filter_needs_no_commit(self) -> None:
+        """A clamp or a unit change is safe in-loop with no extra work."""
+
+        class Cap(Filter):
+            """Holds the value below a ceiling."""
+
+            def __init__(self, key, ceiling):
+                super().__init__(key)
+                self.ceiling = ceiling
+
+            def estimate(self, value, ctx):
+                return min(self.ceiling, value)
+
+        rom, conduction = NoisyRom(sigma=0.0), Conduction()
+        twin = (
+            Twin().add(rom).add(conduction).add(Doppler())
+            .set_initial_data({"rho": 0.0, "temp": 293.15})
+            .add_filter(Cap("power", 5.0e5))
+        )
+        ctx = twin.step({})
+        assert ctx["power"] == pytest.approx(5.0e5)
+        assert conduction.seen[-1] == pytest.approx(5.0e5)

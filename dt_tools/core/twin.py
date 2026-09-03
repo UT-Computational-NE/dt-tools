@@ -21,7 +21,6 @@ from dt_tools.core.filters import (
     Filter,
     FilterCollisionError,
     FilterKeyError,
-    FilterPlacementError,
 )
 from dt_tools.core.resolve import (
     ConvergenceError,
@@ -174,8 +173,8 @@ class Twin:
         tolerance: Deprecated.  Setting it is equivalent to
             ``atol=tolerance, rtol=0`` -- a purely absolute test, which
             cannot converge a key whose magnitude far exceeds it.
-        filters: Signal conditioners applied at the two ends of a
-            :meth:`step`.  See :mod:`dt_tools.core.filters`.
+        filters: Signal conditioners applied in place.  See
+            :mod:`dt_tools.core.filters`.
 
     Example:
         >>> twin = Twin()
@@ -274,9 +273,14 @@ class Twin:
     def add_filter(self, filter_: Filter) -> "Twin":
         """Register a signal conditioner.
 
-        Whether it runs before or after the plan is inferred from the key --
-        see :mod:`dt_tools.core.filters`.  Filters apply in :meth:`step` and
-        not in :meth:`run`, because a filter carries state.
+        Where it runs is inferred from the key: a seeded input is
+        conditioned before the plan, and a computed key is conditioned
+        wherever it is computed -- including on every sweep of a coupled
+        group, so the group converges on the filtered value.  See
+        :mod:`dt_tools.core.filters`.
+
+        Filters apply in :meth:`step` and not in :meth:`run`, because a
+        filter carries state.
 
         Args:
             filter_: The filter to add.
@@ -366,11 +370,14 @@ class Twin:
             ConvergenceError: If a coupled group does not converge.
         """
         resolver = DependencyResolver(initial_keys=ctx.keys())
+        conditioners = self._filters_by_provider()
         for step in resolver.resolve(self.components):
             if isinstance(step, CoupledGroup):
-                self._iterate_coupled_group(step, ctx)
+                self._iterate_coupled_group(step, ctx, conditioners)
             else:
                 step.execute(ctx)
+                for conditioner in conditioners.get(step.name, ()):
+                    conditioner.apply_to(ctx)
 
     def step(self, inputs: dict[str, Any] | None = None) -> Context:
         """Run one time step: execute the plan, then advance component state.
@@ -396,30 +403,50 @@ class Twin:
         """
         self._check_filters(inputs)
         ctx = self._seed(inputs)
-        before, after = self.filter_placement()
-        for conditioner in before:
+        for conditioner in self.seeded_filters():
             conditioner.apply_to(ctx)
         self._execute(ctx)
-        for conditioner in after:
-            conditioner.apply_to(ctx)
+        for conditioner in self.filters:
+            conditioner.commit_step()
         self._finalize(ctx)
         return ctx
 
-    def filter_placement(self) -> tuple[list[Filter], list[Filter]]:
-        """Partition the filters into the pre-plan and post-plan passes.
+    def seeded_filters(self) -> list[Filter]:
+        """Filters on keys nothing provides, conditioned before the plan.
 
-        Placement is not a preference: a key nobody provides is a seeded
-        input the plan is about to consume, so it can only be conditioned
-        before; a key a component provides does not exist until the plan has
-        run, so it can only be conditioned after.
+        A seeded input is what the plan is about to consume, so the only
+        useful moment is before it runs.
 
         Returns:
-            ``(before, after)``, each in registration order.
+            The filters, in registration order.
         """
         provided = {key for c in self.components for key in c.provides}
-        before = [f for f in self.filters if f.key not in provided]
-        after = [f for f in self.filters if f.key in provided]
-        return before, after
+        return [f for f in self.filters if f.key not in provided]
+
+    def _filters_by_provider(self) -> dict[str, list[Filter]]:
+        """Filters on computed keys, indexed by the component that writes them.
+
+        A computed key is conditioned where it is computed, immediately after
+        its producer, so whatever reads it next reads the conditioned value.
+        Inside a coupled group that means every sweep, which is what lets the
+        group converge on the filtered value instead of having it smoothed
+        afterwards.
+
+        Returns:
+            Component name to the filters applied after it, in registration
+            order.  Empty when no filters are registered.
+        """
+        if not self.filters:
+            return {}
+        provider = {
+            key: c.name for c in self.components for key in c.provides
+        }
+        by_provider: dict[str, list[Filter]] = {}
+        for conditioner in self.filters:
+            name = provider.get(conditioner.key)
+            if name is not None:
+                by_provider.setdefault(name, []).append(conditioner)
+        return by_provider
 
     def _check_filters(self, inputs: dict[str, Any] | None = None) -> None:
         """Check every filter has something to condition, at the right time.
@@ -430,8 +457,6 @@ class Twin:
         Raises:
             FilterKeyError: If a filtered key is neither seeded nor provided,
                 which would make the filter a silent no-op.
-            FilterPlacementError: If a filtered key is required by a
-                component, which would make the filter run too late.
             FilterCollisionError: If a filter's diagnostics would overwrite a
                 component's output.
         """
@@ -447,15 +472,7 @@ class Twin:
 
         for conditioner in self.filters:
             key = conditioner.key
-            if key in provider:
-                consumers = sorted(
-                    c.name
-                    for c in self.components
-                    if key in c.requires and c.name != provider[key]
-                )
-                if consumers:
-                    raise FilterPlacementError(key, provider[key], consumers)
-            elif key not in seeded:
+            if key not in provider and key not in seeded:
                 raise FilterKeyError(key)
 
             for diagnostic in sorted(conditioner.diagnostic_keys):
@@ -476,13 +493,23 @@ class Twin:
             component.finalize_step(view)
 
     def _iterate_coupled_group(
-        self, group: CoupledGroup, ctx: Context
+        self,
+        group: CoupledGroup,
+        ctx: Context,
+        conditioners: dict[str, list[Filter]] | None = None,
     ) -> None:
         """Iterate a coupled group until convergence (Gauss-Seidel).
 
         Each iteration executes every component in the group sequentially,
         using the latest context values (Gauss-Seidel).  After each full
         sweep the feedback keys are tested against ``atol``/``rtol``.
+
+        A filter on a key produced inside the group is applied immediately
+        after its producer, on every sweep, so the group converges on the
+        *filtered* value rather than smoothing it afterwards.  That is only
+        sound because :meth:`~dt_tools.core.filters.Filter.estimate` does not
+        advance the filter: the map being iterated stays fixed for the whole
+        step, so a fixed point exists.
 
         Raises:
             ConvergenceError: If convergence is not achieved within
@@ -500,9 +527,13 @@ class Twin:
             # Snapshot feedback-key values before the sweep
             old_values = {key: ctx[key] for key in group.feedback_keys}
 
-            # Execute every component in internal order
+            # Execute every component in internal order, conditioning each
+            # one's outputs before the next component reads them.
             for component in group.components:
                 component.execute(ctx)
+                if conditioners:
+                    for conditioner in conditioners.get(component.name, ()):
+                        conditioner.apply_to(ctx)
 
             # Snapshot feedback-key values after the sweep
             new_values = {key: ctx[key] for key in group.feedback_keys}

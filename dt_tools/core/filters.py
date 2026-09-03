@@ -52,15 +52,32 @@ There is only one valid placement per key, so it is not a choice:
 the resolver builds, and :meth:`~dt_tools.core.twin.Twin.add_filter` takes no
 ``pre=``/``post=`` argument to get wrong.
 
-When a filter is the wrong tool
--------------------------------
+Filtering inside a loop
+-----------------------
 
-A key that is provided by one component *and required by another* cannot be
-conditioned this way: the post-loop pass runs after its consumer has already
-read the raw value.  That is reported as a
-:class:`FilterPlacementError` rather than quietly half-working, and the answer
-is an :class:`Estimator`, which is a component and so has a position in the
-plan.
+The interesting case is a key that is produced *and consumed* inside the
+plan -- a power a thermal solve reads, whose reactivity feeds back into the
+power.  Conditioning that after the plan would be pointless: the consumer
+read the raw value long before.  So it is conditioned **where it is
+produced**, on every sweep, and the group converges on the filtered value.
+
+That works because :meth:`Filter.estimate` does not advance the filter.  The
+map the group iterates therefore stays fixed for the whole step, so a fixed
+point exists -- and measurement shows it converges *faster* than the
+unfiltered loop, because a filter with gain ``K < 1`` damps the feedback in
+the same way under-relaxation does.
+
+Advancing the filter on every sweep instead fails twice over.  The group
+converges slowly or not at all, because the target moves as it is chased;
+and worse, the filter *stops filtering* -- fed the same measurement
+repeatedly it converges onto it, so by the time the sweeps settle the
+"estimate" is the raw value again.  On one measured case: 17 sweeps and a 6.7x
+noise reduction with the state frozen, against 149-197 sweeps and no noise
+reduction at all with it advancing.
+
+Two phases, then, exactly as a stateful component has:
+:meth:`Filter.estimate` conditions and may run many times;
+:meth:`Filter.commit` folds the converged measurement in, once.
 """
 
 from __future__ import annotations
@@ -77,7 +94,6 @@ __all__ = [
     "FilterCollisionError",
     "FilterError",
     "FilterKeyError",
-    "FilterPlacementError",
     "KalmanEstimator",
     "ScalarKalman",
 ]
@@ -107,33 +123,6 @@ class FilterKeyError(FilterError):
         )
 
 
-class FilterPlacementError(FilterError):
-    """Raised when a filtered key is consumed inside the plan.
-
-    A post-loop filter runs once the whole plan has finished.  If a component
-    *requires* the key, it read the raw value long before that, so the filter
-    would condition the published number while the model ran on the noise --
-    the half-working case, which is worse than either extreme.
-
-    Attributes:
-        key: The key that is filtered too late.
-        provider: Name of the component that provides it.
-        consumers: Names of the components that require it.
-    """
-
-    def __init__(self, key: str, provider: str, consumers: list[str]) -> None:
-        self.key = key
-        self.provider = provider
-        self.consumers = consumers
-        super().__init__(
-            f"{key!r} is provided by {provider!r} and required by "
-            f"{consumers!r}, so a filter on it would run too late: those "
-            f"components read the unfiltered value while the plan ran. "
-            f"Use an Estimator instead -- it is a component, so it has a "
-            f"position in the plan -- or filter a key that nothing consumes."
-        )
-
-
 class FilterCollisionError(FilterError):
     """Raised when a filter's diagnostics would overwrite a component's output.
 
@@ -159,9 +148,14 @@ class FilterCollisionError(FilterError):
 class Filter(ABC):
     """Conditions one context key in place, once per step.
 
-    Subclasses implement :meth:`update`.  The framework calls
-    :meth:`apply_to`, which is what guarantees the value goes back under the
-    key it came from.
+    Subclasses implement :meth:`estimate`, and :meth:`commit` if they carry
+    state.  The framework calls :meth:`apply_to`, which guarantees the value
+    goes back under the key it came from, and :meth:`commit_step` once the
+    step has converged.
+
+    The split is the same one the ``Component`` contract makes, and for the
+    same reason: a filtered key produced inside a coupled group is
+    conditioned on every sweep, so conditioning must not advance anything.
 
     Args:
         key: The context key to condition.
@@ -174,6 +168,8 @@ class Filter(ABC):
         if not str(key):
             raise ValueError("a filter needs a key to condition")
         self.key = str(key)
+        self._last_input: Any = None
+        self._seen = False
 
     @property
     def diagnostic_keys(self) -> frozenset[str]:
@@ -191,6 +187,11 @@ class Filter(ABC):
     def apply_to(self, ctx: Any) -> None:
         """Condition the key in place, and publish any diagnostics.
 
+        May be called many times within one step -- once per sweep, when the
+        filtered key is produced inside a coupled group -- so it must not
+        advance the filter.  It records the raw input for
+        :meth:`commit_step` to fold in later.
+
         Args:
             ctx: The mutable context.
 
@@ -199,13 +200,36 @@ class Filter(ABC):
                 running, so reaching it here means the context was built by
                 hand.
         """
-        ctx[self.key] = self.update(ctx[self.key], ctx)
+        raw = ctx[self.key]
+        # Remembered, not used: the filtered value replaces the raw one in
+        # the context, so at finalize there would otherwise be no
+        # measurement left to fold in. This is a cache, not state -- it does
+        # not affect what estimate() returns, so repeating a sweep still
+        # gives the same answer.
+        self._last_input = raw
+        self._seen = True
+        ctx[self.key] = self.estimate(raw, ctx)
         for name, value in self.diagnostics().items():
             ctx[name] = value
 
+    def commit_step(self) -> None:
+        """Fold the last input in, once per step.
+
+        Called after the plan has converged, so the input folded in is the
+        converged one.  Does nothing if the filter never ran.
+        """
+        if self._seen:
+            self.commit(self._last_input)
+
     @abstractmethod
-    def update(self, value: Any, ctx: Mapping[str, Any]) -> Any:
-        """Return the conditioned value.
+    def estimate(self, value: Any, ctx: Mapping[str, Any]) -> Any:
+        """Return the conditioned value, **without advancing the filter**.
+
+        This has to be a pure function of *value*, the context, and the
+        filter's *committed* state.  A coupled group calls it on every sweep
+        while hunting its fixed point, and a filter that moved as it was
+        called would move the target -- and, worse, would chase the
+        measurement until it equalled it, filtering nothing at all.
 
         Args:
             value: The current value of the key.
@@ -213,6 +237,15 @@ class Filter(ABC):
 
         Returns:
             The value to write back under the same key.
+        """
+
+    def commit(self, value: Any) -> None:
+        """Advance the filter's own state.  A no-op for a stateless filter.
+
+        Called once per step, with the converged input.
+
+        Args:
+            value: The raw value the filter last conditioned.
         """
 
     def diagnostics(self) -> dict[str, Any]:
@@ -291,27 +324,25 @@ class _ScalarKalman:  # pylint: disable=too-few-public-methods
         self.estimate: float | None = None
         self.innovation = 0.0
 
-    def update(self, measurement: float) -> float:
-        """Fold in one measurement and return the new estimate.
+    def _step(self, measurement: float) -> tuple[float, float, float]:
+        """One predict/update, returning it rather than storing it.
 
         Args:
             measurement: z, the observed value.
 
         Returns:
-            The updated estimate.
+            ``(estimate, variance, innovation)``.
         """
         z = float(measurement)
         if self.estimate is None:
-            self.estimate = z
-            self.innovation = 0.0
-            return self.estimate
+            return z, self.variance, 0.0
 
         predicted = self.transition * self.estimate
         predicted_variance = (
             self.transition * self.variance * self.transition
             + self.process_variance
         )
-        self.innovation = z - self.observation * predicted
+        innovation = z - self.observation * predicted
         gain = (
             predicted_variance
             * self.observation
@@ -320,8 +351,33 @@ class _ScalarKalman:  # pylint: disable=too-few-public-methods
                 + self.measurement_variance
             )
         )
-        self.estimate = predicted + gain * self.innovation
-        self.variance = (1.0 - gain * self.observation) * predicted_variance
+        return (
+            predicted + gain * innovation,
+            (1.0 - gain * self.observation) * predicted_variance,
+            innovation,
+        )
+
+    def peek(self, measurement: float) -> float:
+        """The estimate this measurement would give, without advancing.
+
+        Args:
+            measurement: z, the observed value.
+
+        Returns:
+            The estimate.
+        """
+        return self._step(measurement)[0]
+
+    def update(self, measurement: float) -> float:
+        """Fold in one measurement, advancing the filter.
+
+        Args:
+            measurement: z, the observed value.
+
+        Returns:
+            The updated estimate.
+        """
+        self.estimate, self.variance, self.innovation = self._step(measurement)
         return self.estimate
 
 
@@ -387,12 +443,16 @@ class ScalarKalman(Filter):
         """The last measurement residual, zero before the first sample."""
         return self._kalman.innovation
 
-    def update(self, value: Any, ctx: Mapping[str, Any]) -> float:
-        """Fold *value* in as a measurement and return the estimate."""
-        return self._kalman.update(value)
+    def estimate(self, value: Any, ctx: Mapping[str, Any]) -> float:
+        """The estimate *value* implies, without advancing the filter."""
+        return self._kalman.peek(value)
+
+    def commit(self, value: Any) -> None:
+        """Fold the converged measurement in."""
+        self._kalman.update(value)
 
     def diagnostics(self) -> dict[str, Any]:
-        """The variance and the innovation."""
+        """The variance and the innovation, as last committed."""
         return {
             f"{self.key}_variance": self._kalman.variance,
             f"{self.key}_innovation": self._kalman.innovation,
@@ -402,10 +462,11 @@ class ScalarKalman(Filter):
 class Estimator(Component, ABC):
     """A filter that has a position in the plan, for a key others consume.
 
-    :class:`Filter` conditions the two ends of a step, which is the wrong
-    shape when a value is produced *and* consumed inside the plan -- a power
-    a thermal solve reads, say.  An estimator is a component, so it has a
-    position in the graph and its consumers can be ordered after it.
+    A :class:`Filter` conditions a value *in* the loop, so the group
+    converges on it.  An estimator does something different: it takes itself
+    *out* of the loop.  Reach for it when the lag is acceptable and the
+    iteration is not -- an expensive model, or a measurement whose key
+    differs from the estimate's.
 
     It splits the two phases:
 
