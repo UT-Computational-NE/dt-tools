@@ -204,6 +204,18 @@ The CSV source and the plain reporters need only the standard library. The
 socket classes are deliberate placeholders: the wire format is not decided,
 and it determines the dependency as well as the framing.
 
+`Hdf5Reporter` archives a run as one group per step, so an interrupted run
+leaves every completed step readable and a key may change shape between steps:
+
+```
+/STATE_0001/power       scalar
+/STATE_0001/flux        (2,)
+/STATE_0002/...
+```
+
+The trade is on reading — one key's time series means walking every group,
+which `read_series(path, key)` does. It needs `pip install dt_tools[hdf5]`.
+
 ## Errors
 
 Everything the resolver rejects, it rejects before executing anything, and

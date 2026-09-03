@@ -34,7 +34,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,viz,physics]"
+          pip install -e ".[dev,viz,physics,hdf5]"
 
       - name: Test
         run: pytest --cov=dt_tools --cov-report=term-missing --cov-fail-under=95
@@ -56,7 +56,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,viz,physics]"
+          pip install -e ".[dev,viz,physics,hdf5]"
 
       - name: Lint the package
         run: pylint dt_tools
@@ -100,7 +100,8 @@ jobs:
           import dt_tools
           from dt_tools import Component, Context, Twin, print_graph
           leaked = sorted(
-              m for m in ("numpy", "matplotlib", "networkx") if m in sys.modules
+              m for m in ("numpy", "matplotlib", "networkx", "h5py")
+              if m in sys.modules
           )
           assert not leaked, f"importing dt_tools pulled in {leaked}"
 
@@ -117,6 +118,16 @@ jobs:
 
           # Standard library only, so this import failing is the assertion.
           from dt_tools.io import CsvSource, MemoryReporter, Reporters, run
+
+          # The HDF5 reporter needs an extra, and must say which.
+          try:
+              import dt_tools.io.hdf5
+          except ImportError as exc:
+              assert "hdf5" in str(exc), f"unhelpful import error: {exc}"
+          else:
+              raise AssertionError(
+                  "dt_tools.io.hdf5 imported without the hdf5 extra"
+              )
           print(f"dt_tools {dt_tools.__version__} imports cleanly, no extras")
           PY
 
