@@ -35,6 +35,10 @@ viz = [
 physics = [
     "numpy>=1.24",
 ]
+hdf5 = [
+    "numpy>=1.24",
+    "h5py>=3.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
