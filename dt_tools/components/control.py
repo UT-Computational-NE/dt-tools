@@ -105,13 +105,15 @@ class TargetUnreachableError(RuntimeError):
 _STALL_PATIENCE = 2
 
 
-def solve_scalar(
+def solve_scalar(  # pylint: disable=too-many-arguments
     func: Callable[[float], float],
     lower: float,
     upper: float,
     *,
     tolerance: float = 1e-9,
     max_iterations: int = 100,
+    f_lower: float | None = None,
+    f_upper: float | None = None,
 ) -> tuple[float, int]:
     """Find where *func* crosses zero between *lower* and *upper*.
 
@@ -126,10 +128,14 @@ def solve_scalar(
         lower: One end of the bracket.
         upper: The other end.
         tolerance: Stop once the bracket is narrower than this.
-        max_iterations: Give up after this many evaluations.
+        max_iterations: Give up after this many iterations.  Each costs one
+            evaluation, so the total is this plus the two endpoints.
+        f_lower: *func* at *lower*, if the caller already has it.
+        f_upper: *func* at *upper*, if the caller already has it.
 
     Returns:
-        ``(root, evaluations)``.
+        ``(root, evaluations)`` -- evaluations made *here*, so a caller that
+        supplied both endpoints is not charged for them twice.
 
     Raises:
         ValueError: If the bracket is empty or the signs do not differ.
@@ -137,9 +143,17 @@ def solve_scalar(
     """
     if lower == upper:
         raise ValueError(f"the bracket is empty: both ends are {lower}")
-    low, high = (lower, upper) if lower < upper else (upper, lower)
-    f_low, f_high = func(low), func(high)
-    calls = 2
+    if lower < upper:
+        low, high, f_low, f_high = lower, upper, f_lower, f_upper
+    else:
+        low, high, f_low, f_high = upper, lower, f_upper, f_lower
+    calls = 0
+    if f_low is None:
+        f_low = func(low)
+        calls += 1
+    if f_high is None:
+        f_high = func(high)
+        calls += 1
     if f_low == 0.0:
         return low, calls
     if f_high == 0.0:
@@ -157,12 +171,10 @@ def solve_scalar(
         width = abs(right - left)
         if f_right == f_left or stalls >= _STALL_PATIENCE:
             trial = 0.5 * (left + right)
-            stalls = 0
         else:
             trial = right - f_right * (right - left) / (f_right - f_left)
             if not min(left, right) < trial < max(left, right):
                 trial = 0.5 * (left + right)
-                stalls = 0
         f_trial = func(trial)
         calls += 1
         if f_trial == 0.0 or width < tolerance:
@@ -174,6 +186,8 @@ def solve_scalar(
             # interpolation is not dragged towards it forever.
             f_left *= 0.5
         right, f_right = trial, f_trial
+        # A bisection always halves the bracket, so this zeroes the count
+        # after one -- which is why the branches above need no reset.
         stalls = stalls + 1 if abs(right - left) > 0.5 * width else 0
 
     raise SearchDidNotConvergeError(
@@ -220,7 +234,7 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         initial: Knob position published before the first solve.  Defaults to
             the midpoint of *bounds*.
         tolerance: Knob-space width the search closes to.
-        max_iterations: Evaluations before giving up.
+        max_iterations: Solver iterations before giving up.
         warm_start: Fraction of the bound range to try around the previous
             solution first, falling back to the full range.  Saves about
             16%; None disables it.
@@ -305,9 +319,10 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         self.warm_start = warm_start
         self.strict = bool(strict)
         self.saturation_key = saturation_key
-        self._depends_on = (
-            self._model_reads() if depends_on is None else frozenset(depends_on)
-        )
+        # Stored, not resolved: a model built up with chained add() calls
+        # after this component is constructed must still be described
+        # correctly, so the inference runs on access.
+        self._declared = None if depends_on is None else frozenset(depends_on)
         self._knob = start
         self._saturated = False
         self._evaluations = 0
@@ -351,8 +366,17 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
 
     @property
     def finalizes_from(self) -> set[str]:
-        """What the gauge and the target read, checked by the resolver."""
-        return set(self._depends_on) | set(self.target.depends_on)
+        """What the gauge and the target read, checked by the resolver.
+
+        Inferred from the model on every access rather than cached, so
+        components added to it after this one was constructed are still
+        declared -- and still checked before the run rather than inside a
+        trial evaluation.
+        """
+        declared = (
+            self._model_reads() if self._declared is None else self._declared
+        )
+        return set(declared) | set(self.target.depends_on)
 
     def execute(self, ctx: Any) -> None:
         """Publish the committed knob position.  Repeatable by construction."""
@@ -415,15 +439,16 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         def residual(knob: float) -> float:
             return self._gauge(knob, state) - target
 
-        warm = self._warm_solve(residual)
+        warm, wasted = self._warm_solve(residual)
         if warm is not None:
             return warm
 
         at_lower, at_upper = residual(lower), residual(upper)
+        probes = wasted + 2
         if at_lower == 0.0:
-            return lower, False, 2
+            return lower, False, probes
         if at_upper == 0.0:
-            return upper, False, 2
+            return upper, False, probes
         if at_lower * at_upper > 0.0:
             if self.strict:
                 raise TargetUnreachableError(
@@ -433,7 +458,7 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
                 )
             # Saturate at whichever bound comes closest to the target.
             nearer = lower if abs(at_lower) < abs(at_upper) else upper
-            return nearer, True, 2
+            return nearer, True, probes
 
         root, calls = solve_scalar(
             residual,
@@ -441,23 +466,27 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
             upper,
             tolerance=self.tolerance,
             max_iterations=self.max_iterations,
+            f_lower=at_lower,
+            f_upper=at_upper,
         )
-        return root, False, calls
+        return root, False, probes + calls
 
     def _warm_solve(
         self, residual: Callable[[float], float]
-    ) -> tuple[float, bool, int] | None:
+    ) -> tuple[tuple[float, bool, int] | None, int]:
         """Try a narrow bracket around the previous solution.
 
         Args:
             residual: Gauge minus target.
 
         Returns:
-            ``(knob, saturated, evaluations)``, or None to fall back to the
-            full range.
+            ``(outcome, spent)``.  *outcome* is ``(knob, saturated,
+            evaluations)``, or None to fall back to the full range; *spent*
+            is what this attempt cost either way, so a miss is still charged
+            for.
         """
         if self.warm_start is None or not self._solved or self._saturated:
-            return None
+            return None, 0
         lower, upper = self.bounds
         span = self.warm_start * (upper - lower)
         # near < far always: the knob is inside the bounds -- initial is
@@ -466,19 +495,21 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         near, far = max(lower, self._knob - span), min(upper, self._knob + span)
         at_near, at_far = residual(near), residual(far)
         if at_near == 0.0:
-            return near, False, 2
+            return (near, False, 2), 2
         if at_far == 0.0:
-            return far, False, 2
+            return (far, False, 2), 2
         if at_near * at_far > 0.0:
-            return None
+            return None, 2
         root, calls = solve_scalar(
             residual,
             near,
             far,
             tolerance=self.tolerance,
             max_iterations=self.max_iterations,
+            f_lower=at_near,
+            f_upper=at_far,
         )
-        return root, False, calls
+        return (root, False, 2 + calls), 2 + calls
 
     # -- State --------------------------------------------------------
 

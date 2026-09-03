@@ -7,6 +7,7 @@ a core critical.
 """
 
 import math
+from collections import Counter
 
 import pytest
 
@@ -578,7 +579,7 @@ class TestGaugeErrors:
         """
         stepped = []
 
-        class Counter(Component):
+        class FinalizeCounter(Component):
             """Counts finalize calls, which trial runs must not cause."""
 
             name = "counter"
@@ -597,7 +598,7 @@ class TestGaugeErrors:
             gauge_key="k_eff",
             target=1.0,
             bounds=ROD_SPAN,
-            model=Twin().add(Counter()),
+            model=Twin().add(FinalizeCounter()),
         )
         search.solve_now({})
         assert search.evaluations > 2
@@ -659,3 +660,144 @@ class TestGaugeErrors:
         search.target = as_parameter(moved)
         assert search.solve_now({}) == pytest.approx(expected)
         assert search.evaluations == 2
+
+
+class TestEvaluationBudget:
+    """Evaluations are the expense, so they are counted and not wasted."""
+
+    @staticmethod
+    def _counting(**kwargs):
+        """A search over a counting gauge, plus the call log."""
+        log = {"n": 0, "at": []}
+
+        def gauge(knob, state):
+            log["n"] += 1
+            log["at"].append(round(knob, 9))
+            return knob * 0.001 + state.get("bias", 0.0)
+
+        kwargs.setdefault("warm_start", None)
+        search = ControlSearch(
+            "s", knob_key="k", target=0.5, bounds=(0.0, 1000.0),
+            evaluate=gauge, depends_on=("bias",), **kwargs
+        )
+        return search, log
+
+    def test_no_position_is_evaluated_twice(self) -> None:
+        """The bounds were probed by the search and again by the solver.
+
+        Two full model evaluations per solve, in a module whose whole reason
+        for using Illinois over bisection is that evaluations are expensive.
+        """
+        search, log = self._counting()
+        search.solve_now({"bias": 0.0})
+        repeated = {
+            position for position, count in Counter(log["at"]).items()
+            if count > 1
+        }
+        assert repeated == set()
+
+    def test_the_reported_count_is_the_real_one(self) -> None:
+        """It is the documented handle for judging solve cost."""
+        search, log = self._counting()
+        search.solve_now({"bias": 0.0})
+        assert search.evaluations == log["n"]
+
+    def test_a_warm_hit_is_counted(self) -> None:
+        """Including the two probes that established the narrow bracket."""
+        search, log = self._counting(warm_start=0.05)
+        search.solve_now({"bias": 0.0})
+        log["n"] = 0
+        search.solve_now({"bias": 0.0})
+        assert search.evaluations == log["n"]
+
+    def test_a_warm_miss_is_charged_for(self) -> None:
+        """A miss wastes two probes, and the count must show them."""
+        search, log = self._counting(warm_start=0.01)
+        search.solve_now({"bias": 0.0})
+        log["n"] = 0
+        search.solve_now({"bias": 0.4})   # root jumps outside the span
+        assert search.evaluations == log["n"]
+        assert search.evaluations > 3     # the wasted probes are visible
+
+    def test_supplied_endpoints_are_not_re_evaluated(self) -> None:
+        """The mechanism the saving rests on."""
+        seen = []
+
+        def func(x):
+            seen.append(x)
+            return 2.0 * x - 1.0
+
+        root, calls = solve_scalar(
+            func, 0.0, 1.0, f_lower=-1.0, f_upper=1.0
+        )
+        assert root == pytest.approx(0.5)
+        assert 0.0 not in seen and 1.0 not in seen
+        assert calls == len(seen)
+
+    def test_supplied_endpoints_give_the_same_root(self) -> None:
+        """An optimisation must not change the answer."""
+        plain, _ = solve_scalar(lambda x: x**3 - 0.3, 0.0, 1.0)
+        supplied, _ = solve_scalar(
+            lambda x: x**3 - 0.3, 0.0, 1.0, f_lower=-0.3, f_upper=0.7
+        )
+        assert plain == pytest.approx(supplied)
+
+    def test_supplied_endpoints_survive_a_reversed_bracket(self) -> None:
+        """The bracket may be given either way round, so the values swap too.
+
+        Getting the swap wrong would pair f_lower with the upper end and
+        report a spurious "no sign change".
+        """
+        root, _ = solve_scalar(
+            lambda x: 2.0 * x - 1.0, 1.0, 0.0, f_lower=1.0, f_upper=-1.0
+        )
+        assert root == pytest.approx(0.5)
+
+    def test_max_iterations_bounds_iterations_not_evaluations(self) -> None:
+        """As documented: the two endpoints are extra."""
+        with pytest.raises(SearchDidNotConvergeError) as info:
+            solve_scalar(
+                lambda x: math.exp(10.0 * x) - 5.0, 0.0, 1.0,
+                tolerance=1e-30, max_iterations=3,
+            )
+        assert info.value.iterations == 5
+
+
+class TestInferenceFollowsTheModel:
+    """finalizes_from is derived on access, not snapshotted."""
+
+    def test_a_component_added_later_is_still_declared(self) -> None:
+        """A twin is built with chained add(), often after the search exists.
+
+        Snapshotting at construction left finalizes_from stale, so the
+        resolver stopped checking the new key and the failure moved to a
+        MissingKeysError raised by the *inner* resolver inside a trial
+        evaluation -- the late, misattributed failure the inference exists
+        to prevent.
+        """
+        model = core_twin()
+        search = critical_search(model=model)
+        assert search.finalizes_from == set()
+
+        class Needy(Component):
+            """Wants a key from outside the model."""
+
+            name = "needy"
+            requires = {"coolant_temp"}
+            provides = {"bias"}
+
+            def execute(self, ctx) -> None:
+                ctx["bias"] = ctx["coolant_temp"]
+
+        model.add(Needy())
+        assert search.finalizes_from == {"coolant_temp"}
+        with pytest.raises(MissingFinalizeKeysError, match="coolant_temp"):
+            Twin().add(search).validate({})
+
+    def test_an_explicit_declaration_is_not_overridden(self) -> None:
+        """A callable's declared keys are kept as given."""
+        search = ControlSearch(
+            "s", knob_key="k", target=1.0, bounds=(0.0, 1.0),
+            evaluate=lambda knob, state: knob, depends_on={"rho_critical"},
+        )
+        assert search.finalizes_from == {"rho_critical"}
