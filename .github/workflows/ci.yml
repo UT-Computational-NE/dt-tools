@@ -114,6 +114,9 @@ jobs:
               raise AssertionError(
                   "dt_tools.components imported without the physics extra"
               )
+
+          # Standard library only, so this import failing is the assertion.
+          from dt_tools.io import CsvSource, MemoryReporter, Reporters, run
           print(f"dt_tools {dt_tools.__version__} imports cleanly, no extras")
           PY
 

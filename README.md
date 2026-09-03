@@ -179,6 +179,31 @@ So a recursion is written once and gets both roles. There is no parallel
 hierarchy of estimator classes to keep in step, and a new filter needs no
 extra work to serve as a component.
 
+## Streams
+
+A twin is a step function of `(component state, inputs)`. Acquisition and
+emission are not — a socket read blocks and a file write is a side effect, and
+neither belongs in `execute`, which runs once per sweep. So the streams sit
+outside:
+
+```python
+from dt_tools.io import CsvSource, MemoryReporter, run
+
+history = MemoryReporter()
+with CsvSource("plant.csv", key_map={"TR": "rod_TR"}, time_column="t") as src:
+    run(twin, src, [history, Hdf5Reporter("run.h5")])
+```
+
+A run carries **any number of reporters** — an archive, a display feed, a
+console trace — and `Reporters` is itself a `Reporter`, so groups nest. Order
+is registration order; one reporter failing does not stop the others receiving
+the step, and closing reaches every member. Reporters get a read-only view, so
+none can corrupt what the next one sees.
+
+The CSV source and the plain reporters need only the standard library. The
+socket classes are deliberate placeholders: the wire format is not decided,
+and it determines the dependency as well as the framing.
+
 ## Errors
 
 Everything the resolver rejects, it rejects before executing anything, and
