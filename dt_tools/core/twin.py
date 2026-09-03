@@ -17,6 +17,12 @@ from typing import Any
 
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
+from dt_tools.core.filters import (
+    Filter,
+    FilterCollisionError,
+    FilterKeyError,
+    FilterPlacementError,
+)
 from dt_tools.core.resolve import (
     ConvergenceError,
     CoupledGroup,
@@ -168,6 +174,8 @@ class Twin:
         tolerance: Deprecated.  Setting it is equivalent to
             ``atol=tolerance, rtol=0`` -- a purely absolute test, which
             cannot converge a key whose magnitude far exceeds it.
+        filters: Signal conditioners applied at the two ends of a
+            :meth:`step`.  See :mod:`dt_tools.core.filters`.
 
     Example:
         >>> twin = Twin()
@@ -184,6 +192,7 @@ class Twin:
     atol: float = 1e-9
     rtol: float = 1e-8
     tolerance: float | None = None
+    filters: list[Filter] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Validate the iteration and convergence settings.
@@ -262,6 +271,22 @@ class Twin:
         self.components.extend(components)
         return self
 
+    def add_filter(self, filter_: Filter) -> "Twin":
+        """Register a signal conditioner.
+
+        Whether it runs before or after the plan is inferred from the key --
+        see :mod:`dt_tools.core.filters`.  Filters apply in :meth:`step` and
+        not in :meth:`run`, because a filter carries state.
+
+        Args:
+            filter_: The filter to add.
+
+        Returns:
+            Self for method chaining.
+        """
+        self.filters.append(filter_)
+        return self
+
     def set_initial(self, key: str, value: Any) -> "Twin":
         """Set an initial value in the context.
 
@@ -311,23 +336,41 @@ class Twin:
             ConvergenceError: If a coupled group does not converge.
         """
         # Create context with initial data
+        ctx = self._seed(inputs)
+        self._execute(ctx)
+        return ctx
+
+    def _seed(self, inputs: dict[str, Any] | None) -> Context:
+        """Build a fresh context from the initial data and the inputs.
+
+        Args:
+            inputs: Per-call inputs, which win over the initial data.
+
+        Returns:
+            The seeded context.
+        """
         ctx = Context()
         ctx.update(self.initial_data)
         if inputs:
             ctx.update(inputs)
+        return ctx
 
-        # Resolve execution order
+    def _execute(self, ctx: Context) -> None:
+        """Resolve the plan and run it against *ctx*.
+
+        Args:
+            ctx: The seeded context, modified in place.
+
+        Raises:
+            ResolutionError: If dependency resolution fails.
+            ConvergenceError: If a coupled group does not converge.
+        """
         resolver = DependencyResolver(initial_keys=ctx.keys())
-        execution_order = resolver.resolve(self.components)
-
-        # Execute components in order
-        for step in execution_order:
+        for step in resolver.resolve(self.components):
             if isinstance(step, CoupledGroup):
                 self._iterate_coupled_group(step, ctx)
             else:
                 step.execute(ctx)
-
-        return ctx
 
     def step(self, inputs: dict[str, Any] | None = None) -> Context:
         """Run one time step: execute the plan, then advance component state.
@@ -351,9 +394,75 @@ class Twin:
             ResolutionError: If dependency resolution fails.
             ConvergenceError: If a coupled group does not converge.
         """
-        ctx = self.run(inputs)
+        self._check_filters(inputs)
+        ctx = self._seed(inputs)
+        before, after = self.filter_placement()
+        for conditioner in before:
+            conditioner.apply_to(ctx)
+        self._execute(ctx)
+        for conditioner in after:
+            conditioner.apply_to(ctx)
         self._finalize(ctx)
         return ctx
+
+    def filter_placement(self) -> tuple[list[Filter], list[Filter]]:
+        """Partition the filters into the pre-plan and post-plan passes.
+
+        Placement is not a preference: a key nobody provides is a seeded
+        input the plan is about to consume, so it can only be conditioned
+        before; a key a component provides does not exist until the plan has
+        run, so it can only be conditioned after.
+
+        Returns:
+            ``(before, after)``, each in registration order.
+        """
+        provided = {key for c in self.components for key in c.provides}
+        before = [f for f in self.filters if f.key not in provided]
+        after = [f for f in self.filters if f.key in provided]
+        return before, after
+
+    def _check_filters(self, inputs: dict[str, Any] | None = None) -> None:
+        """Check every filter has something to condition, at the right time.
+
+        Args:
+            inputs: Per-call inputs, which count as seeded keys.
+
+        Raises:
+            FilterKeyError: If a filtered key is neither seeded nor provided,
+                which would make the filter a silent no-op.
+            FilterPlacementError: If a filtered key is required by a
+                component, which would make the filter run too late.
+            FilterCollisionError: If a filter's diagnostics would overwrite a
+                component's output.
+        """
+        if not self.filters:
+            return
+
+        provider = {
+            key: c.name for c in self.components for key in c.provides
+        }
+        seeded = set(self.initial_data)
+        if inputs:
+            seeded |= set(inputs)
+
+        for conditioner in self.filters:
+            key = conditioner.key
+            if key in provider:
+                consumers = sorted(
+                    c.name
+                    for c in self.components
+                    if key in c.requires and c.name != provider[key]
+                )
+                if consumers:
+                    raise FilterPlacementError(key, provider[key], consumers)
+            elif key not in seeded:
+                raise FilterKeyError(key)
+
+            for diagnostic in sorted(conditioner.diagnostic_keys):
+                if diagnostic in provider:
+                    raise FilterCollisionError(
+                        diagnostic, provider[diagnostic]
+                    )
 
     def _finalize(self, ctx: Context) -> None:
         """Call finalize_step on every component with a read-only context.
@@ -429,6 +538,8 @@ class Twin:
         Raises:
             ResolutionError: If dependency resolution fails.
         """
+        self._check_filters(inputs)
+
         initial_keys = set(self.initial_data.keys())
         if inputs:
             initial_keys |= set(inputs.keys())
@@ -444,6 +555,7 @@ class Twin:
         """
         self.components.clear()
         self.initial_data.clear()
+        self.filters.clear()
         return self
 
     def print_graph(self, inputs: dict[str, Any] | None = None, **kwargs: Any) -> Any:

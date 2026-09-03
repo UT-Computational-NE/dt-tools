@@ -120,6 +120,41 @@ The resolver still checks those keys are produced somewhere in the step, so
 an unsatisfiable finalize read fails at resolve time rather than quietly
 reading a stale value.
 
+## Filtering a noisy signal
+
+A measured rod position is noisy, and so is a power reconstructed by a
+reduced-order model. A `Filter` conditions one context key **in place** — it
+writes back under the key it read, so nothing downstream has to know, and the
+context never carries a `power` beside a `power_raw`:
+
+```python
+twin.add_filter(ScalarKalman("detector", measurement_variance=4.0))
+```
+
+A filter is not a component. It has no `requires` or `provides`, never appears
+in the graph, and so can neither create a cycle nor cut one. A step becomes:
+
+```
+seed the context  ->  pre filters  ->  run the plan  ->  post filters  ->  finalize
+```
+
+Both passes sit *outside* the iteration. A filter applied inside a sweep moves
+the target the sweep is trying to hit, and the group stops converging;
+finalizing last means state advances on the filtered value rather than the
+noise. Filters apply in `step`, not in `run`, because a filter carries state.
+
+**Which pass a filter lands in is inferred, not chosen.** A key nothing
+provides is a seeded input, so it can only be conditioned before the plan; a
+key a component provides does not exist until the plan has run, so it can only
+be conditioned after. There is no `pre=`/`post=` argument to get wrong.
+
+When a key is produced *and* consumed inside the plan, neither end works — the
+consumer read the raw value long before the post pass. That is a
+`FilterPlacementError`, and the answer is an `Estimator`, which is a component
+and so has a position in the plan. It publishes its committed estimate in
+`execute` and folds the measurement in at `finalize_step`, which also removes
+the cycle, at the cost of one step of lag.
+
 ## Errors
 
 Everything the resolver rejects, it rejects before executing anything, and
@@ -132,6 +167,9 @@ it names what to do about it:
 | `MissingInitialGuessError` | a feedback key with no initial value |
 | `MissingFinalizeKeysError` | a `finalizes_from` key the step never produces |
 | `ConvergenceError` | a coupled group that did not converge, with the worst key and the tolerances in force |
+| `FilterKeyError` | a filtered key nothing provides or seeds — a silent no-op otherwise |
+| `FilterPlacementError` | a filtered key a component consumes, so the filter would run too late |
+| `FilterCollisionError` | a filter diagnostic that would overwrite a component's output |
 
 ## Examples
 
