@@ -16,7 +16,6 @@ from dt_tools import (
     Filter,
     FilterCollisionError,
     FilterKeyError,
-    KalmanEstimator,
     ScalarKalman,
     Twin,
 )
@@ -468,9 +467,13 @@ class TestEstimator:
             def execute(self, ctx) -> None:
                 ctx["feedback"] = -1.0e-7 * (ctx["power"] - 1.0e6)
 
-        kwargs.setdefault("initial_estimate", 1.0e6)
-        estimator = KalmanEstimator(
-            "kf", measurement_key="power_rom", estimate_key="power", **kwargs
+        initial = kwargs.pop("initial", 1.0e6)
+        kwargs.setdefault("measurement_variance", 0.5)
+        estimator = Estimator(
+            "kf",
+            ScalarKalman("power_rom", **kwargs),
+            estimate_key="power",
+            initial=initial,
         )
         twin = (
             Twin().add(RawRom()).add(Loop()).add(estimator)
@@ -504,7 +507,7 @@ class TestEstimator:
         estimator.execute(first)
         estimator.execute(second)
         assert first["power"] == second["power"]
-        assert estimator.innovation == 0.0
+        assert estimator.conditioner.innovation == 0.0
 
     def test_only_finalize_folds_the_measurement_in(self) -> None:
         """Sweeps do not move the estimate; a finalize does.
@@ -528,7 +531,7 @@ class TestEstimator:
 
     def test_it_publishes_the_initial_estimate_first(self) -> None:
         """execute runs before any finalize, so something must be there."""
-        _, estimator = self._twin(initial_estimate=1.234e6)
+        _, estimator = self._twin(initial=1.234e6)
         ctx = {}
         estimator.execute(ctx)
         assert ctx["power"] == pytest.approx(1.234e6)
@@ -541,12 +544,12 @@ class TestEstimator:
         for _ in range(50):
             ctx = twin.step({})
         assert ctx["power"] == pytest.approx(1.0e6, rel=1e-3)
-        assert estimator.variance > 0.0
+        assert estimator.conditioner.variance > 0.0
 
     def test_the_estimate_lags_by_one_step(self) -> None:
         """The documented cost of breaking the cycle."""
         _, estimator = self._twin(
-            initial_estimate=0.0, measurement_variance=1.0
+            initial=0.0, measurement_variance=1.0
         )
         ctx = {}
         estimator.execute(ctx)
@@ -556,32 +559,43 @@ class TestEstimator:
         assert ctx["power"] == pytest.approx(5.0)
 
     def test_diagnostics_are_published(self) -> None:
-        """Named after the estimate, not the measurement."""
+        """The filter's own, named after the key it reads.
+
+        The filter names them, so wrapping it does not rename them -- which
+        keeps a filter's diagnostics identical in either role.
+        """
         _, estimator = self._twin()
-        assert estimator.diagnostic_keys == {
-            "power_variance", "power_innovation"
-        }
-        assert set(estimator.diagnostics()) == set(estimator.diagnostic_keys)
-        assert estimator.diagnostic_keys <= estimator.provides
+        keys = estimator.conditioner.diagnostic_keys
+        assert keys == {"power_rom_variance", "power_rom_innovation"}
+        assert keys <= estimator.provides
+        ctx = {}
+        estimator.execute(ctx)
+        assert set(ctx) == {"power"} | keys
 
     @pytest.mark.parametrize(
-        "kwargs,match",
+        "name,estimate_key,match",
         [
-            ({"name": ""}, "needs a name"),
-            ({"measurement_key": ""}, "needs both of its keys"),
-            ({"estimate_key": ""}, "needs both of its keys"),
-            ({"measurement_key": "same", "estimate_key": "same"},
-             "depend on itself"),
+            ("", "x", "needs a name"),
+            ("kf", "", "needs an estimate_key"),
+            ("kf", "z", "publishes a different key"),
         ],
     )
-    def test_bad_wiring_rejected(self, kwargs, match) -> None:
-        """Including the self-referential case."""
-        settings = {
-            "name": "kf", "measurement_key": "z", "estimate_key": "x",
-        }
-        settings.update(kwargs)
+    def test_bad_wiring_rejected(self, name, estimate_key, match) -> None:
+        """Including the in-place case, which should be a plain filter."""
         with pytest.raises(ValueError, match=match):
-            KalmanEstimator(**settings)
+            Estimator(name, ScalarKalman("z"), estimate_key=estimate_key)
+
+    def test_it_must_be_given_a_filter(self) -> None:
+        """It composes one rather than being subclassed, so this is the wiring."""
+        with pytest.raises(TypeError, match="must be a Filter"):
+            Estimator("kf", "not a filter", estimate_key="x")
+
+    def test_the_measurement_key_comes_from_the_filter(self) -> None:
+        """One place names it, so the two cannot disagree."""
+        estimator = Estimator(
+            "kf", ScalarKalman("power_rom"), estimate_key="power"
+        )
+        assert estimator.measurement_key == "power_rom"
 
     def test_repr_names_both_keys(self) -> None:
         """What it measures and what it publishes."""
@@ -593,7 +607,7 @@ class TestEstimator:
 class TestCustomFilter:
     """The base class is usable without the Kalman machinery."""
 
-    def test_a_subclass_only_implements_update(self) -> None:
+    def test_a_subclass_only_implements_estimate(self) -> None:
         """The template method, as elsewhere in the package."""
 
         class Clamp(Filter):
@@ -623,43 +637,35 @@ class TestCustomFilter:
         assert twin.step({"tc": 3.0, "gain": 4.0})["tc"] == pytest.approx(12.0)
 
     def test_the_base_class_cannot_be_instantiated(self) -> None:
-        """update is abstract."""
+        """estimate is abstract."""
         with pytest.raises(TypeError):
             Filter("x")  # pylint: disable=abstract-class-instantiated
 
-    def test_the_estimator_base_cannot_be_instantiated(self) -> None:
-        """estimate and advance are abstract."""
-        with pytest.raises(TypeError):
-            Estimator(  # pylint: disable=abstract-class-instantiated
-                "e", measurement_key="z", estimate_key="x"
-            )
+    def test_any_filter_works_as_an_estimator(self) -> None:
+        """The point of composing rather than subclassing.
 
-    def test_a_plain_estimator_needs_no_diagnostics(self) -> None:
-        """The base defaults: no extra keys, nothing published.
-
-        KalmanEstimator overrides both, so this is what a minimal subclass
-        gets -- and it must be a working component.
+        A filter written for in-place use needs no extra work, no second
+        class and no duplicated state to serve as a component too.
         """
 
-        class Mean(Estimator):
-            """A running mean, the smallest useful estimator."""
+        class RunningMean(Filter):
+            """The smallest useful stateful filter."""
 
-            def __init__(self, name, **keys):
-                super().__init__(name, **keys)
+            def __init__(self, key):
+                super().__init__(key)
                 self.total, self.count = 0.0, 0
 
-            @property
-            def estimate(self):
-                return self.total / self.count if self.count else 0.0
+            def estimate(self, value, ctx):
+                total, count = self.total + float(value), self.count + 1
+                return total / count
 
-            def advance(self, measurement, ctx):
-                self.total += float(measurement)
+            def commit(self, value):
+                self.total += float(value)
                 self.count += 1
 
-        mean = Mean("mean", measurement_key="z", estimate_key="x")
-        assert mean.diagnostic_keys == frozenset()
-        assert mean.diagnostics() == {}
-        assert mean.provides == {"x"}
+        mean = Estimator("mean", RunningMean("z"), estimate_key="x")
+        assert mean.provides == {"x"}          # no diagnostics declared
+        assert mean.conditioner.diagnostics() == {}
 
         class Noisy(Component):
             """Publishes something to average."""
@@ -682,6 +688,13 @@ class TestCustomFilter:
             ctx = twin.step({})
         assert mean.estimate == pytest.approx(1.5)   # mean of 0,1,2,3
         assert ctx["x"] == pytest.approx(1.0)        # lagged by one step
+
+    def test_the_same_filter_object_serves_both_roles(self) -> None:
+        """In place via add_filter, or as a component via Estimator."""
+        in_place = ScalarKalman("z", measurement_variance=0.5)
+        assert isinstance(in_place, Filter)
+        wrapped = Estimator("kf", in_place, estimate_key="x")
+        assert wrapped.conditioner is in_place
 
     def test_filter_repr_names_the_key(self) -> None:
         """Enough to identify it in a traceback."""

@@ -159,9 +159,20 @@ gain below one damps the feedback like under-relaxation. Advancing per sweep
 instead fails twice: the group barely converges, and the filter stops
 filtering, because fed one measurement repeatedly it converges onto it.
 
-`Estimator` is the other option: a component that publishes a committed
-estimate and folds the measurement in at finalize, which *removes* the cycle
-rather than converging inside it, at the cost of one step of lag.
+A filter is a stateful transform of one value, and nothing about it says
+*where* that happens. `add_filter` conditions a key in place, inside the loop.
+Handing **the same object** to an `Estimator` — a component — applies it at
+finalize instead, which *removes* the cycle rather than converging inside it,
+at the cost of one step of lag:
+
+```python
+twin.add(Estimator("power_filter", ScalarKalman("power_rom"),
+                   estimate_key="power"))
+```
+
+So a recursion is written once and gets both roles. There is no parallel
+hierarchy of estimator classes to keep in step, and a new filter needs no
+extra work to serve as a component.
 
 ## Errors
 

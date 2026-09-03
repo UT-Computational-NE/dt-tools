@@ -78,6 +78,20 @@ reduction at all with it advancing.
 Two phases, then, exactly as a stateful component has:
 :meth:`Filter.estimate` conditions and may run many times;
 :meth:`Filter.commit` folds the converged measurement in, once.
+
+One filter, two roles
+---------------------
+
+A filter is a stateful transform of one value, and nothing about it says
+where that transform happens.  Adding it with
+:meth:`~dt_tools.core.twin.Twin.add_filter` conditions a key in place, inside
+the loop.  Handing the same object to an :class:`Estimator` -- a component --
+applies it at finalize instead, which takes it *out* of the loop at the cost
+of a step of lag.
+
+So there is one implementation of any given recursion and one extension
+point.  Writing a new filter gets both roles for free, and there is no
+parallel hierarchy of estimator classes to keep in step.
 """
 
 from __future__ import annotations
@@ -94,7 +108,6 @@ __all__ = [
     "FilterCollisionError",
     "FilterError",
     "FilterKeyError",
-    "KalmanEstimator",
     "ScalarKalman",
 ]
 
@@ -262,125 +275,6 @@ class Filter(ABC):
         return f"{type(self).__name__}({self.key!r})"
 
 
-# One public method by design: it is the recursion, shared by the filter
-# and the estimator so the two cannot drift apart.
-class _ScalarKalman:  # pylint: disable=too-few-public-methods
-    """The scalar Kalman recursion, shared by the filter and the estimator.
-
-    One state, one measurement, no matrices::
-
-        predict   x' = F x           P' = F P F + Q
-        update    y  = z - H x'      K  = P' H / (H P' H + R)
-                  x  = x' + K y      P  = (1 - K H) P'
-
-    The estimate initialises from the first measurement rather than from a
-    supplied guess, because a guess that is wrong by orders of magnitude
-    takes a long time to forget and there is nothing better to use.
-
-    Args:
-        process_variance: Q, how much the truth is expected to move between
-            steps.  Larger tracks faster and smooths less.
-        measurement_variance: R, how noisy the measurement is.  Larger
-            smooths more and lags more.
-        transition: F, the state transition.  One for a quantity that is
-            expected to stay put between steps.
-        observation: H, the measurement scaling.  One when the measurement is
-            of the state itself.
-        initial_variance: P at the first sample.
-
-    Raises:
-        ValueError: If a variance is negative, or *measurement_variance* is
-            zero, which would make the gain infinite.
-    """
-
-    def __init__(
-        self,
-        *,
-        process_variance: float = 1e-3,
-        measurement_variance: float = 0.5,
-        transition: float = 1.0,
-        observation: float = 1.0,
-        initial_variance: float = 1.0,
-    ) -> None:
-        if process_variance < 0.0:
-            raise ValueError(
-                f"process_variance must be >= 0, got {process_variance}"
-            )
-        if measurement_variance <= 0.0:
-            raise ValueError(
-                "measurement_variance must be > 0 -- a zero-noise "
-                f"measurement gives an infinite gain; got "
-                f"{measurement_variance}"
-            )
-        if initial_variance < 0.0:
-            raise ValueError(
-                f"initial_variance must be >= 0, got {initial_variance}"
-            )
-        self.process_variance = float(process_variance)
-        self.measurement_variance = float(measurement_variance)
-        self.transition = float(transition)
-        self.observation = float(observation)
-        self.variance = float(initial_variance)
-        self.estimate: float | None = None
-        self.innovation = 0.0
-
-    def _step(self, measurement: float) -> tuple[float, float, float]:
-        """One predict/update, returning it rather than storing it.
-
-        Args:
-            measurement: z, the observed value.
-
-        Returns:
-            ``(estimate, variance, innovation)``.
-        """
-        z = float(measurement)
-        if self.estimate is None:
-            return z, self.variance, 0.0
-
-        predicted = self.transition * self.estimate
-        predicted_variance = (
-            self.transition * self.variance * self.transition
-            + self.process_variance
-        )
-        innovation = z - self.observation * predicted
-        gain = (
-            predicted_variance
-            * self.observation
-            / (
-                self.observation * predicted_variance * self.observation
-                + self.measurement_variance
-            )
-        )
-        return (
-            predicted + gain * innovation,
-            (1.0 - gain * self.observation) * predicted_variance,
-            innovation,
-        )
-
-    def peek(self, measurement: float) -> float:
-        """The estimate this measurement would give, without advancing.
-
-        Args:
-            measurement: z, the observed value.
-
-        Returns:
-            The estimate.
-        """
-        return self._step(measurement)[0]
-
-    def update(self, measurement: float) -> float:
-        """Fold in one measurement, advancing the filter.
-
-        Args:
-            measurement: z, the observed value.
-
-        Returns:
-            The updated estimate.
-        """
-        self.estimate, self.variance, self.innovation = self._step(measurement)
-        return self.estimate
-
-
 class ScalarKalman(Filter):
     """A scalar Kalman filter on one context key.
 
@@ -388,6 +282,10 @@ class ScalarKalman(Filter):
     truth moves slowly, such as a detector count rate or a reconstructed
     power.  Tune with the ratio ``process_variance / measurement_variance``
     -- large tracks the measurement, small trusts the model.
+
+    Wrap it in an :class:`Estimator` to use the same recursion as a
+    component instead of in place.  There is deliberately no second Kalman
+    class for that: the recursion is written once, here.
 
     Publishes ``{key}_variance`` and ``{key}_innovation``.  The innovation is
     the part of the measurement the filter did not predict, and watching it is
@@ -420,13 +318,27 @@ class ScalarKalman(Filter):
         initial_variance: float = 1.0,
     ) -> None:
         super().__init__(key)
-        self._kalman = _ScalarKalman(
-            process_variance=process_variance,
-            measurement_variance=measurement_variance,
-            transition=transition,
-            observation=observation,
-            initial_variance=initial_variance,
-        )
+        if process_variance < 0.0:
+            raise ValueError(
+                f"process_variance must be >= 0, got {process_variance}"
+            )
+        if measurement_variance <= 0.0:
+            raise ValueError(
+                "measurement_variance must be > 0 -- a zero-noise "
+                f"measurement gives an infinite gain; got "
+                f"{measurement_variance}"
+            )
+        if initial_variance < 0.0:
+            raise ValueError(
+                f"initial_variance must be >= 0, got {initial_variance}"
+            )
+        self.process_variance = float(process_variance)
+        self.measurement_variance = float(measurement_variance)
+        self.transition = float(transition)
+        self.observation = float(observation)
+        self._estimate: float | None = None
+        self._variance = float(initial_variance)
+        self._innovation = 0.0
 
     @property
     def diagnostic_keys(self) -> frozenset[str]:
@@ -436,86 +348,148 @@ class ScalarKalman(Filter):
     @property
     def variance(self) -> float:
         """Current estimate variance, P."""
-        return self._kalman.variance
+        return self._variance
 
     @property
     def innovation(self) -> float:
         """The last measurement residual, zero before the first sample."""
-        return self._kalman.innovation
+        return self._innovation
+
+    def _predict_update(
+        self, measurement: Any
+    ) -> tuple[float, float, float]:
+        """One predict/update, returned rather than stored.
+
+        The whole recursion, in one place::
+
+            predict   x' = F x           P' = F P F + Q
+            update    y  = z - H x'      K  = P' H / (H P' H + R)
+                      x  = x' + K y      P  = (1 - K H) P'
+
+        Args:
+            measurement: z, the observed value.
+
+        Returns:
+            ``(estimate, variance, innovation)``.
+        """
+        z = float(measurement)
+        if self._estimate is None:
+            # Initialised from the first measurement rather than a supplied
+            # guess: a guess wrong by orders of magnitude takes a long time
+            # to forget, and there is nothing better to use.
+            return z, self._variance, 0.0
+
+        predicted = self.transition * self._estimate
+        predicted_variance = (
+            self.transition * self._variance * self.transition
+            + self.process_variance
+        )
+        innovation = z - self.observation * predicted
+        gain = (
+            predicted_variance
+            * self.observation
+            / (
+                self.observation * predicted_variance * self.observation
+                + self.measurement_variance
+            )
+        )
+        return (
+            predicted + gain * innovation,
+            (1.0 - gain * self.observation) * predicted_variance,
+            innovation,
+        )
 
     def estimate(self, value: Any, ctx: Mapping[str, Any]) -> float:
         """The estimate *value* implies, without advancing the filter."""
-        return self._kalman.peek(value)
+        return self._predict_update(value)[0]
 
     def commit(self, value: Any) -> None:
         """Fold the converged measurement in."""
-        self._kalman.update(value)
+        self._estimate, self._variance, self._innovation = (
+            self._predict_update(value)
+        )
 
     def diagnostics(self) -> dict[str, Any]:
         """The variance and the innovation, as last committed."""
         return {
-            f"{self.key}_variance": self._kalman.variance,
-            f"{self.key}_innovation": self._kalman.innovation,
+            f"{self.key}_variance": self._variance,
+            f"{self.key}_innovation": self._innovation,
         }
 
 
-class Estimator(Component, ABC):
-    """A filter that has a position in the plan, for a key others consume.
+class Estimator(Component):
+    """Applies a :class:`Filter` as a component, taking itself out of the loop.
 
-    A :class:`Filter` conditions a value *in* the loop, so the group
-    converges on it.  An estimator does something different: it takes itself
-    *out* of the loop.  Reach for it when the lag is acceptable and the
-    iteration is not -- an expensive model, or a measurement whose key
-    differs from the estimate's.
+    A filter conditions a value *in* the loop, so a coupled group converges
+    on it.  An estimator does the opposite: it wraps the same filter in a
+    component that publishes a **committed** estimate, folding the
+    measurement in only at ``finalize_step``.  With no ``requires`` and the
+    measurement arriving through ``finalizes_from`` -- which creates no
+    dependency edge -- it **removes** the cycle rather than converging inside
+    it.  The cost is one step of lag.
 
-    It splits the two phases:
+    Reach for it when the iteration is the problem and the lag is not: an
+    expensive model, or a measurement whose key differs from the estimate's.
 
-    * ``execute`` publishes the **committed** estimate.  It folds nothing in,
-      so it is repeatable -- which is exactly what a Kalman update in
-      ``execute`` gets wrong, moving the target a group is trying to converge
-      on.
-    * ``finalize_step`` folds in the measurement, once per step.
+    It is concrete, and composes rather than being subclassed.  Any filter
+    works in either role, so there is no second class per filter type and no
+    duplicated recursion -- the filter it is given is the one and only
+    implementation.
 
-    That split does more than make it safe in a cycle: it **removes the
-    cycle**.  ``requires`` is empty and the measurement is read through
-    ``finalizes_from``, which creates no dependency edge, so an estimator
-    dropped between a noisy producer and its consumer turns what would have
-    been a coupled group into a plain chain.  It is the same mechanism
-    :class:`~dt_tools.components.bateman.ChainBatemanComponent` uses to keep
-    xenon out of the flux loop.
-
-    The cost is one step of lag: consumers see the estimate formed from
-    measurements up to the *previous* step.  That is the price of breaking the
-    cycle, and it is why :class:`Filter` exists for the cases that do not need
-    it.
+    Example:
+        >>> twin.add(Estimator("power_filter", ScalarKalman("power_rom"),
+        ...                    estimate_key="power"))
 
     Args:
         name: Component name.
-        measurement_key: Key holding the noisy value, read at finalize.
+        conditioner: The filter to apply.  Its ``key`` is the measurement
+            read at finalize.
         estimate_key: Key the estimate is published under.
+        initial: What to publish before the first measurement is folded in.
+            ``execute`` runs before the first ``finalize_step``, so something
+            has to be there.
 
     Raises:
-        ValueError: If a key is empty, or the two keys are the same -- which
-            would make the component provide what it measures and put it in a
-            cycle with itself.
+        ValueError: If *name* or *estimate_key* is empty, or if
+            *estimate_key* is the key the filter reads -- an estimator
+            publishes a different key from the one it measures, or it would
+            be conditioning in place and should be a plain filter.
+        TypeError: If *conditioner* is not a :class:`Filter`.
     """
 
     def __init__(
-        self, name: str, *, measurement_key: str, estimate_key: str
+        self,
+        name: str,
+        conditioner: Filter,
+        *,
+        estimate_key: str,
+        initial: Any = 0.0,
     ) -> None:
         if not str(name):
             raise ValueError("an estimator needs a name")
-        if not str(measurement_key) or not str(estimate_key):
-            raise ValueError("an estimator needs both of its keys")
-        if measurement_key == estimate_key:
+        if not isinstance(conditioner, Filter):
+            raise TypeError(
+                f"conditioner must be a Filter, got "
+                f"{type(conditioner).__name__}"
+            )
+        if not str(estimate_key):
+            raise ValueError("an estimator needs an estimate_key")
+        if estimate_key == conditioner.key:
             raise ValueError(
-                f"measurement_key and estimate_key are both "
+                f"estimate_key and the filter's key are both "
                 f"{estimate_key!r}; an estimator publishes a different key "
-                "from the one it measures, or it would depend on itself"
+                "from the one it measures. To condition a key in place, add "
+                "the filter with twin.add_filter() instead."
             )
         self._name = str(name)
-        self.measurement_key = str(measurement_key)
+        self.conditioner = conditioner
         self.estimate_key = str(estimate_key)
+        self._committed = initial
+
+    @property
+    def measurement_key(self) -> str:
+        """The key the filter reads, taken from the filter itself."""
+        return self.conditioner.key
 
     @property
     def name(self) -> str:
@@ -526,14 +500,14 @@ class Estimator(Component, ABC):
     def requires(self) -> set[str]:
         """Nothing: the measurement is read at finalize, not during a sweep.
 
-        This is what keeps an estimator out of the cycle it sits beside.
+        This is what takes an estimator out of the cycle beside it.
         """
         return set()
 
     @property
     def provides(self) -> set[str]:
-        """The estimate, and any diagnostics."""
-        return {self.estimate_key} | set(self.diagnostic_keys)
+        """The estimate, and whatever diagnostics the filter publishes."""
+        return {self.estimate_key} | set(self.conditioner.diagnostic_keys)
 
     @property
     def finalizes_from(self) -> set[str]:
@@ -541,132 +515,27 @@ class Estimator(Component, ABC):
         return {self.measurement_key}
 
     @property
-    def diagnostic_keys(self) -> frozenset[str]:
-        """Extra keys :meth:`diagnostics` writes, empty by default."""
-        return frozenset()
+    def estimate(self) -> Any:
+        """The committed estimate."""
+        return self._committed
 
     def execute(self, ctx: Any) -> None:
         """Publish the committed estimate.  Repeatable by construction."""
-        ctx[self.estimate_key] = self.estimate
-        for name, value in self.diagnostics().items():
-            ctx[name] = value
+        ctx[self.estimate_key] = self._committed
+        for key, value in self.conditioner.diagnostics().items():
+            ctx[key] = value
 
     def finalize_step(self, ctx: Mapping[str, Any]) -> None:
         """Fold in this step's measurement, exactly once."""
-        self.advance(ctx[self.measurement_key], ctx)
-
-    @property
-    @abstractmethod
-    def estimate(self) -> Any:
-        """The current committed estimate."""
-
-    @abstractmethod
-    def advance(self, measurement: Any, ctx: Mapping[str, Any]) -> None:
-        """Fold *measurement* into the estimate.
-
-        Args:
-            measurement: The value read from ``measurement_key``.
-            ctx: The converged state, read-only.
-        """
-
-    def diagnostics(self) -> dict[str, Any]:
-        """Extra values to publish, empty by default."""
-        return {}
+        measurement = ctx[self.measurement_key]
+        # estimate() then commit() both read the same committed prior, so the
+        # value stored here is exactly what the filter now holds.
+        self._committed = self.conditioner.estimate(measurement, ctx)
+        self.conditioner.commit(measurement)
 
     def __repr__(self) -> str:
         """Return a string representation."""
         return (
-            f"{type(self).__name__}(name={self._name!r}, "
-            f"{self.measurement_key!r} -> {self.estimate_key!r})"
+            f"Estimator(name={self._name!r}, {self.measurement_key!r} -> "
+            f"{self.estimate_key!r}, {type(self.conditioner).__name__})"
         )
-
-
-class KalmanEstimator(Estimator):
-    """A scalar Kalman estimator, for a key the plan consumes.
-
-    The same recursion as :class:`ScalarKalman`, in the shape that is safe
-    inside a coupled group.  Reach for it when the noisy value feeds back --
-    a reduced-order model's power driving a temperature that drives the
-    reactivity that drives the power.
-
-    Example:
-        >>> twin.add(KalmanEstimator("power_filter",
-        ...                          measurement_key="power_rom",
-        ...                          estimate_key="power"))
-
-    Args:
-        name: Component name.
-        measurement_key: Key holding the noisy value.
-        estimate_key: Key the estimate is published under.
-        initial_estimate: What to publish before the first measurement has
-            been folded in.  ``execute`` runs before the first
-            ``finalize_step``, so something has to be there.
-        process_variance: Q.
-        measurement_variance: R.
-        transition: F.
-        observation: H.
-        initial_variance: P at the first sample.
-
-    Raises:
-        ValueError: If a key is unusable or a variance is.
-    """
-
-    def __init__(  # pylint: disable=too-many-arguments
-        self,
-        name: str,
-        *,
-        measurement_key: str,
-        estimate_key: str,
-        initial_estimate: float = 0.0,
-        process_variance: float = 1e-3,
-        measurement_variance: float = 0.5,
-        transition: float = 1.0,
-        observation: float = 1.0,
-        initial_variance: float = 1.0,
-    ) -> None:
-        super().__init__(
-            name, measurement_key=measurement_key, estimate_key=estimate_key
-        )
-        self._kalman = _ScalarKalman(
-            process_variance=process_variance,
-            measurement_variance=measurement_variance,
-            transition=transition,
-            observation=observation,
-            initial_variance=initial_variance,
-        )
-        self._initial = float(initial_estimate)
-
-    @property
-    def diagnostic_keys(self) -> frozenset[str]:
-        """The variance and innovation keys."""
-        return frozenset(
-            {f"{self.estimate_key}_variance", f"{self.estimate_key}_innovation"}
-        )
-
-    @property
-    def estimate(self) -> float:
-        """The committed estimate, or the initial value before any measurement."""
-        if self._kalman.estimate is None:
-            return self._initial
-        return self._kalman.estimate
-
-    @property
-    def variance(self) -> float:
-        """Current estimate variance, P."""
-        return self._kalman.variance
-
-    @property
-    def innovation(self) -> float:
-        """The last measurement residual."""
-        return self._kalman.innovation
-
-    def advance(self, measurement: Any, ctx: Mapping[str, Any]) -> None:
-        """Fold in one measurement."""
-        self._kalman.update(measurement)
-
-    def diagnostics(self) -> dict[str, Any]:
-        """The variance and the innovation."""
-        return {
-            f"{self.estimate_key}_variance": self._kalman.variance,
-            f"{self.estimate_key}_innovation": self._kalman.innovation,
-        }
