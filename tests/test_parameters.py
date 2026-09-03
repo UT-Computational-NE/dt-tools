@@ -5,9 +5,11 @@ import pytest
 
 from dt_tools.components.parameters import (
     Constant,
+    FromKey,
     Function,
     Interpolated,
     Parameter,
+    Polynomial,
     as_parameter,
 )
 
@@ -231,3 +233,109 @@ class TestRepr:
         """The keys are the interesting part of a callable."""
         text = repr(Function(lambda ctx: 1.0, depends_on={"b", "a"}))
         assert "['a', 'b']" in text
+
+
+class TestPolynomial:
+    """Fitted curves, the other way data arrives."""
+
+    def test_ascending_powers(self) -> None:
+        """[d, c, b, a] is d + c x + b x^2 + a x^3, not the other order."""
+        poly = Polynomial("x", [1.0, 2.0, 3.0])
+        assert poly({"x": 0.0}) == pytest.approx(1.0)
+        assert poly({"x": 2.0}) == pytest.approx(1.0 + 4.0 + 12.0)
+
+    def test_declares_its_key(self) -> None:
+        """As any single-key parameter does."""
+        assert Polynomial("burnup", [1.0]).depends_on == frozenset({"burnup"})
+
+    def test_a_constant_polynomial_is_allowed(self) -> None:
+        """One coefficient is a degenerate but legitimate fit."""
+        assert Polynomial("x", [4.5])({"x": 1e6}) == pytest.approx(4.5)
+
+    def test_span_rescales_the_abscissa(self) -> None:
+        """Fits are published against fractional position, not raw units."""
+        raw = Polynomial("pos", [0.0, 1.0], span=(0.0, 960.0))
+        assert raw({"pos": 0.0}) == pytest.approx(0.0)
+        assert raw({"pos": 480.0}) == pytest.approx(0.5)
+        assert raw({"pos": 960.0}) == pytest.approx(1.0)
+
+    def test_span_may_be_offset(self) -> None:
+        """The low end need not be zero."""
+        poly = Polynomial("T", [0.0, 1.0], span=(300.0, 800.0))
+        assert poly({"T": 300.0}) == pytest.approx(0.0)
+        assert poly({"T": 800.0}) == pytest.approx(1.0)
+
+    def test_it_extrapolates(self) -> None:
+        """Unlike Interpolated, which holds -- documented, so it is pinned."""
+        poly = Polynomial("x", [0.0, 0.0, 1.0])
+        assert poly({"x": 10.0}) == pytest.approx(100.0)
+
+    def test_vector_valued(self) -> None:
+        """One polynomial per entry of the trailing shape."""
+        poly = Polynomial("x", [[1.0, 10.0], [1.0, 0.0]])
+        assert poly({"x": 2.0}) == pytest.approx([3.0, 10.0])
+
+    def test_returns_a_float_for_scalar_coefficients(self) -> None:
+        """Not a zero-dimensional array."""
+        assert isinstance(Polynomial("x", [1.0, 2.0])({"x": 1.0}), float)
+
+    @pytest.mark.parametrize(
+        "coefficients,span,match",
+        [
+            ([], None, "at least one coefficient"),
+            (5.0, None, "at least one coefficient"),
+            ([1.0], (2.0, 2.0), "span endpoints must differ"),
+        ],
+    )
+    def test_bad_fits_rejected(self, coefficients, span, match) -> None:
+        """At construction, where the mistake was made."""
+        with pytest.raises(ValueError, match=match):
+            Polynomial("x", coefficients, span=span)
+
+    def test_repr_reports_the_order_and_span(self) -> None:
+        """The two things needed to read a failure."""
+        text = repr(Polynomial("rod_TR", [0.0, 1.0, 2.0], span=(0.0, 960.0)))
+        assert "rod_TR" in text
+        assert "order 2" in text
+        assert "960.0" in text
+
+
+class TestFromKey:
+    """The identity parameter: take the value already in the state."""
+
+    def test_reads_the_key(self) -> None:
+        """Which is all it does."""
+        assert FromKey("rho_critical")({"rho_critical": 0.02}) == 0.02
+
+    def test_declares_the_key(self) -> None:
+        """So the resolver checks something provides it."""
+        assert FromKey("power").depends_on == frozenset({"power"})
+
+    def test_scale_applies(self) -> None:
+        """For a unit or sign change at the boundary."""
+        assert FromKey("rho", scale=-1.0)({"rho": 0.25}) == pytest.approx(-0.25)
+
+    def test_it_passes_arrays_through(self) -> None:
+        """A flux spectrum is as valid a context value as a scalar."""
+        value = FromKey("flux")({"flux": np.array([1.0, 2.0])})
+        assert value == pytest.approx([1.0, 2.0])
+
+    def test_a_scaled_array_is_scaled(self) -> None:
+        """The scale is not limited to the scalar path."""
+        value = FromKey("flux", scale=2.0)({"flux": np.array([1.0, 2.0])})
+        assert value == pytest.approx([2.0, 4.0])
+
+    def test_a_missing_key_raises(self) -> None:
+        """Loudly, rather than defaulting to something."""
+        with pytest.raises(KeyError):
+            FromKey("absent")({})
+
+    def test_an_empty_key_is_rejected(self) -> None:
+        """It could never resolve."""
+        with pytest.raises(ValueError, match="needs a key"):
+            FromKey("")
+
+    def test_repr_names_the_key(self) -> None:
+        """And the scale when there is one."""
+        assert "rho" in repr(FromKey("rho"))
+        assert "scale=-1.0" in repr(FromKey("rho", scale=-1.0))

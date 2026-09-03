@@ -28,7 +28,19 @@ from dt_tools.components.multigroup import (
     StepTooLargeError,
     SubcriticalRequiredError,
 )
-from dt_tools.components.parameters import Parameter, as_parameter
+from dt_tools.components.parameters import (
+    FromKey,
+    Parameter,
+    Polynomial,
+    as_parameter,
+)
+from dt_tools.components.reactivity import (
+    ControlRod,
+    ReactivityFeedback,
+    ReactivitySum,
+    RodBank,
+    in_dollars,
+)
 from dt_tools.components.chains import (
     NUCLEAR_DATA,
     samarium_chain,
@@ -60,9 +72,11 @@ __all__ = [
     "BatemanComponent",
     "ChainBatemanComponent",
     "Constant",
+    "ControlRod",
     "CrossSection",
     "DecayChain",
     "DelayedNeutronData",
+    "FromKey",
     "FuelPin",
     "FuelTemperature",
     "Function",
@@ -78,7 +92,11 @@ __all__ = [
     "Nuclide",
     "Parameter",
     "PointKinetics",
+    "Polynomial",
     "PromptCriticalError",
+    "ReactivityFeedback",
+    "ReactivitySum",
+    "RodBank",
     "StepTooLargeError",
     "SubcriticalRequiredError",
     "ThermalConvergenceError",
@@ -86,6 +104,7 @@ __all__ = [
     "U235_THERMAL_6GROUP",
     "as_cross_section",
     "as_parameter",
+    "in_dollars",
     "samarium_chain",
     "triga_clad",
     "triga_fuel",

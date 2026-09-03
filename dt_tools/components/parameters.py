@@ -63,10 +63,12 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
 
 __all__ = [
     "Constant",
+    "FromKey",
     "Function",
     "Interpolated",
     "Parameter",
     "ParameterLike",
+    "Polynomial",
     "as_parameter",
 ]
 
@@ -263,6 +265,125 @@ class Interpolated(Parameter):
             f"{type(self).__name__}({self.key!r}, {self.points.size} points"
             f"{trailing}, [{self.points[0]}, {self.points[-1]}])"
         )
+
+
+class FromKey(Parameter):
+    """The value already in the context, used as a parameter.
+
+    The identity parameter.  It exists because "take this from the state" is
+    otherwise the one thing the layer cannot say without a lambda, and it
+    comes up wherever a quantity is solved by one component and consumed as a
+    parameter by another -- a critical rod worth, a coolant temperature used
+    as a feedback reference, a measured buckling.
+
+    Args:
+        key: Context key to read.
+        scale: Multiplied into the value, for the common case of a unit or
+            sign change at the boundary.
+
+    Raises:
+        ValueError: If *key* is empty.
+    """
+
+    def __init__(self, key: str, *, scale: float = 1.0) -> None:
+        if not str(key):
+            raise ValueError("a key parameter needs a key")
+        self.key = str(key)
+        self.scale = float(scale)
+
+    @property
+    def depends_on(self) -> frozenset[str]:
+        """The single key this reads."""
+        return frozenset({self.key})
+
+    def _evaluate(self, ctx: Mapping[str, Any]) -> Union[float, np.ndarray]:
+        """Return ``ctx[key]``, scaled."""
+        value = ctx[self.key]
+        if self.scale == 1.0:
+            return value
+        return value * self.scale
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        scale = "" if self.scale == 1.0 else f", scale={self.scale}"
+        return f"{type(self).__name__}({self.key!r}{scale})"
+
+
+class Polynomial(Parameter):
+    """A polynomial in one context key, in ascending powers.
+
+    The other way fitted data arrives.  A control rod's integral worth curve
+    is classically a cubic in normalised position, and a feedback coefficient
+    is often a quadratic in temperature.
+
+    *coefficients* is indexed by power along its first axis, so ``[d, c, b,
+    a]`` is ``d + c x + b x^2 + a x^3``.  As with :class:`Interpolated`, any
+    trailing shape is carried through, giving one polynomial per entry.
+
+    A *span* rescales the abscissa to ``[0, 1]`` before evaluation, which is
+    how such fits are usually published: a rod worth curve is quoted against
+    fractional withdrawal while the context holds the raw position.
+
+    Unlike :class:`Interpolated`, this extrapolates -- a polynomial has no
+    natural end value to hold -- so a fit used outside its range will go
+    wherever its leading term takes it.
+
+    Args:
+        key: Context key to evaluate at.
+        coefficients: In ascending powers.
+        span: ``(low, high)`` mapped to ``[0, 1]`` before evaluation.
+
+    Raises:
+        ValueError: If there are no coefficients, or *span* is degenerate.
+    """
+
+    def __init__(
+        self,
+        key: str,
+        coefficients: Sequence[Any],
+        *,
+        span: tuple[float, float] | None = None,
+    ) -> None:
+        self.key = key
+        self.coefficients = np.asarray(coefficients, dtype=float)
+        if self.coefficients.ndim < 1 or self.coefficients.size == 0:
+            raise ValueError(
+                f"{key!r}: needs at least one coefficient, got shape "
+                f"{self.coefficients.shape}"
+            )
+        if span is not None:
+            low, high = (float(span[0]), float(span[1]))
+            if low == high:
+                raise ValueError(
+                    f"{key!r}: span endpoints must differ, got {span}"
+                )
+            self.span: tuple[float, float] | None = (low, high)
+        else:
+            self.span = None
+        self._check(self.coefficients)
+
+    @property
+    def depends_on(self) -> frozenset[str]:
+        """The single key this polynomial is evaluated at."""
+        return frozenset({self.key})
+
+    def _evaluate(self, ctx: Mapping[str, Any]) -> Union[float, np.ndarray]:
+        """Evaluate at ``ctx[self.key]``, rescaled by ``span`` if given."""
+        x = float(ctx[self.key])
+        if self.span is not None:
+            low, high = self.span
+            x = (x - low) / (high - low)
+        powers = x ** np.arange(self.coefficients.shape[0], dtype=float)
+        if self.coefficients.ndim == 1:
+            return float(powers @ self.coefficients)
+        flat = self.coefficients.reshape(self.coefficients.shape[0], -1)
+        return (powers @ flat).reshape(self.coefficients.shape[1:])
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        order = self.coefficients.shape[0] - 1
+        span = "" if self.span is None else f", span={self.span}"
+        return f"{type(self).__name__}({self.key!r}, order {order}{span})"
 
 
 class Function(Parameter):

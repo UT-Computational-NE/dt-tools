@@ -27,7 +27,8 @@ import numpy as np
 from dt_tools import Component, Twin
 from dt_tools.components import (U235_THERMAL_6GROUP, ChainBatemanComponent,
                                  Function, FuelTemperature,
-                                 KineticsParameters, PointKinetics, triga_pin,
+                                 KineticsParameters, PointKinetics,
+                                 ReactivityFeedback, ReactivitySum, triga_pin,
                                  xenon_samarium_chain)
 from dt_tools.components.ml import PredictionComponent
 from dt_tools.core.resolve import CoupledGroup
@@ -51,17 +52,6 @@ DT = 0.5               # one time grid for every component, s
 NUM_PINS = 114         # fuel elements in the core
 
 
-class ReactivityBalance(Component):
-    """Sum the reactivity contributions into the total the kinetics sees."""
-
-    name = "reactivity_balance"
-    requires = {"rho_ext", "rho_temp", "rho_xenon"}
-    provides = {"rho_total"}
-
-    def execute(self, ctx):
-        ctx["rho_total"] = ctx["rho_ext"] + ctx["rho_temp"] + ctx["rho_xenon"]
-
-
 class FluxNormalisation(Component):
     """Core-average flux from power.
 
@@ -76,22 +66,6 @@ class FluxNormalisation(Component):
 
     def execute(self, ctx):
         ctx["flux"] = ctx["power"] * FLUX_PER_WATT
-
-
-class TemperatureFeedback(Component):
-    """Reactivity from the fuel temperature.
-
-    Split out from the conduction solve rather than bundled into it. The
-    pin knows how hot it is; only the core physics knows what that is worth
-    in reactivity, and the two are replaceable independently.
-    """
-
-    name = "temperature_feedback"
-    requires = {"fuel_temp"}
-    provides = {"rho_temp"}
-
-    def execute(self, ctx):
-        ctx["rho_temp"] = ALPHA_T * (ctx["fuel_temp"] - T_COOLANT)
 
 
 XE135_XS_REF = 2.65e-18   # Xe-135 absorption at 293 K, cm^2
@@ -253,7 +227,13 @@ RHO_BIAS = -(
 def build_twin(doppler=False):
     chain = poison_chain(doppler)
     return Twin().add_all([
-        ReactivityBalance(),
+        # Both of these were hand-written here until the library grew a
+        # reactivity layer. ReactivitySum adds what it is given, so ALPHA_T
+        # being negative is the whole of the sign convention -- nothing
+        # subtracts a term on its behalf.
+        ReactivitySum(
+            ["rho_ext", "rho_temp", "rho_xenon"], name="reactivity_balance"
+        ),
         PointKinetics(
             KineticsParameters(
                 U235_THERMAL_6GROUP,
@@ -263,7 +243,13 @@ def build_twin(doppler=False):
         ).initialise(power=P0),
         FluxNormalisation(),
         FuelTemperature(triga_pin()).initialise(P0),
-        TemperatureFeedback(),
+        ReactivityFeedback(
+            value_key="fuel_temp",
+            coefficient=ALPHA_T,
+            reference=T_COOLANT,
+            reactivity_key="rho_temp",
+            name="temperature_feedback",
+        ),
         XenonSamarium(chain, chain.equilibrium(FLUX_EQ, EQ_STATE), EQ_STATE),
         PredictionComponent(PinPowerSurrogate(), name="pin_power"),
     ])
