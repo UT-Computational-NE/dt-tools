@@ -1,18 +1,15 @@
 """Where a converged step goes.
 
 A reporter is handed the context once per step, after the plan has converged
-and after every component has finalized.  It archives, publishes, plots or
-prints -- and it does not participate in the model.
-
-A run normally has several: an archive on disk, a feed to a display, a
-console trace.  :class:`Reporters` makes that one object, and settles the
-three questions having several forces -- ordering, what a failure costs, and
-what a reporter is allowed to touch.
+and every component has finalized.  It archives, publishes or prints, and
+does not participate in the model.  A run normally has several;
+:class:`Reporters` makes them one object.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from copy import deepcopy
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
@@ -25,25 +22,28 @@ __all__ = [
 ]
 
 
-def _snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
-    """Copy a context, and any array it holds.
+def _snapshot(
+    state: Mapping[str, Any], keys: set[str] | None = None
+) -> dict[str, Any]:
+    """Copy a context, deeply enough that nothing can rewrite it later.
 
-    Copying is not optional.  A producer that reuses one buffer -- writing
-    into it with ``np.dot(..., out=...)`` and publishing the same object every
-    step -- is common and legitimate, and a reporter that keeps the reference
-    would find its whole history had quietly become the latest value.
+    A producer that reuses one buffer and publishes it every step is common
+    and legitimate; a reporter holding the reference would find its whole
+    history had become the latest value.  Deep because one level is not
+    enough -- ``dict.copy()`` shares what is inside the container.
 
     Args:
         state: The converged context.
+        keys: Copy only these keys, filtered before copying.
 
     Returns:
-        A shallow copy, with anything exposing ``copy()`` copied too.
+        An independent copy.
     """
-    out: dict[str, Any] = {}
-    for key, value in state.items():
-        copier = getattr(value, "copy", None)
-        out[key] = copier() if callable(copier) else value
-    return out
+    return {
+        key: deepcopy(value)
+        for key, value in state.items()
+        if keys is None or key in keys
+    }
 
 
 class Reporter(ABC):
@@ -83,21 +83,13 @@ class Reporters(Reporter):
     Itself a :class:`Reporter`, so a group can be passed anywhere a single one
     is expected, and groups nest.
 
-    Three things a fan-out has to decide, decided here:
-
-    **Order is registration order**, and steps are delivered one reporter at a
-    time.  Nothing runs concurrently, so a reporter that is slow makes the run
-    slow rather than making it race.
-
-    **One failure does not cost the others their data.** A display socket
-    dropping should not lose the archive, so every member is offered the step
-    even after one has raised.  Nothing is swallowed: a single failure is
-    re-raised as itself, so ``except OSError`` still works, and several are
-    raised together as an :class:`ExceptionGroup`.
-
-    **Closing is exhaustive.** Every member is closed even if an earlier one
-    raises, the way :class:`contextlib.ExitStack` behaves -- a half-closed
-    archive is a truncated file.
+    * Order is registration order, one reporter at a time.
+    * A failure does not cost the others their data: every member is offered
+      the step even after one raises.  One failure re-raises as itself, so
+      ``except OSError`` still works; several raise as an
+      :class:`ExceptionGroup`.
+    * Closing reaches every member even if an earlier one raises, since a
+      half-closed archive is a truncated file.
 
     Args:
         reporters: The members, in the order they should be called.
@@ -194,10 +186,7 @@ class MemoryReporter(Reporter):
 
     def report(self, state: Mapping[str, Any]) -> None:
         """Append a copy of the step."""
-        snapshot = _snapshot(state)
-        if self.keys is not None:
-            snapshot = {k: v for k, v in snapshot.items() if k in self.keys}
-        self.history.append(snapshot)
+        self.history.append(_snapshot(state, self.keys))
 
     def series(self, key: str) -> list[Any]:
         """Every recorded value of one key, in step order.
@@ -269,13 +258,9 @@ class SocketReporter(Reporter):
     """Publishes each step to a socket.  **Not implemented.**
 
     A placeholder for the same reason as
-    :class:`~dt_tools.io.sources.SocketSource`: the wire format has not been
-    chosen, and it determines the dependency as well as the framing.
-
-    Implementing it means deciding what this stub leaves open -- whether a
+    :class:`~dt_tools.io.sources.SocketSource`.  Open questions: whether a
     slow consumer blocks the twin or is dropped, whether a reconnect replays
-    what it missed, and which keys are worth the bandwidth, since a context
-    can hold a full flux spectrum every step.
+    what it missed, and which keys are worth the bandwidth.
 
     Args:
         host: Address to publish to.

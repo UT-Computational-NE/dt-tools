@@ -1,22 +1,10 @@
 """Getting measurements in and results out, around the twin rather than inside it.
 
-A twin is a step function of ``(component state, inputs)``.  Acquisition and
-emission are not: a socket read blocks, times out and reconnects, and a file
-write is a side effect.  Neither belongs in ``execute``, which is called once
-per Gauss-Seidel sweep and must be repeatable -- a socket polled there is
-polled two or twenty times per step, and the model's answer depends on how
-many.
-
-So the streams sit **outside**::
-
     source  ->  twin.step(inputs)  ->  reporters
 
-That boundary is not new.  ``examples/03_triga_rom/run.py`` already says
-"driver owns acquisition and emission"; this module supplies the pieces
-rather than changing the position.
-
-Layout
-------
+Acquisition and emission are the caller's, not the model's: ``execute`` runs
+once per sweep and must be repeatable, so a socket polled there is polled
+several times per step.
 
 ==========================  ==============================================
 :class:`Source`             Produces one step's inputs.
@@ -28,11 +16,9 @@ Layout
 :func:`run`                 The loop: poll, step, report.
 ==========================  ==============================================
 
-Reached by its own import path, as :mod:`dt_tools.components.ml` is, so that
-``import dt_tools`` stays free of third-party dependencies.  The CSV source
-and the plain reporters need nothing but the standard library;
-:class:`~dt_tools.io.hdf5.Hdf5Reporter` needs ``h5py`` and is imported
-separately.
+Everything here is standard library only.
+:class:`~dt_tools.io.hdf5.Hdf5Reporter` needs ``h5py`` and is imported from
+its own module.
 
 Example:
     >>> from dt_tools.io import CsvSource, MemoryReporter, run

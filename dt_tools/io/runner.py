@@ -1,9 +1,7 @@
-"""The loop that joins a source, a twin and its reporters.
+"""The loop that joins a source, a twin and its reporters: poll, step, report.
 
-Poll, step, report.  It is a convenience over
-:meth:`~dt_tools.core.twin.Twin.step`, not a replacement for it -- the twin
-remains a step function anyone can drive by hand, which is what keeps a model
-testable and replayable.
+A convenience over :meth:`~dt_tools.core.twin.Twin.step`, not a replacement
+-- the twin stays a step function anyone can drive by hand.
 """
 
 from __future__ import annotations

@@ -524,3 +524,147 @@ class TestSocketStubs:
         from dt_tools.io import Source  # pylint: disable=import-outside-toplevel
 
         assert issubclass(SocketSource, Source)
+
+
+class TestRealWorldCsvFiles:
+    """The shapes a recorded plant log actually arrives in."""
+
+    def test_a_byte_order_mark_is_stripped(self, tmp_path) -> None:
+        """A CSV exported from a spreadsheet usually carries one.
+
+        Under plain utf-8 the mark becomes part of the first column's name,
+        so `t` arrives as `\\ufefft` and every lookup of it silently misses --
+        including time_column, which then reports the column as absent while
+        it is plainly there in the file.
+        """
+        path = tmp_path / "bom.csv"
+        path.write_bytes("﻿t,TR\n0.0,480.0\n1.0,481.0\n".encode("utf-8"))
+        with CsvSource(path, time_column="t") as source:
+            assert source.columns == ["t", "TR"]
+            row = source.read()
+        assert row == {"TR": pytest.approx(480.0), "dt": pytest.approx(1.0)}
+
+    def test_a_truncated_row_is_rejected(self, tmp_path) -> None:
+        """A log cut off mid-write is a realistic thing to be handed.
+
+        Carrying its short rows into the context as None would fail somewhere
+        much less obvious than here.
+        """
+        path = tmp_path / "short.csv"
+        path.write_text("t,TR\n0.0,480.0\n1.0\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="supplies no value for"):
+            with CsvSource(path) as source:
+                list(source)
+
+    def test_the_truncation_message_names_the_line_and_column(
+        self, tmp_path
+    ) -> None:
+        """So a long file is fixable without bisecting it by hand."""
+        path = tmp_path / "short.csv"
+        path.write_text("t,TR\n0.0,480.0\n1.0\n", encoding="utf-8")
+        with pytest.raises(ValueError) as info:
+            with CsvSource(path) as source:
+                list(source)
+        assert "line 3" in str(info.value)
+        assert "'TR'" in str(info.value)
+
+    def test_extra_fields_are_rejected(self, tmp_path) -> None:
+        """They would otherwise land under a None context key.
+
+        csv.DictReader collects fields past the header under its restkey,
+        which defaults to None. A None key in the context breaks anything
+        that sorts the keys -- the HDF5 reporter, for one -- and it was only
+        skipped by accident when time_column happened to be None too.
+        """
+        path = tmp_path / "extra.csv"
+        path.write_text(
+            "t,TR\n0.0,480.0\n1.0,481.0,999,888\n", encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="has 4 fields but the header"):
+            with CsvSource(path, time_column="t") as source:
+                list(source)
+
+    def test_a_malformed_first_row_is_caught_at_construction(
+        self, tmp_path
+    ) -> None:
+        """A consequence of reading one row ahead, and a useful one.
+
+        The step size is forward-differenced, so a row is held until the
+        next one is known. A bad row is therefore reported one read earlier
+        than it is returned -- and a bad *first* row before the source is
+        even usable.
+        """
+        path = tmp_path / "bad_first.csv"
+        path.write_text("t,TR\n0.0,480.0,999\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="fields but the header"):
+            CsvSource(path, time_column="t")
+
+    def test_no_none_key_can_reach_the_context(self, tmp_path) -> None:
+        """The property the rejection protects, checked directly."""
+        path = tmp_path / "ragged.csv"
+        path.write_text("t,TR\n0.0,480.0\n1.0,481.0\n", encoding="utf-8")
+        with CsvSource(path, time_column="t") as source:
+            for row in source:
+                assert None not in row
+                assert all(isinstance(key, str) for key in row)
+
+    def test_a_well_formed_file_is_unaffected(self, tmp_path) -> None:
+        """The checks must not reject ordinary input."""
+        path = tmp_path / "fine.csv"
+        path.write_text(PLANT_CSV, encoding="utf-8")
+        with CsvSource(path, time_column="t") as source:
+            assert len(list(source)) == 4
+
+
+class TestSnapshotDepth:
+    """The copy has to be deep enough to keep its promise."""
+
+    def test_a_nested_container_does_not_leak(self) -> None:
+        """One level is not enough.
+
+        dict.copy() and list.copy() copy the container and share what is
+        inside it, so a nested value still leaks -- and the promise made is
+        that a producer cannot rewrite history behind the reporter.
+        """
+        history = MemoryReporter()
+        nested = {"inner": [1.0, 2.0]}
+        history.report({"blob": nested})
+        nested["inner"][0] = 99.0
+        assert history.series("blob")[0]["inner"][0] == pytest.approx(1.0)
+
+    def test_a_nested_list_does_not_leak(self) -> None:
+        """The same, one container down."""
+        history = MemoryReporter()
+        rows = [[1.0], [2.0]]
+        history.report({"rows": rows})
+        rows[0][0] = 99.0
+        assert history.series("rows")[0][0][0] == pytest.approx(1.0)
+
+    def test_arrays_are_still_copied(self) -> None:
+        """The original hazard, which must not regress."""
+        buffer = np.zeros(3)
+        history = MemoryReporter()
+        for step in range(3):
+            buffer[:] = step
+            history.report({"flux": buffer})
+        assert history.series("flux")[0] == pytest.approx([0.0, 0.0, 0.0])
+        assert history.series("flux")[2] == pytest.approx([2.0, 2.0, 2.0])
+
+    def test_selected_keys_are_filtered_before_copying(self) -> None:
+        """Copying a value about to be discarded is waste, and observable."""
+
+        class Loud:
+            """Records every copy made of it."""
+
+            def __init__(self):
+                self.copies = 0
+
+            def __deepcopy__(self, memo):
+                self.copies += 1
+                return self
+
+        skipped = Loud()
+        history = MemoryReporter(keys={"power"})
+        history.report({"power": 1.0, "huge": skipped})
+        assert history.history[0] == {"power": 1.0}
+        assert skipped.copies == 0

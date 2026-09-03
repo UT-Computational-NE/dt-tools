@@ -16,6 +16,14 @@ from typing import Any
 
 __all__ = ["CsvSource", "SocketSource", "Source"]
 
+#: Fields past the end of the header. DictReader's default restkey is None,
+#: which would enter the context as a key; a sentinel makes the row detectable.
+_EXTRA_FIELDS = "\x00dt_tools_extra_fields"
+
+#: Fields the header names but the row omits. Default restval is None, which
+#: would enter the context as a value.
+_MISSING_FIELD = "\x00dt_tools_missing_field"
+
 
 def _maybe_float(text: str) -> Any:
     """Convert a field to a float where it is one, leaving anything else.
@@ -88,6 +96,13 @@ class CsvSource(Source):
     it just covered.  The final row reuses the interval before it, since there
     is nothing after it to measure.
 
+    One row is always held in hand, so a malformed row is reported one read
+    before it would have been returned, and a malformed first row at
+    construction.
+
+    A row that does not match the header is rejected: extra fields would
+    arrive under a ``None`` context key, and a short row as ``None`` values.
+
     Example:
         >>> source = CsvSource(
         ...     "2026_03_17.csv",
@@ -124,12 +139,15 @@ class CsvSource(Source):
         self.dt_key = dt_key
         self.only_mapped = bool(only_mapped)
 
-        # Held open for the life of the source and closed in close(); a
-        # `with` here would shut the file before the first read.
+        # Held open for the life of the source; a `with` would shut it before
+        # the first read. utf-8-sig strips a spreadsheet's byte-order mark,
+        # which under plain utf-8 becomes part of the first column's name.
         self._handle = self.path.open(  # pylint: disable=consider-using-with
-            newline="", encoding="utf-8"
+            newline="", encoding="utf-8-sig"
         )
-        self._reader = csv.DictReader(self._handle)
+        self._reader = csv.DictReader(
+            self._handle, restkey=_EXTRA_FIELDS, restval=_MISSING_FIELD
+        )
         if self._reader.fieldnames is None:
             self.close()
             raise ValueError(f"{self.path}: the file is empty, so it has no header")
@@ -149,8 +167,33 @@ class CsvSource(Source):
         return list(self._reader.fieldnames or [])
 
     def _next_row(self) -> dict[str, Any] | None:
-        """Read one raw row, or None at end of file."""
+        """Read one raw row, or None at end of file.
+
+        Returns:
+            The row with numeric fields converted, or None at end of file.
+
+        Raises:
+            ValueError: If the row does not match the header.
+        """
         for row in self._reader:
+            line = self._reader.line_num
+            if _EXTRA_FIELDS in row:
+                extra = row[_EXTRA_FIELDS]
+                raise ValueError(
+                    f"{self.path}: line {line} has "
+                    f"{len(self.columns) + len(extra)} fields but the header "
+                    f"names {len(self.columns)}; the extra values are "
+                    f"{extra!r}"
+                )
+            short = sorted(
+                name for name, value in row.items()
+                if value == _MISSING_FIELD
+            )
+            if short:
+                raise ValueError(
+                    f"{self.path}: line {line} supplies no value for "
+                    f"{short}; the file may be truncated"
+                )
             return {name: _maybe_float(value) for name, value in row.items()}
         return None
 
@@ -224,21 +267,14 @@ class CsvSource(Source):
 class SocketSource(Source):
     """Reads a step's inputs from a socket.  **Not implemented.**
 
-    The shape is fixed here so that the rest of the package can be written
-    against it, but the wire format is not decided: the plant side may end up
-    speaking line-delimited JSON over the TCP port that
-    ``dt_config.BACKEND_PORT`` names, or ZeroMQ over the controller ports, and
-    the choice determines the dependency as well as the framing.
-
-    Implementing it means :meth:`read` returning one sample's inputs, and
-    deciding three things this stub deliberately leaves open: what happens
-    when no sample has arrived yet (block, or return the last one), how a
-    stale reading is detected, and what a dropped connection does.  None of
-    those have a right answer independent of the plant.
+    The shape is fixed so the rest of the package can be written against it,
+    but the wire format is undecided -- and it determines the dependency as
+    well as the framing.  Three things it leaves open: whether a read blocks
+    when no sample has arrived, how staleness is detected, and what a dropped
+    connection does.
 
     Until then, poll in your own loop and pass the readings to
-    :meth:`~dt_tools.core.twin.Twin.step`, which is what
-    ``examples/03_triga_rom/run.py`` does.
+    :meth:`~dt_tools.core.twin.Twin.step`.
 
     Args:
         host: Address to read from.
