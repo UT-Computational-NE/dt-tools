@@ -14,6 +14,12 @@ from dt_tools.components.bateman import (
     Nuclide,
     Transition,
 )
+from dt_tools.components.control import (
+    ControlSearch,
+    SearchDidNotConvergeError,
+    TargetUnreachableError,
+    solve_scalar,
+)
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     DelayedNeutronData,
@@ -73,6 +79,7 @@ __all__ = [
     "ChainBatemanComponent",
     "Constant",
     "ControlRod",
+    "ControlSearch",
     "CrossSection",
     "DecayChain",
     "DelayedNeutronData",
@@ -97,8 +104,10 @@ __all__ = [
     "ReactivityFeedback",
     "ReactivitySum",
     "RodBank",
+    "SearchDidNotConvergeError",
     "StepTooLargeError",
     "SubcriticalRequiredError",
+    "TargetUnreachableError",
     "ThermalConvergenceError",
     "Transition",
     "U235_THERMAL_6GROUP",
@@ -106,6 +115,7 @@ __all__ = [
     "as_parameter",
     "in_dollars",
     "samarium_chain",
+    "solve_scalar",
     "triga_clad",
     "triga_fuel",
     "triga_pin",

@@ -178,6 +178,37 @@ twin.add(Estimator("power_filter", ScalarKalman("power_rom"),
 So a recursion is written once and gets both roles. There is no parallel
 hierarchy of estimator classes to keep in step, and a new filter needs no
 extra work to serve as a component.
+## Solving backwards
+
+The forward question is "given these rod positions, what is *k*". The
+operational one is usually the reverse — **what position makes the core
+critical?** `ControlSearch` turns a *knob* it writes until a *gauge* read back
+from the model reaches a target:
+
+```python
+ControlSearch(
+    "critical_position",
+    knob_key="rod_position", gauge_key="k_eff", target=1.0,
+    bounds=(0.0, 960.0), model=core,        # `core` is a Twin
+)
+```
+
+Nothing about it mentions rods — the same shape finds the buckling that makes
+a configuration critical, or the flow that holds a clad temperature.
+
+This works only because of a contract already enforced elsewhere: `Twin.run()`
+does not advance component state and `execute` must be repeatable, so the
+dozen-odd trial evaluations a solve needs leave nothing behind. The model being
+searched can be built from the very same component instances the outer twin
+steps.
+
+Like every stateful component here it is two-phase — `execute` publishes the
+committed position, `finalize_step` re-solves once per step — which keeps a
+search out of the loop it sits beside, at the cost of one step of lag.
+
+A target the knob cannot reach is a normal state, not an error: rods fully
+withdrawn and still subcritical really happens. The knob then holds at that
+bound and an optional flag says so.
 
 ## Streams
 
@@ -229,7 +260,10 @@ it names what to do about it:
 | `MissingFinalizeKeysError` | a `finalizes_from` key the step never produces |
 | `ConvergenceError` | a coupled group that did not converge, with the worst key and the tolerances in force |
 | `FilterKeyError` | a filtered key nothing provides or seeds — a silent no-op otherwise |
-| `FilterCollisionError` | a filter diagnostic that would overwrite a component's output |
+| `FilterCollisionError` | a filter diagnostic that would overwrite a component's output, a seeded input, or another filter's |
+| `FilterReuseError` | one filter object registered in place and also owned by an `Estimator`, so advanced twice |
+| `SearchDidNotConvergeError` | a control search whose bracket would not close, usually a noisy gauge |
+| `TargetUnreachableError` | a strict control search whose target is outside the knob's range |
 
 ## Examples
 
