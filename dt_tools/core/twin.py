@@ -17,6 +17,12 @@ from typing import Any
 
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
+from dt_tools.core.filters import (
+    Filter,
+    FilterCollisionError,
+    FilterKeyError,
+    FilterReuseError,
+)
 from dt_tools.core.resolve import (
     ConvergenceError,
     CoupledGroup,
@@ -168,6 +174,8 @@ class Twin:
         tolerance: Deprecated.  Setting it is equivalent to
             ``atol=tolerance, rtol=0`` -- a purely absolute test, which
             cannot converge a key whose magnitude far exceeds it.
+        filters: Signal conditioners applied in place.  See
+            :mod:`dt_tools.core.filters`.
 
     Example:
         >>> twin = Twin()
@@ -184,6 +192,7 @@ class Twin:
     atol: float = 1e-9
     rtol: float = 1e-8
     tolerance: float | None = None
+    filters: list[Filter] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Validate the iteration and convergence settings.
@@ -262,6 +271,31 @@ class Twin:
         self.components.extend(components)
         return self
 
+    def add_filter(self, filter_: Filter) -> "Twin":
+        """Register a signal conditioner.
+
+        Where it runs is inferred from the key: a seeded input is
+        conditioned before the plan, and a computed key is conditioned
+        wherever it is computed -- including on every sweep of a coupled
+        group, so the group converges on the filtered value.  See
+        :mod:`dt_tools.core.filters`.
+
+        Conditioning happens in :meth:`run` as well as :meth:`step`,
+        because a filter is part of the model -- it changes the fixed point
+        a coupled group settles on, so a ``run`` that skipped it would not
+        be evaluating the model that was built.  Only :meth:`step`
+        *advances* a filter, which is what keeps ``run`` free of side
+        effects.
+
+        Args:
+            filter_: The filter to add.
+
+        Returns:
+            Self for method chaining.
+        """
+        self.filters.append(filter_)
+        return self
+
     def set_initial(self, key: str, value: Any) -> "Twin":
         """Set an initial value in the context.
 
@@ -311,23 +345,47 @@ class Twin:
             ConvergenceError: If a coupled group does not converge.
         """
         # Create context with initial data
+        self._check_filters(inputs)
+        ctx = self._seed(inputs)
+        for conditioner in self.seeded_filters():
+            conditioner.apply_to(ctx)
+        self._execute(ctx)
+        return ctx
+
+    def _seed(self, inputs: dict[str, Any] | None) -> Context:
+        """Build a fresh context from the initial data and the inputs.
+
+        Args:
+            inputs: Per-call inputs, which win over the initial data.
+
+        Returns:
+            The seeded context.
+        """
         ctx = Context()
         ctx.update(self.initial_data)
         if inputs:
             ctx.update(inputs)
+        return ctx
 
-        # Resolve execution order
+    def _execute(self, ctx: Context) -> None:
+        """Resolve the plan and run it against *ctx*.
+
+        Args:
+            ctx: The seeded context, modified in place.
+
+        Raises:
+            ResolutionError: If dependency resolution fails.
+            ConvergenceError: If a coupled group does not converge.
+        """
         resolver = DependencyResolver(initial_keys=ctx.keys())
-        execution_order = resolver.resolve(self.components)
-
-        # Execute components in order
-        for step in execution_order:
+        conditioners = self._filters_by_provider()
+        for step in resolver.resolve(self.components):
             if isinstance(step, CoupledGroup):
-                self._iterate_coupled_group(step, ctx)
+                self._iterate_coupled_group(step, ctx, conditioners)
             else:
                 step.execute(ctx)
-
-        return ctx
+                for conditioner in conditioners.get(step.name, ()):
+                    conditioner.apply_to(ctx)
 
     def step(self, inputs: dict[str, Any] | None = None) -> Context:
         """Run one time step: execute the plan, then advance component state.
@@ -352,8 +410,105 @@ class Twin:
             ConvergenceError: If a coupled group does not converge.
         """
         ctx = self.run(inputs)
+        for conditioner in self.filters:
+            conditioner.commit_step()
         self._finalize(ctx)
         return ctx
+
+    def seeded_filters(self) -> list[Filter]:
+        """Filters on keys nothing provides, conditioned before the plan.
+
+        A seeded input is what the plan is about to consume, so the only
+        useful moment is before it runs.
+
+        Returns:
+            The filters, in registration order.
+        """
+        provided = {key for c in self.components for key in c.provides}
+        return [f for f in self.filters if f.key not in provided]
+
+    def _filters_by_provider(self) -> dict[str, list[Filter]]:
+        """Filters on computed keys, indexed by the component that writes them.
+
+        A computed key is conditioned where it is computed, immediately after
+        its producer, so whatever reads it next reads the conditioned value.
+        Inside a coupled group that means every sweep, which is what lets the
+        group converge on the filtered value instead of having it smoothed
+        afterwards.
+
+        Returns:
+            Component name to the filters applied after it, in registration
+            order.  Empty when no filters are registered.
+        """
+        if not self.filters:
+            return {}
+        provider = {
+            key: c.name for c in self.components for key in c.provides
+        }
+        by_provider: dict[str, list[Filter]] = {}
+        for conditioner in self.filters:
+            name = provider.get(conditioner.key)
+            if name is not None:
+                by_provider.setdefault(name, []).append(conditioner)
+        return by_provider
+
+    def _check_filters(self, inputs: dict[str, Any] | None = None) -> None:
+        """Check every filter has something to condition, at the right time.
+
+        Args:
+            inputs: Per-call inputs, which count as seeded keys.
+
+        Raises:
+            FilterKeyError: If a filtered key is neither seeded nor provided,
+                which would make the filter a silent no-op.
+            FilterCollisionError: If a filter's diagnostics would overwrite
+                a component's output, a seeded input, or another filter's
+                diagnostics.
+            FilterReuseError: If one filter object is both registered here
+                and owned by a component, which would advance it twice.
+        """
+        if not self.filters:
+            return
+
+        provider = {
+            key: c.name for c in self.components for key in c.provides
+        }
+        seeded = set(self.initial_data)
+        if inputs:
+            seeded |= set(inputs)
+
+        # A component that owns a filter -- an Estimator -- advances it
+        # itself, so the twin must not advance it as well.  Duck-typed, to
+        # keep the runner from needing to know the component's type.
+        owners = {
+            id(getattr(c, "conditioner", None)): c.name for c in self.components
+        }
+
+        claimed: dict[str, str] = {}
+        for conditioner in self.filters:
+            key = conditioner.key
+            if key not in provider and key not in seeded:
+                raise FilterKeyError(key)
+
+            owner = owners.get(id(conditioner))
+            if owner is not None:
+                raise FilterReuseError(key, owner)
+
+            for diagnostic in sorted(conditioner.diagnostic_keys):
+                if diagnostic in provider:
+                    raise FilterCollisionError(
+                        diagnostic, f"component {provider[diagnostic]!r}"
+                    )
+                if diagnostic in seeded:
+                    raise FilterCollisionError(
+                        diagnostic, "the seeded inputs"
+                    )
+                if diagnostic in claimed:
+                    raise FilterCollisionError(
+                        diagnostic,
+                        f"the filter on {claimed[diagnostic]!r}",
+                    )
+                claimed[diagnostic] = key
 
     def _finalize(self, ctx: Context) -> None:
         """Call finalize_step on every component with a read-only context.
@@ -367,13 +522,23 @@ class Twin:
             component.finalize_step(view)
 
     def _iterate_coupled_group(
-        self, group: CoupledGroup, ctx: Context
+        self,
+        group: CoupledGroup,
+        ctx: Context,
+        conditioners: dict[str, list[Filter]] | None = None,
     ) -> None:
         """Iterate a coupled group until convergence (Gauss-Seidel).
 
         Each iteration executes every component in the group sequentially,
         using the latest context values (Gauss-Seidel).  After each full
         sweep the feedback keys are tested against ``atol``/``rtol``.
+
+        A filter on a key produced inside the group is applied immediately
+        after its producer, on every sweep, so the group converges on the
+        *filtered* value rather than smoothing it afterwards.  That is only
+        sound because :meth:`~dt_tools.core.filters.Filter.estimate` does not
+        advance the filter: the map being iterated stays fixed for the whole
+        step, so a fixed point exists.
 
         Raises:
             ConvergenceError: If convergence is not achieved within
@@ -391,9 +556,13 @@ class Twin:
             # Snapshot feedback-key values before the sweep
             old_values = {key: ctx[key] for key in group.feedback_keys}
 
-            # Execute every component in internal order
+            # Execute every component in internal order, conditioning each
+            # one's outputs before the next component reads them.
             for component in group.components:
                 component.execute(ctx)
+                if conditioners:
+                    for conditioner in conditioners.get(component.name, ()):
+                        conditioner.apply_to(ctx)
 
             # Snapshot feedback-key values after the sweep
             new_values = {key: ctx[key] for key in group.feedback_keys}
@@ -429,6 +598,8 @@ class Twin:
         Raises:
             ResolutionError: If dependency resolution fails.
         """
+        self._check_filters(inputs)
+
         initial_keys = set(self.initial_data.keys())
         if inputs:
             initial_keys |= set(inputs.keys())
@@ -444,6 +615,7 @@ class Twin:
         """
         self.components.clear()
         self.initial_data.clear()
+        self.filters.clear()
         return self
 
     def print_graph(self, inputs: dict[str, Any] | None = None, **kwargs: Any) -> Any:

@@ -2,6 +2,15 @@
 
 from dt_tools.core.context import Context
 from dt_tools.core.component import Component
+from dt_tools.core.filters import (
+    Estimator,
+    Filter,
+    FilterCollisionError,
+    FilterError,
+    FilterKeyError,
+    FilterReuseError,
+    ScalarKalman,
+)
 from dt_tools.core.resolve import (
     CollisionError,
     ConvergenceError,
@@ -22,10 +31,17 @@ __all__ = [
     "ConvergenceError",
     "CoupledGroup",
     "DependencyResolver",
+    "Estimator",
+    "Filter",
+    "FilterCollisionError",
+    "FilterError",
+    "FilterKeyError",
+    "FilterReuseError",
     "MissingFinalizeKeysError",
     "MissingInitialGuessError",
     "MissingKeysError",
     "ResolutionError",
+    "ScalarKalman",
     "Twin",
     "plot_graph",
     "print_graph",

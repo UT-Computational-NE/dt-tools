@@ -120,6 +120,65 @@ The resolver still checks those keys are produced somewhere in the step, so
 an unsatisfiable finalize read fails at resolve time rather than quietly
 reading a stale value.
 
+## Filtering a noisy signal
+
+A measured rod position is noisy, and so is a power reconstructed by a
+reduced-order model. A `Filter` conditions one context key **in place** — it
+writes back under the key it read, so nothing downstream has to know, and the
+context never carries a `power` beside a `power_raw`:
+
+```python
+twin.add_filter(ScalarKalman("detector", measurement_variance=4.0))
+```
+
+A filter is not a component. It has no `requires` or `provides`, never appears
+in the graph, and so can neither create a cycle nor cut one.
+
+**Where it runs is inferred, not chosen.** A key nothing provides is a seeded
+input, conditioned before the plan. A key a component provides is conditioned
+*where it is produced* — immediately after its producer, so whatever reads it
+next reads the conditioned value. There is no `pre=`/`post=` argument to get
+wrong.
+
+That includes a key produced *and consumed* inside a cycle, which is the case
+that matters: a noisy reconstructed power that a thermal solve reads and whose
+feedback returns to the power. It is conditioned on every sweep, so **the group
+converges on the filtered value.**
+
+This works because conditioning is split from advancing, exactly as a
+component's `execute` is split from its `finalize_step`:
+
+| | |
+|---|---|
+| `estimate(value, ctx)` | conditions; pure, may run once per sweep |
+| `commit(value)` | folds the converged measurement in, once per step |
+
+Freezing the filter for the duration of the step is what makes a fixed point
+exist — and with the usual settings the filtered loop converges *faster*,
+since a gain below one damps the feedback like under-relaxation. Advancing per
+sweep instead fails twice: the group barely converges, and the filter stops
+filtering, because fed one measurement repeatedly it converges onto it.
+
+One caveat for a filter used in place inside a cycle: the gain the loop sees is
+`P'H/(H²P' + R)`, which is below one at the default `observation = 1` but
+exceeds it for small `H` with a small `measurement_variance`, amplifying the
+feedback instead of damping it.
+
+A filter is a stateful transform of one value, and nothing about it says
+*where* that happens. `add_filter` conditions a key in place, inside the loop.
+Handing **the same object** to an `Estimator` — a component — applies it at
+finalize instead, which *removes* the cycle rather than converging inside it,
+at the cost of one step of lag:
+
+```python
+twin.add(Estimator("power_filter", ScalarKalman("power_rom"),
+                   estimate_key="power"))
+```
+
+So a recursion is written once and gets both roles. There is no parallel
+hierarchy of estimator classes to keep in step, and a new filter needs no
+extra work to serve as a component.
+
 ## Errors
 
 Everything the resolver rejects, it rejects before executing anything, and
@@ -132,6 +191,8 @@ it names what to do about it:
 | `MissingInitialGuessError` | a feedback key with no initial value |
 | `MissingFinalizeKeysError` | a `finalizes_from` key the step never produces |
 | `ConvergenceError` | a coupled group that did not converge, with the worst key and the tolerances in force |
+| `FilterKeyError` | a filtered key nothing provides or seeds — a silent no-op otherwise |
+| `FilterCollisionError` | a filter diagnostic that would overwrite a component's output |
 
 ## Examples
 
