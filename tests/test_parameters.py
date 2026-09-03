@@ -40,10 +40,17 @@ class TestConstant:
         with pytest.raises(ValueError, match="at least one entry"):
             Constant([])
 
-    def test_two_dimensional_rejected(self) -> None:
-        """A parameter is a scalar or a vector, not a matrix."""
-        with pytest.raises(ValueError, match="scalar or a vector"):
-            Constant([[1.0, 2.0], [3.0, 4.0]])
+    def test_empty_matrix_rejected(self) -> None:
+        """Emptiness is the only shape complaint left."""
+        with pytest.raises(ValueError, match="at least one entry"):
+            Constant(np.zeros((0, 3)))
+
+    def test_matrix_returns_an_array(self) -> None:
+        """A group-to-group scattering matrix is G x G, not a vector."""
+        parameter = Constant([[0.50, 0.00], [0.02, 1.10]])
+        value = parameter({})
+        assert value.shape == (2, 2)
+        assert value.ravel() == pytest.approx([0.50, 0.00, 0.02, 1.10])
 
 
 class TestInterpolated:
@@ -91,7 +98,8 @@ class TestInterpolated:
             ([], [], "table is empty"),
             ([0.0, 1.0, 2.0], [1.0, 2.0], "3 points but 2 values"),
             ([1.0, 0.0], [1.0, 2.0], "strictly increasing"),
-            ([0.0, 1.0], [[[1.0]], [[2.0]]], "one value or one vector"),
+            ([0.0, 1.0], 5.0, "indexed by point"),
+            ([0.0, 1.0], np.zeros((2, 0)), "no values"),
         ],
     )
     def test_bad_tables_rejected(self, points, values, match) -> None:
@@ -199,3 +207,27 @@ class TestCheckHook:
         # Reaching the hook directly is the point of the test.
         check = Parameter._check  # pylint: disable=protected-access
         assert check(Constant(1.0), -7.0) == pytest.approx(-7.0)
+
+
+class TestRepr:
+    """Every parameter says what it is, including its shape."""
+
+    def test_constant(self) -> None:
+        """The value itself."""
+        assert "4.6e-05" in repr(Constant(4.6e-5))
+
+    def test_interpolated_reports_the_trailing_shape(self) -> None:
+        """So a matrix table is distinguishable from a vector one."""
+        scalar = repr(Interpolated("burnup", [0.0, 30.0], [1.0, 2.0]))
+        assert "2 points," in scalar
+        vector = repr(Interpolated("burnup", [0.0, 30.0], [[1.0, 2.0]] * 2))
+        assert "2 points x 2," in vector
+        matrix = repr(
+            Interpolated("burnup", [0.0, 30.0], np.zeros((2, 3, 3)))
+        )
+        assert "2 points x 3 x 3," in matrix
+
+    def test_function_reports_its_dependencies(self) -> None:
+        """The keys are the interesting part of a callable."""
+        text = repr(Function(lambda ctx: 1.0, depends_on={"b", "a"}))
+        assert "['a', 'b']" in text
