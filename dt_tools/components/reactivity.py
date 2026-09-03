@@ -55,7 +55,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Union
 
 from dt_tools.components.parameters import (
-    FromKey,
     Parameter,
     ParameterLike,
     as_parameter,
@@ -197,6 +196,7 @@ class RodBank(Component):
     function of them and safe to repeat within a coupled group.
 
     Example:
+        >>> from dt_tools.components import FromKey
         >>> bank = RodBank(
         ...     [ControlRod("TR", in_dollars(tr_curve, 0.0070)),
         ...      ControlRod("RR", in_dollars(rr_curve, 0.0070))],
