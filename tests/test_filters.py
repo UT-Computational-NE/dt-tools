@@ -16,10 +16,11 @@ from dt_tools import (
     Filter,
     FilterCollisionError,
     FilterKeyError,
+    FilterReuseError,
     ScalarKalman,
     Twin,
 )
-from dt_tools.core.resolve import CoupledGroup
+from dt_tools.core.resolve import ConvergenceError, CoupledGroup
 
 
 class Doubler(Component):
@@ -52,6 +53,17 @@ class Terminal(Component):
 
     def finalize_step(self, ctx) -> None:
         self.finalized.append(ctx["power"])
+
+
+class Producer(Component):
+    """Publishes a key nothing consumes, for registration tests."""
+
+    name = "producer"
+    requires = set()
+    provides = {"z"}
+
+    def execute(self, ctx) -> None:
+        ctx["z"] = 10.0
 
 
 class Rom(Component):
@@ -311,14 +323,56 @@ class TestOrderingWithinAStep:
             ctx = twin.step({"tc": 300.0 + rng.gauss(0.0, 5.0)})
         assert terminal.finalized[-1] == pytest.approx(ctx["power"])
 
-    def test_run_does_not_filter(self) -> None:
-        """A filter carries state, and run promises not to advance any."""
-        kalman = ScalarKalman("tc")
+    def test_run_conditions_but_does_not_advance(self) -> None:
+        """A filter is part of the model, so run must apply it.
+
+        A run that skipped conditioning would not be evaluating the model
+        that was built -- an in-loop filter changes the fixed point a group
+        settles on. What run must not do is *advance* the filter, and that
+        holds because estimate() is pure.
+        """
+        kalman = ScalarKalman("tc", measurement_variance=0.5)
         twin = Twin().add(Doubler()).add_filter(kalman)
-        ctx = twin.run({"tc": 999.0})
-        assert ctx["tc"] == 999.0
-        assert kalman.innovation == 0.0
-        assert "tc_variance" not in ctx
+        twin.step({"tc": 300.0})            # commit an estimate of 300
+        committed = kalman.variance
+
+        ctx = twin.run({"tc": 900.0})
+        assert ctx["tc"] != 900.0           # conditioned
+        assert 300.0 < ctx["tc"] < 900.0    # towards the measurement
+        assert kalman.variance == committed  # but not advanced
+
+    def test_run_conditions_a_computed_key_too(self) -> None:
+        """The asymmetry this replaces: seeded conditioned, computed not.
+
+        An earlier revision applied only the seeded pass in run(), so a run
+        returned a context where inputs were conditioned and results were
+        raw. The test that was supposed to catch that used a seeded key, so
+        it passed while the computed case did the opposite.
+        """
+
+        class Jumps(Component):
+            """Emits 100, then 200 once a step has been taken."""
+
+            name = "jumps"
+            requires = set()
+            provides = {"power"}
+
+            def __init__(self):
+                self.value = 100.0
+
+            def execute(self, ctx):
+                ctx["power"] = self.value
+
+            def finalize_step(self, ctx):
+                self.value = 200.0
+
+        kalman = ScalarKalman("power", measurement_variance=0.5)
+        twin = Twin().add(Jumps()).add_filter(kalman)
+        twin.step({})
+        committed = kalman.variance
+        ctx = twin.run({})
+        assert ctx["power"] != pytest.approx(200.0)
+        assert kalman.variance == committed
 
     def test_filters_do_not_disturb_a_coupled_group(self) -> None:
         """Both passes are outside the loop, so the fixed point is unmoved."""
@@ -431,7 +485,7 @@ class TestWiringErrors:
         with pytest.raises(FilterCollisionError) as info:
             twin.step({"tc": 1.0})
         assert info.value.key == "tc_variance"
-        assert info.value.provider == "clash"
+        assert "clash" in info.value.owner
 
     def test_validate_reports_the_same_errors(self) -> None:
         """Caught before anything runs, like every other wiring mistake."""
@@ -869,3 +923,147 @@ class TestFilteringInsideALoop:
         ctx = twin.step({})
         assert ctx["power"] == pytest.approx(5.0e5)
         assert conduction.seen[-1] == pytest.approx(5.0e5)
+
+
+class TestRegistrationHazards:
+    """Silent overwrites and double advances, made loud."""
+
+    def test_one_filter_in_two_roles_is_rejected(self) -> None:
+        """It would be advanced twice per step, halving its time constant.
+
+        Caught by identity, so two separate instances of the same class are
+        fine -- it is sharing one object's state between roles that means
+        nothing.
+        """
+
+        class Counting(Filter):
+            """Stateful with no diagnostics, so no collision to trip on."""
+
+            def __init__(self, key):
+                super().__init__(key)
+                self.commits = 0
+
+            def estimate(self, value, ctx):
+                return value
+
+            def commit(self, value):
+                self.commits += 1
+
+        shared = Counting("z")
+        twin = (
+            Twin().add(Producer())
+            .add(Estimator("est", shared, estimate_key="x"))
+            .add_filter(shared)
+        )
+        with pytest.raises(FilterReuseError) as info:
+            twin.step({})
+        assert info.value.key == "z"
+        assert info.value.component == "est"
+        assert shared.commits == 0
+
+    def test_two_instances_in_the_two_roles_are_fine(self) -> None:
+        """The legitimate shape, which the identity check must not forbid."""
+        twin = (
+            Twin().add(Producer())
+            .add(Estimator("est", ScalarKalman("z"), estimate_key="x"))
+            .add_filter(ScalarKalman("z"))
+        )
+        with pytest.raises(FilterCollisionError):
+            twin.step({})   # their diagnostics collide, which is a real clash
+
+    def test_two_instances_with_distinct_diagnostics_coexist(self) -> None:
+        """Distinct names, so nothing overwrites anything."""
+
+        class Quiet(Filter):
+            """No diagnostics at all."""
+
+            def estimate(self, value, ctx):
+                return value
+
+        twin = (
+            Twin().add(Producer())
+            .add(Estimator("est", Quiet("z"), estimate_key="x"))
+            .add_filter(Quiet("z"))
+        )
+        twin.step({})
+
+    def test_a_diagnostic_colliding_with_a_seeded_input_is_rejected(self) -> None:
+        """The check looked only at component outputs before."""
+        twin = (
+            Twin().add(Doubler())
+            .set_initial_data({"tc": 5.0, "tc_variance": 99.0})
+            .add_filter(ScalarKalman("tc"))
+        )
+        with pytest.raises(FilterCollisionError) as info:
+            twin.step({})
+        assert info.value.key == "tc_variance"
+        assert "seeded inputs" in info.value.owner
+
+    def test_two_filters_sharing_a_diagnostic_are_rejected(self) -> None:
+        """Two Kalmans on one key name their diagnostics identically."""
+        twin = (
+            Twin().add(Doubler()).set_initial("tc", 5.0)
+            .add_filter(ScalarKalman("tc", measurement_variance=0.1))
+            .add_filter(ScalarKalman("tc", measurement_variance=100.0))
+        )
+        with pytest.raises(FilterCollisionError) as info:
+            twin.step({})
+        assert "the filter on 'tc'" in info.value.owner
+
+    def test_stateless_filters_still_compose_on_one_key(self) -> None:
+        """Chaining a clamp and a scale is legitimate and must stay so."""
+
+        class Add(Filter):
+            """Adds a constant, publishing nothing."""
+
+            def __init__(self, key, amount):
+                super().__init__(key)
+                self.amount = amount
+
+            def estimate(self, value, ctx):
+                return value + self.amount
+
+        twin = (
+            Twin().add(Doubler()).set_initial("tc", 5.0)
+            .add_filter(Add("tc", 1.0)).add_filter(Add("tc", 10.0))
+        )
+        assert twin.step({})["tc"] == pytest.approx(16.0)
+
+    def test_run_validates_filters_too(self) -> None:
+        """It applies them now, so it must check them."""
+        twin = Twin().add(Doubler()).add_filter(ScalarKalman("powr"))
+        with pytest.raises(FilterKeyError):
+            twin.run({"tc": 1.0})
+
+    def test_an_amplifying_filter_can_break_convergence(self) -> None:
+        """The documented caveat, pinned so the claim stays honest.
+
+        The gain the loop sees is P'H/(H^2 P' + R). At the default H = 1 it is
+        below one and damps. With H small and R small it exceeds one -- 9.1 at
+        H = 0.1, R = 1e-3 -- and amplifies, which can stop a group converging
+        that converged unaided.
+        """
+        amplifying = ScalarKalman(
+            "power", observation=0.1, measurement_variance=1e-3,
+            process_variance=1e-3,
+        )
+        amplifying.commit(1.0)
+        gain = amplifying.estimate(2.0, {}) - amplifying.estimate(1.0, {})
+        assert gain > 1.0
+
+        rom, conduction = NoisyRom(sigma=0.0), Conduction()
+        twin = (
+            Twin().add(rom).add(conduction).add(Doppler())
+            .set_initial_data({"rho": 0.0, "temp": 293.15})
+            .add_filter(amplifying)
+        )
+        with pytest.raises(ConvergenceError):
+            for _ in range(3):
+                twin.step({})
+
+    def test_the_default_observation_damps(self) -> None:
+        """The other side of the caveat: H = 1 is safe in place."""
+        damping = ScalarKalman("power", measurement_variance=0.5)
+        damping.commit(1.0)
+        gain = damping.estimate(2.0, {}) - damping.estimate(1.0, {})
+        assert 0.0 < gain < 1.0

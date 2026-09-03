@@ -21,6 +21,7 @@ from dt_tools.core.filters import (
     Filter,
     FilterCollisionError,
     FilterKeyError,
+    FilterReuseError,
 )
 from dt_tools.core.resolve import (
     ConvergenceError,
@@ -279,8 +280,12 @@ class Twin:
         group, so the group converges on the filtered value.  See
         :mod:`dt_tools.core.filters`.
 
-        Filters apply in :meth:`step` and not in :meth:`run`, because a
-        filter carries state.
+        Conditioning happens in :meth:`run` as well as :meth:`step`,
+        because a filter is part of the model -- it changes the fixed point
+        a coupled group settles on, so a ``run`` that skipped it would not
+        be evaluating the model that was built.  Only :meth:`step`
+        *advances* a filter, which is what keeps ``run`` free of side
+        effects.
 
         Args:
             filter_: The filter to add.
@@ -340,7 +345,10 @@ class Twin:
             ConvergenceError: If a coupled group does not converge.
         """
         # Create context with initial data
+        self._check_filters(inputs)
         ctx = self._seed(inputs)
+        for conditioner in self.seeded_filters():
+            conditioner.apply_to(ctx)
         self._execute(ctx)
         return ctx
 
@@ -401,11 +409,7 @@ class Twin:
             ResolutionError: If dependency resolution fails.
             ConvergenceError: If a coupled group does not converge.
         """
-        self._check_filters(inputs)
-        ctx = self._seed(inputs)
-        for conditioner in self.seeded_filters():
-            conditioner.apply_to(ctx)
-        self._execute(ctx)
+        ctx = self.run(inputs)
         for conditioner in self.filters:
             conditioner.commit_step()
         self._finalize(ctx)
@@ -457,8 +461,11 @@ class Twin:
         Raises:
             FilterKeyError: If a filtered key is neither seeded nor provided,
                 which would make the filter a silent no-op.
-            FilterCollisionError: If a filter's diagnostics would overwrite a
-                component's output.
+            FilterCollisionError: If a filter's diagnostics would overwrite
+                a component's output, a seeded input, or another filter's
+                diagnostics.
+            FilterReuseError: If one filter object is both registered here
+                and owned by a component, which would advance it twice.
         """
         if not self.filters:
             return
@@ -470,16 +477,38 @@ class Twin:
         if inputs:
             seeded |= set(inputs)
 
+        # A component that owns a filter -- an Estimator -- advances it
+        # itself, so the twin must not advance it as well.  Duck-typed, to
+        # keep the runner from needing to know the component's type.
+        owners = {
+            id(getattr(c, "conditioner", None)): c.name for c in self.components
+        }
+
+        claimed: dict[str, str] = {}
         for conditioner in self.filters:
             key = conditioner.key
             if key not in provider and key not in seeded:
                 raise FilterKeyError(key)
 
+            owner = owners.get(id(conditioner))
+            if owner is not None:
+                raise FilterReuseError(key, owner)
+
             for diagnostic in sorted(conditioner.diagnostic_keys):
                 if diagnostic in provider:
                     raise FilterCollisionError(
-                        diagnostic, provider[diagnostic]
+                        diagnostic, f"component {provider[diagnostic]!r}"
                     )
+                if diagnostic in seeded:
+                    raise FilterCollisionError(
+                        diagnostic, "the seeded inputs"
+                    )
+                if diagnostic in claimed:
+                    raise FilterCollisionError(
+                        diagnostic,
+                        f"the filter on {claimed[diagnostic]!r}",
+                    )
+                claimed[diagnostic] = key
 
     def _finalize(self, ctx: Context) -> None:
         """Call finalize_step on every component with a read-only context.

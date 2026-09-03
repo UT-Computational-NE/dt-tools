@@ -10,6 +10,7 @@ from dt_tools.core.filters import (
     FilterCollisionError,
     FilterError,
     FilterKeyError,
+    FilterReuseError,
     ScalarKalman,
 )
 from dt_tools.core.resolve import (
@@ -37,6 +38,7 @@ __all__ = [
     "FilterCollisionError",
     "FilterError",
     "FilterKeyError",
+    "FilterReuseError",
     "MissingFinalizeKeysError",
     "MissingInitialGuessError",
     "MissingKeysError",

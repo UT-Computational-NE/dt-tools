@@ -154,10 +154,15 @@ component's `execute` is split from its `finalize_step`:
 | `commit(value)` | folds the converged measurement in, once per step |
 
 Freezing the filter for the duration of the step is what makes a fixed point
-exist — and measurement shows the filtered loop converges *faster*, since a
-gain below one damps the feedback like under-relaxation. Advancing per sweep
-instead fails twice: the group barely converges, and the filter stops
+exist — and with the usual settings the filtered loop converges *faster*,
+since a gain below one damps the feedback like under-relaxation. Advancing per
+sweep instead fails twice: the group barely converges, and the filter stops
 filtering, because fed one measurement repeatedly it converges onto it.
+
+One caveat for a filter used in place inside a cycle: the gain the loop sees is
+`P'H/(H²P' + R)`, which is below one at the default `observation = 1` but
+exceeds it for small `H` with a small `measurement_variance`, amplifying the
+feedback instead of damping it.
 
 A filter is a stateful transform of one value, and nothing about it says
 *where* that happens. `add_filter` conditions a key in place, inside the loop.

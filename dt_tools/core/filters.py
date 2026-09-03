@@ -34,9 +34,15 @@ the better estimate -- which is why it is being filtered -- then advancing
 precursor inventories and xenon concentrations on the raw one would be
 incoherent, and the error would be carried forward forever.
 
-Filters run in :meth:`~dt_tools.core.twin.Twin.step` and **not** in
-:meth:`~dt_tools.core.twin.Twin.run`.  A filter carries state; advancing it is
-exactly the kind of thing ``run`` promises not to do.
+Conditioning happens in :meth:`~dt_tools.core.twin.Twin.run` as well as
+:meth:`~dt_tools.core.twin.Twin.step`.  A filter is part of the model now that
+it sits inside the loop -- it changes the fixed point a coupled group settles
+on -- so a ``run`` that skipped it would not be evaluating the model that was
+built.
+
+Only ``step`` *advances* a filter.  That is what keeps ``run`` free of side
+effects, and it is :meth:`Filter.estimate` being pure that makes the
+separation possible at all.
 
 Placement is inferred
 ---------------------
@@ -63,9 +69,18 @@ produced**, on every sweep, and the group converges on the filtered value.
 
 That works because :meth:`Filter.estimate` does not advance the filter.  The
 map the group iterates therefore stays fixed for the whole step, so a fixed
-point exists -- and measurement shows it converges *faster* than the
-unfiltered loop, because a filter with gain ``K < 1`` damps the feedback in
-the same way under-relaxation does.
+point exists -- and with the usual settings it converges *faster* than the
+unfiltered loop, because the filter's gain is below one and damps the feedback
+the way under-relaxation does.
+
+That last part is not guaranteed for every setting.  What the loop sees is
+``d(estimate)/dz``, which for a Kalman filter is ``K = P'H / (H^2 P' + R)``
+-- below one whenever the observation scaling ``H`` is one, but *above* it
+when ``H`` is small and the measurement variance is small with it: ``H = 0.1``
+with ``R = 1e-3`` gives 9.1, which amplifies rather than damps and can stop a
+loop converging that converged unaided.  A filter used in place inside a cycle
+should have a gain below one; a :class:`Estimator` is not exposed to this,
+since it takes itself out of the loop.
 
 Advancing the filter on every sweep instead fails twice over.  The group
 converges slowly or not at all, because the target moves as it is chased;
@@ -108,6 +123,7 @@ __all__ = [
     "FilterCollisionError",
     "FilterError",
     "FilterKeyError",
+    "FilterReuseError",
     "ScalarKalman",
 ]
 
@@ -137,24 +153,50 @@ class FilterKeyError(FilterError):
 
 
 class FilterCollisionError(FilterError):
-    """Raised when a filter's diagnostics would overwrite a component's output.
+    """Raised when a filter's diagnostics would overwrite something else.
 
-    Diagnostics are written straight into the context, so a name shared with
-    something a component provides would silently replace it -- and which one
-    survived would depend on whether the filter ran before or after the plan.
+    Diagnostics are written straight into the context, so a name already in
+    use is silently replaced -- and which value survives depends on ordering
+    nobody chose.
 
     Attributes:
         key: The diagnostic key that collides.
-        provider: Name of the component that also provides it.
+        owner: What else writes it: a component name, another filter, or the
+            seeded inputs.
     """
 
-    def __init__(self, key: str, provider: str) -> None:
+    def __init__(self, key: str, owner: str) -> None:
         self.key = key
-        self.provider = provider
+        self.owner = owner
         super().__init__(
-            f"filter diagnostic {key!r} is also provided by {provider!r}, so "
-            f"one would silently overwrite the other. Rename the filtered "
-            f"key, or the component's output."
+            f"filter diagnostic {key!r} is also written by {owner}, so one "
+            f"would silently overwrite the other. Rename the filtered key, "
+            f"or whatever else writes that name."
+        )
+
+
+class FilterReuseError(FilterError):
+    """Raised when one filter object is registered in two roles at once.
+
+    A filter added with :meth:`~dt_tools.core.twin.Twin.add_filter` is
+    advanced once per step by the twin; a filter wrapped in an
+    :class:`Estimator` is advanced by that component.  The same object in
+    both places is advanced **twice** per step, which silently halves its
+    time constant -- and the two roles condition different keys, so sharing
+    one filter's state between them means nothing anyway.
+
+    Attributes:
+        key: The key the filter conditions.
+        component: Name of the component that also owns it.
+    """
+
+    def __init__(self, key: str, component: str) -> None:
+        self.key = key
+        self.component = component
+        super().__init__(
+            f"the filter on {key!r} is registered with add_filter() and also "
+            f"owned by component {component!r}, so it would be advanced "
+            f"twice per step. Use two filter instances, or pick one role."
         )
 
 
@@ -297,10 +339,20 @@ class ScalarKalman(Filter):
 
     Args:
         key: The context key to condition.
-        process_variance: Q.
-        measurement_variance: R.
-        transition: F.
-        observation: H.
+        process_variance: Q, how much the truth is expected to move between
+            steps.  Larger tracks faster and smooths less.
+        measurement_variance: R, how noisy the measurement is.  Larger
+            smooths more and lags more.
+        transition: F, the state transition.  One for a quantity expected to
+            stay put between steps.
+        observation: H, the measurement scaling.  One when the measurement is
+            of the state itself.  **Leaving it at one matters for a filter
+            used in place inside a cycle**: the gain the loop sees is
+            ``P'H / (H^2 P' + R)``, which is below one at ``H = 1`` but
+            exceeds it for small *H* with a small *measurement_variance* --
+            9.1 at ``H = 0.1``, ``R = 1e-3`` -- and then amplifies the
+            feedback instead of damping it, which can stop a group
+            converging that converged unaided.
         initial_variance: P at the first sample.
 
     Raises:
