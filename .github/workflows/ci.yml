@@ -114,6 +114,15 @@ jobs:
               raise AssertionError(
                   "dt_tools.components imported without the physics extra"
               )
+
+          # The CSV source and the plain reporters are standard library only,
+          # so replaying a recorded run must not need any extra. Only the
+          # HDF5 reporter does, and it lives in its own module.
+          from dt_tools.io import CsvSource, MemoryReporter, Reporters, run
+          leaked = sorted(
+              m for m in ("numpy", "matplotlib", "networkx") if m in sys.modules
+          )
+          assert not leaked, f"importing dt_tools.io pulled in {leaked}"
           print(f"dt_tools {dt_tools.__version__} imports cleanly, no extras")
           PY
 

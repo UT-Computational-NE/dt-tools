@@ -1,0 +1,526 @@
+"""Tests for the input and output streams around a twin.
+
+Nothing here touches a network. The socket classes are placeholders and are
+tested as such; the CSV source and the reporters are exercised end to end
+through a real twin.
+"""
+
+import numpy as np
+import pytest
+
+from dt_tools import Component, Twin
+from dt_tools.io import (
+    CallbackReporter,
+    CsvSource,
+    MemoryReporter,
+    Reporter,
+    Reporters,
+    SocketReporter,
+    SocketSource,
+    run,
+)
+
+
+class Model(Component):
+    """A one-line twin: power from a rod position and a step size."""
+
+    name = "model"
+    requires = {"rod_TR", "dt"}
+    provides = {"power"}
+
+    def execute(self, ctx) -> None:
+        ctx["power"] = 1000.0 * ctx["rod_TR"] * ctx["dt"]
+
+
+PLANT_CSV = """t,TR,S1,Power
+0.0,480.0,480.0,1.00e5
+0.5,481.0,480.0,1.02e5
+1.0,482.0,480.0,1.05e5
+2.0,483.0,480.0,1.09e5
+"""
+
+
+@pytest.fixture(name="plant_csv")
+def plant_csv_fixture(tmp_path):
+    """A four-row recorded run with an uneven time base."""
+    path = tmp_path / "plant.csv"
+    path.write_text(PLANT_CSV, encoding="utf-8")
+    return path
+
+
+class Boom(Reporter):
+    """A reporter that always fails, to test isolation."""
+
+    def __init__(self, label="boom"):
+        self.label = label
+        self.closed = False
+
+    def report(self, state):
+        raise OSError(f"{self.label} report failed")
+
+    def close(self):
+        self.closed = True
+        raise OSError(f"{self.label} close failed")
+
+
+class TestCsvSource:
+    """Replaying a recorded run."""
+
+    def test_reads_every_row(self, plant_csv) -> None:
+        """Four rows in, four sets of inputs out."""
+        with CsvSource(plant_csv) as source:
+            rows = list(source)
+        assert len(rows) == 4
+        assert rows[0]["TR"] == pytest.approx(480.0)
+
+    def test_read_returns_none_when_exhausted(self, plant_csv) -> None:
+        """Which is how the runner knows to stop."""
+        source = CsvSource(plant_csv)
+        for _ in range(4):
+            assert source.read() is not None
+        assert source.read() is None
+        assert source.read() is None
+        source.close()
+
+    def test_key_map_renames_columns(self, plant_csv) -> None:
+        """The plant's names are not the model's names."""
+        with CsvSource(plant_csv, key_map={"TR": "rod_TR"}) as source:
+            first = source.read()
+        assert "rod_TR" in first
+        assert "TR" not in first
+        assert "S1" in first  # unmapped columns keep their own name
+
+    def test_only_mapped_drops_the_rest(self, plant_csv) -> None:
+        """For a wide log where most columns are not model inputs."""
+        with CsvSource(
+            plant_csv, key_map={"TR": "rod_TR"}, only_mapped=True
+        ) as source:
+            first = source.read()
+        assert set(first) == {"rod_TR"}
+
+    def test_the_time_column_becomes_a_forward_difference(
+        self, plant_csv
+    ) -> None:
+        """dt is the interval to the *next* sample, which is what a step covers.
+
+        The times are 0, 0.5, 1, 2, so the intervals are 0.5, 0.5, 1.0 -- and
+        the last row has nothing after it, so it reuses the one before.
+        """
+        with CsvSource(plant_csv, time_column="t") as source:
+            deltas = [row["dt"] for row in source]
+        assert deltas == pytest.approx([0.5, 0.5, 1.0, 1.0])
+
+    def test_the_time_column_is_consumed_not_published(self, plant_csv) -> None:
+        """It became dt; leaving it as well would invite double counting."""
+        with CsvSource(plant_csv, time_column="t") as source:
+            first = source.read()
+        assert "t" not in first
+        assert "dt" in first
+
+    def test_the_dt_key_is_configurable(self, plant_csv) -> None:
+        """A model may call it something else."""
+        with CsvSource(plant_csv, time_column="t", dt_key="step") as source:
+            first = source.read()
+        assert "step" in first and "dt" not in first
+
+    def test_non_numeric_fields_pass_through(self, tmp_path) -> None:
+        """A mode flag is not a number, and coercing it would be worse."""
+        path = tmp_path / "modes.csv"
+        path.write_text("mode,value\nSTARTUP,1.5\n", encoding="utf-8")
+        with CsvSource(path) as source:
+            row = source.read()
+        assert row["mode"] == "STARTUP"
+        assert row["value"] == pytest.approx(1.5)
+
+    def test_columns_reports_the_header(self, plant_csv) -> None:
+        """In file order, unlike a context's keys."""
+        with CsvSource(plant_csv) as source:
+            assert source.columns == ["t", "TR", "S1", "Power"]
+
+    def test_a_missing_file_raises(self, tmp_path) -> None:
+        """Before anything else happens."""
+        with pytest.raises(FileNotFoundError):
+            CsvSource(tmp_path / "absent.csv")
+
+    def test_an_empty_file_is_rejected(self, tmp_path) -> None:
+        """No header means no way to name anything."""
+        path = tmp_path / "empty.csv"
+        path.write_text("", encoding="utf-8")
+        with pytest.raises(ValueError, match="no header"):
+            CsvSource(path)
+
+    def test_an_unknown_time_column_is_rejected(self, plant_csv) -> None:
+        """Naming the columns there actually are."""
+        with pytest.raises(ValueError, match="is not one of the columns"):
+            CsvSource(plant_csv, time_column="clock")
+
+    def test_time_must_increase(self, tmp_path) -> None:
+        """A zero or negative step would fail further in, less clearly."""
+        path = tmp_path / "backwards.csv"
+        path.write_text("t,x\n0.0,1\n0.0,2\n", encoding="utf-8")
+        with CsvSource(path, time_column="t") as source:
+            with pytest.raises(ValueError, match="must increase"):
+                source.read()
+
+    def test_a_single_row_has_no_interval(self, tmp_path) -> None:
+        """And says so, rather than inventing one."""
+        path = tmp_path / "one.csv"
+        path.write_text("t,x\n0.0,1\n", encoding="utf-8")
+        with CsvSource(path, time_column="t") as source:
+            with pytest.raises(ValueError, match="no interval"):
+                source.read()
+
+    def test_close_is_idempotent(self, plant_csv) -> None:
+        """A context manager plus an explicit close is a normal accident."""
+        source = CsvSource(plant_csv)
+        source.close()
+        source.close()
+
+    def test_repr_names_the_file(self, plant_csv) -> None:
+        """Enough to identify it in a traceback."""
+        with CsvSource(plant_csv) as source:
+            assert "plant.csv" in repr(source)
+
+
+class TestReporters:
+    """The fan-out, and the three questions it forces."""
+
+    def test_order_is_registration_order(self) -> None:
+        """Stable, and one at a time."""
+        order = []
+        group = Reporters([
+            CallbackReporter(lambda s: order.append("first")),
+            CallbackReporter(lambda s: order.append("second")),
+        ])
+        group.report({})
+        assert order == ["first", "second"]
+
+    def test_a_failure_does_not_cost_the_others_their_data(self) -> None:
+        """A dropped display socket must not lose the archive."""
+        archive = MemoryReporter()
+        group = Reporters([Boom(), archive])
+        with pytest.raises(OSError, match="boom report failed"):
+            group.report({"power": 1.0})
+        assert len(archive) == 1
+
+    def test_a_single_failure_is_raised_as_itself(self) -> None:
+        """So `except OSError` still works."""
+        group = Reporters([Boom()])
+        with pytest.raises(OSError):
+            group.report({})
+
+    def test_several_failures_are_raised_together(self) -> None:
+        """Nothing swallowed, and the count is in the message."""
+        archive = MemoryReporter()
+        group = Reporters([Boom("one"), archive, Boom("two")])
+        with pytest.raises(ExceptionGroup) as info:
+            group.report({"power": 1.0})
+        assert len(info.value.exceptions) == 2
+        assert "2 of 3 reporters failed" in str(info.value)
+        assert len(archive) == 1
+
+    def test_closing_reaches_every_member(self) -> None:
+        """A half-closed archive is a truncated file."""
+        first, second = Boom("first"), Boom("second")
+        group = Reporters([first, second])
+        with pytest.raises(ExceptionGroup):
+            group.close()
+        assert first.closed and second.closed
+
+    def test_groups_nest(self) -> None:
+        """A Reporters is a Reporter, so it goes anywhere one does."""
+        inner_hits, outer_hits = [], []
+        inner = Reporters([CallbackReporter(inner_hits.append)])
+        outer = Reporters([inner, CallbackReporter(outer_hits.append)])
+        outer.report({"power": 1.0})
+        assert len(inner_hits) == 1 and len(outer_hits) == 1
+
+    def test_add_appends_and_chains(self) -> None:
+        """As Twin.add does."""
+        group = Reporters()
+        assert group.add(MemoryReporter()) is group
+        assert len(group) == 1
+
+    def test_it_is_iterable(self) -> None:
+        """For inspecting a run's outputs."""
+        members = [MemoryReporter(), MemoryReporter()]
+        assert list(Reporters(members)) == members
+
+    def test_an_empty_group_is_valid(self) -> None:
+        """A run with no reporters is a legitimate run."""
+        group = Reporters()
+        group.report({})
+        group.close()
+        assert len(group) == 0
+
+    def test_repr_shows_the_members(self) -> None:
+        """Enough to see what a run is writing to."""
+        assert "MemoryReporter" in repr(Reporters([MemoryReporter()]))
+
+    def test_a_reporter_works_as_a_context_manager(self) -> None:
+        """So an archive is flushed however the block ends."""
+        closed = []
+        reporter = CallbackReporter(
+            lambda s: None, on_close=lambda: closed.append(True)
+        )
+        with reporter as entered:
+            assert entered is reporter
+        assert closed == [True]
+
+    def test_it_closes_on_an_exception(self) -> None:
+        """The case the context manager exists for."""
+        closed = []
+        reporter = CallbackReporter(
+            lambda s: None, on_close=lambda: closed.append(True)
+        )
+        with pytest.raises(RuntimeError):
+            with reporter:
+                raise RuntimeError("boom")
+        assert closed == [True]
+
+
+class TestMemoryReporter:
+    """Keeping the history in hand."""
+
+    def test_it_records_each_step(self) -> None:
+        """In order."""
+        history = MemoryReporter()
+        for value in (1.0, 2.0, 3.0):
+            history.report({"power": value})
+        assert history.series("power") == [1.0, 2.0, 3.0]
+        assert len(history) == 3
+
+    def test_it_copies_a_reused_buffer(self) -> None:
+        """The aliasing hazard, which is why _snapshot exists.
+
+        A producer that writes into one array every step and publishes the
+        same object is common and legitimate. A reporter holding the
+        reference would find its whole history had become the latest value.
+        """
+        buffer = np.zeros(3)
+        history = MemoryReporter()
+        for step in range(3):
+            buffer[:] = step
+            history.report({"flux": buffer})
+        assert history.series("flux")[0] == pytest.approx([0.0, 0.0, 0.0])
+        assert history.series("flux")[2] == pytest.approx([2.0, 2.0, 2.0])
+
+    def test_it_copies_mutable_builtins_too(self) -> None:
+        """Not just numpy: anything exposing copy()."""
+        shared = [0.0]
+        history = MemoryReporter()
+        history.report({"trace": shared})
+        shared[0] = 99.0
+        assert history.series("trace")[0] == [0.0]
+
+    def test_keys_restrict_what_is_kept(self) -> None:
+        """A context can be wide, and most of it uninteresting."""
+        history = MemoryReporter(keys={"power"})
+        history.report({"power": 1.0, "flux": [1, 2, 3], "dt": 0.5})
+        assert history.history[0] == {"power": 1.0}
+
+    def test_series_reports_a_missing_key(self) -> None:
+        """Rather than a short list nobody notices."""
+        history = MemoryReporter()
+        history.report({"power": 1.0})
+        with pytest.raises(KeyError):
+            history.series("absent")
+
+    def test_repr_reports_the_length(self) -> None:
+        """The one number worth seeing."""
+        history = MemoryReporter()
+        history.report({})
+        assert "1 steps" in repr(history)
+
+
+class TestCallbackReporter:
+    """The escape hatch."""
+
+    def test_it_calls_the_function(self) -> None:
+        """Once per step, with the state."""
+        seen = []
+        reporter = CallbackReporter(seen.append)
+        reporter.report({"power": 1.0})
+        assert seen == [{"power": 1.0}]
+
+    def test_on_close_is_called(self) -> None:
+        """For flushing whatever the callback was writing to."""
+        closed = []
+        reporter = CallbackReporter(
+            lambda s: None, on_close=lambda: closed.append(True)
+        )
+        reporter.close()
+        assert closed == [True]
+
+    def test_close_without_a_handler_is_a_no_op(self) -> None:
+        """The common case."""
+        CallbackReporter(lambda s: None).close()
+
+    def test_a_non_callable_is_rejected(self) -> None:
+        """At construction, not at the first step."""
+        with pytest.raises(TypeError, match="must be callable"):
+            CallbackReporter(42)
+
+    def test_repr_names_the_function(self) -> None:
+        """Anonymous functions show as an ellipsis."""
+
+        def publish(state):  # pylint: disable=unused-argument
+            """A named callback."""
+
+        assert "publish" in repr(CallbackReporter(publish))
+
+
+class TestRunner:
+    """The loop."""
+
+    @staticmethod
+    def _twin():
+        """A twin driven by the plant CSV."""
+        return Twin().add(Model())
+
+    def test_it_runs_to_exhaustion(self, plant_csv) -> None:
+        """Four rows, four steps."""
+        history = MemoryReporter()
+        source = CsvSource(
+            plant_csv, key_map={"TR": "rod_TR"}, time_column="t"
+        )
+        assert run(self._twin(), source, history) == 4
+        assert len(history) == 4
+
+    def test_steps_caps_the_run(self, plant_csv) -> None:
+        """For a long or endless source."""
+        history = MemoryReporter()
+        source = CsvSource(
+            plant_csv, key_map={"TR": "rod_TR"}, time_column="t"
+        )
+        assert run(self._twin(), source, history, steps=2) == 2
+        assert len(history) == 2
+
+    def test_the_model_actually_ran(self, plant_csv) -> None:
+        """End to end: the CSV drove the twin and the result was reported."""
+        history = MemoryReporter()
+        source = CsvSource(
+            plant_csv, key_map={"TR": "rod_TR"}, time_column="t"
+        )
+        run(self._twin(), source, history)
+        assert history.series("power")[0] == pytest.approx(1000.0 * 480.0 * 0.5)
+
+    def test_a_single_reporter_needs_no_list(self, plant_csv) -> None:
+        """The common case should read like the common case."""
+        history = MemoryReporter()
+        source = CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t")
+        run(self._twin(), source, history)
+        assert len(history) == 4
+
+    def test_no_reporters_is_a_valid_run(self, plant_csv) -> None:
+        """Driving a model for its side effects on component state."""
+        source = CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t")
+        assert run(self._twin(), source) == 4
+
+    def test_a_group_is_accepted_directly(self, plant_csv) -> None:
+        """Since Reporters is itself a Reporter."""
+        history = MemoryReporter()
+        source = CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t")
+        assert run(self._twin(), source, Reporters([history])) == 4
+
+    def test_reporters_get_a_read_only_view(self, plant_csv) -> None:
+        """One reporter cannot corrupt what the next one sees."""
+        caught = []
+
+        def meddle(state):
+            try:
+                state["power"] = 0.0
+            except TypeError as exc:
+                caught.append(exc)
+
+        history = MemoryReporter()
+        source = CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t")
+        run(self._twin(), source, [CallbackReporter(meddle), history], steps=1)
+        assert len(caught) == 1
+        assert history.series("power")[0] > 0.0
+
+    def test_it_closes_both_ends(self, plant_csv) -> None:
+        """Including the reporters, so an archive is flushed."""
+        closed = []
+        source = CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t")
+        run(
+            self._twin(),
+            source,
+            CallbackReporter(lambda s: None, on_close=lambda: closed.append(1)),
+        )
+        assert closed == [1]
+
+    def test_close_false_leaves_them_open(self, plant_csv) -> None:
+        """For a second pass over the same reporters."""
+        closed = []
+        source = CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t")
+        run(
+            self._twin(),
+            source,
+            CallbackReporter(lambda s: None, on_close=lambda: closed.append(1)),
+            close=False,
+        )
+        assert closed == []
+        source.close()
+
+    def test_it_closes_even_when_the_run_raises(self, plant_csv) -> None:
+        """A crash mid-run must not leave a half-written archive."""
+        closed = []
+
+        class Angry(Component):
+            """Fails on the second step."""
+
+            name = "angry"
+            requires = {"rod_TR"}
+            provides = {"trouble"}
+
+            def __init__(self):
+                self.calls = 0
+
+            def execute(self, ctx):
+                self.calls += 1
+                if self.calls > 1:
+                    raise RuntimeError("model blew up")
+                ctx["trouble"] = 1.0
+
+        source = CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t")
+        twin = Twin().add(Model()).add(Angry())
+        with pytest.raises(RuntimeError, match="model blew up"):
+            run(
+                twin,
+                source,
+                CallbackReporter(lambda s: None, on_close=lambda: closed.append(1)),
+            )
+        assert closed == [1]
+
+    def test_a_non_reporter_is_rejected(self, plant_csv) -> None:
+        """Naming the type, since the mistake is usually a bare function."""
+        source = CsvSource(plant_csv)
+        with pytest.raises(TypeError, match="must be Reporter instances"):
+            run(self._twin(), source, [lambda state: None])
+        source.close()
+
+
+class TestSocketStubs:
+    """Placeholders, honest about being placeholders."""
+
+    def test_the_source_says_what_is_missing(self) -> None:
+        """And what to do instead."""
+        with pytest.raises(NotImplementedError) as info:
+            SocketSource("127.0.0.1", 9000)
+        assert "wire format has not been chosen" in str(info.value)
+        assert "CsvSource" in str(info.value)
+
+    def test_the_reporter_says_what_is_missing(self) -> None:
+        """Likewise."""
+        with pytest.raises(NotImplementedError) as info:
+            SocketReporter("127.0.0.1", 5555)
+        assert "wire format has not been chosen" in str(info.value)
+        assert "Hdf5Reporter" in str(info.value)
+
+    def test_they_are_reporters_and_sources_by_type(self) -> None:
+        """So the shape is fixed even though the body is not."""
+        assert issubclass(SocketReporter, Reporter)
+        from dt_tools.io import Source  # pylint: disable=import-outside-toplevel
+
+        assert issubclass(SocketSource, Source)
