@@ -238,6 +238,38 @@ class TestNames:
         )
         assert got == pytest.approx(expected, rel=1e-12)
 
+    def test_a_set_may_carry_the_diffusion_coefficient_itself(self) -> None:
+        """The xs_tools readers put D next to XSTR; read it rather than XSTR."""
+        names = XsSetNames(diffusion="D", transport=None)
+        carried = xs_set(D=np.array([1.4, 0.4]))
+        del carried["XSTR"]
+        expected = hand_built().evaluate({})
+        got = XsSetCrossSections(2, names=names, volume=VOLUME).evaluate(
+            {"xsset": carried}
+        )
+        assert got.loss == pytest.approx(expected.loss)
+
+    def test_a_set_may_carry_the_total_cross_section_itself(self) -> None:
+        """Then there is no in-group scatter to add back."""
+        names = XsSetNames(total="XST", removal=None)
+        carried = xs_set(XST=np.array(TOTAL))
+        del carried["XSRM"]
+        expected = hand_built().evaluate({})
+        got = XsSetCrossSections(2, names=names, volume=VOLUME).evaluate(
+            {"xsset": carried}
+        )
+        assert got.loss == pytest.approx(expected.loss)
+
+    def test_naming_both_of_a_pair_is_rejected(self) -> None:
+        """Which of the two the set means would be a guess."""
+        with pytest.raises(ValueError, match="exactly one of diffusion"):
+            XsSetNames(diffusion="D")
+
+    def test_naming_neither_of_a_pair_is_rejected(self) -> None:
+        """A set with no total and no removal has no loss operator."""
+        with pytest.raises(ValueError, match="exactly one of total"):
+            XsSetNames(removal=None)
+
     def test_no_buckling_means_no_leakage(self) -> None:
         """Explicit, rather than a set that silently lost its leakage."""
         names = XsSetNames(buckling=None)

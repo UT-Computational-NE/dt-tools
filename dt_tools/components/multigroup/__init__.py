@@ -142,11 +142,3 @@ __all__ = [
     "StepTooLargeError",
     "SubcriticalRequiredError",
 ]
-
-# Note: dt_tools.components.multigroup.xs_set is deliberately absent above.
-# It builds on dt_tools.components.ml, which is kept off the import path for
-# the reason given there. Reach it by its full path:
-#
-#     from dt_tools.components.multigroup.xs_set import (
-#         XsSetComponent, XsSetCrossSections,
-#     )

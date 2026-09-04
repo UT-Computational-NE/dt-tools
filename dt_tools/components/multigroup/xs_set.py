@@ -34,8 +34,9 @@ together::
 Names
 -----
 
-The defaults are the MPACT edit names, which is what ``xs_tools`` reads
-(``xs_tools.utils.CORE_XS_KEYS``):
+A set holds whatever it was trained to hold, under whatever names, so
+:class:`XsSetNames` says which key is which.  The defaults are the MPACT
+edit names (``xs_tools.utils.CORE_XS_KEYS``):
 
 ======  ===================================================================
 XSTR    Transport cross section.  ``D = 1 / (3 XSTR)``.
@@ -49,10 +50,16 @@ KXSF    Energy release, ``kappa Sigma_f`` in J/cm.
 BB      Buckling.  Not an MPACT edit; the ``xs_tools`` readers derive it.
 ======  ===================================================================
 
-The total cross section is not among them, so it is rebuilt as the removal
-cross section plus the in-group scatter.  That is the same operator either
-way: the loss matrix subtracts a scattering diagonal that ``XSRM`` had
-already left out.
+Two of those are conversions rather than readings, and a set that carries
+the quantity itself says so instead -- the ``xs_tools`` readers put ``D``
+next to ``XSTR`` for exactly that reason::
+
+    XsSetNames(diffusion="D", transport=None)
+    XsSetNames(total="XST", removal=None)
+
+Given a removal cross section, the total is rebuilt as removal plus the
+in-group scatter.  That is the same operator either way: the loss matrix
+subtracts a scattering diagonal that ``XSRM`` had already left out.
 
 Neutron speeds and the core volume are not cross sections and are not in a
 set, so they stay constructor arguments.
@@ -99,19 +106,44 @@ XS_SET_KEY = "xsset"
 class XsSetNames:
     """The key each group constant is stored under in the set.
 
-    Defaults are MPACT's.  ``kappa_fission`` and ``buckling`` may be set to
-    ``None`` for a set that does not carry them -- no energy release means
-    the balance can still give *k* and the spectrum but cannot normalise to
-    a power, and no buckling means no leakage.
+    Defaults are MPACT's.  Two quantities can be read either way round, and
+    exactly one name of each pair must be given: ``diffusion`` or
+    ``transport``, and ``total`` or ``removal``.  A set that carries the
+    quantity itself is read directly; otherwise it is converted.
+
+    ``kappa_fission`` and ``buckling`` may be set to ``None`` for a set that
+    does not carry them -- no energy release means the balance can still
+    give *k* and the spectrum but cannot normalise to a power, and no
+    buckling means no leakage.
+
+    Raises:
+        ValueError: If both or neither of a pair are named.
     """
 
-    transport: str = "XSTR"
-    removal: str = "XSRM"
+    transport: str | None = "XSTR"
+    diffusion: str | None = None
+    removal: str | None = "XSRM"
+    total: str | None = None
     scatter: str = "XSS"
     nu_fission: str = "NXSF"
     chi: str = "CHI"
     kappa_fission: str | None = "KXSF"
     buckling: str | None = "BB"
+
+    def __post_init__(self) -> None:
+        """Check that each either-or pair has exactly one name."""
+        for first, second in (
+            ("diffusion", "transport"), ("total", "removal")
+        ):
+            named = [
+                name for name in (first, second) if getattr(self, name)
+            ]
+            if len(named) != 1:
+                raise ValueError(
+                    f"name exactly one of {first} and {second}, not "
+                    f"{named or 'neither'}: a set either carries the "
+                    f"{first} or it is converted from the {second}"
+                )
 
 
 def _entry(xs_set: Any, key: str, quantity: str) -> np.ndarray:
@@ -172,18 +204,22 @@ def _scatter(xs_set: Any, names: XsSetNames) -> np.ndarray:
 
 
 def _total(xs_set: Any, names: XsSetNames) -> np.ndarray:
-    """Total cross section: removal plus the in-group scatter it excludes."""
+    """Total cross section, read or rebuilt from the removal."""
+    if names.total:
+        return _entry(xs_set, names.total, "total")
     removal = _entry(xs_set, names.removal, "removal")
     return removal + np.diagonal(_scatter(xs_set, names))
 
 
 def _diffusion(xs_set: Any, names: XsSetNames) -> np.ndarray:
-    """Diffusion coefficient from the transport cross section.
+    """Diffusion coefficient, read or converted from the transport.
 
     Raises:
         ValueError: If a transport cross section is not positive, which
             would put a pole in ``D``.
     """
+    if names.diffusion:
+        return _entry(xs_set, names.diffusion, "diffusion")
     transport = _entry(xs_set, names.transport, "transport")
     if np.any(transport <= 0.0):
         raise ValueError(
