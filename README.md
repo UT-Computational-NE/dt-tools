@@ -60,6 +60,23 @@ twin.plot_graph()           # interactive view, needs the viz extra
 result = twin.run(inputs)
 ```
 
+## Wiring, without a class for it
+
+Not every component is physics. A unit conversion, a key a trained model
+wants under another name, one knob driving four model inputs — each is three
+lines of arithmetic that would otherwise be fifteen of class:
+
+```python
+twin.add(Derived("watts", lambda ctx: 1.1e6 * ctx["fraction"],
+                 requires={"fraction"}))
+twin.add(Rename({"bank_position": ("rod_TR", "rod_RR", "rod_S1", "rod_S2")}))
+```
+
+`Derived` also takes a function per key, which is how a model's feature names
+and units are supplied in one place. Its reads are declared, because a
+callable's are not recoverable from the outside; `Rename` needs no
+declaration, since its sources are its mapping.
+
 ## Coupled components
 
 Feedback makes cycles. Reactor power depends on reactivity, reactivity
