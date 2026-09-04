@@ -61,8 +61,22 @@ Given a removal cross section, the total is rebuilt as removal plus the
 in-group scatter.  That is the same operator either way: the loss matrix
 subtracts a scattering diagonal that ``XSRM`` had already left out.
 
-Neutron speeds and the core volume are not cross sections and are not in a
-set, so they stay constructor arguments.
+Neutron speeds are read from the set when ``XsSetNames(velocities=...)``
+names them, and given at the constructor when the set does not carry them.
+The core volume is not a group constant and stays a constructor argument.
+
+Anything else the set carries
+-----------------------------
+
+A set is not limited to what the balance takes -- delayed neutron data is
+the case in hand -- and :func:`xs_set_entry` reads one entry as a parameter,
+so anything ``ParameterLike`` can be fed from the same predicted set::
+
+    MultigroupKinetics(
+        sections, data,
+        beta_eff=xs_set_entry("BETA_EFF"),
+        decay_constants=xs_set_entry("LAMBDA"),
+    )
 """
 
 from __future__ import annotations
@@ -91,9 +105,11 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
 
 
 __all__ = [
+    "XS_SET_KEY",
     "XsSetComponent",
     "XsSetCrossSections",
     "XsSetNames",
+    "xs_set_entry",
     "xs_set_parameters",
 ]
 
@@ -111,10 +127,11 @@ class XsSetNames:
     ``transport``, and ``total`` or ``removal``.  A set that carries the
     quantity itself is read directly; otherwise it is converted.
 
-    ``kappa_fission`` and ``buckling`` may be set to ``None`` for a set that
-    does not carry them -- no energy release means the balance can still
-    give *k* and the spectrum but cannot normalise to a power, and no
-    buckling means no leakage.
+    ``kappa_fission``, ``buckling`` and ``velocities`` may be ``None`` for a
+    set that does not carry them -- no energy release means the balance can
+    still give *k* and the spectrum but cannot normalise to a power, no
+    buckling means no leakage, and speeds may instead be given at the
+    constructor.
 
     Raises:
         ValueError: If both or neither of a pair are named.
@@ -129,6 +146,7 @@ class XsSetNames:
     chi: str = "CHI"
     kappa_fission: str | None = "KXSF"
     buckling: str | None = "BB"
+    velocities: str | None = None
 
     def __post_init__(self) -> None:
         """Check that each either-or pair has exactly one name."""
@@ -229,6 +247,27 @@ def _diffusion(xs_set: Any, names: XsSetNames) -> np.ndarray:
     return 1.0 / (3.0 * transport)
 
 
+def xs_set_entry(name: str, key: str = XS_SET_KEY) -> Parameter:
+    """One named entry of the set, as a parameter.
+
+    For everything the balance does not take.  A set carries whatever it was
+    trained to carry -- delayed neutron data next to the group constants, for
+    instance -- and this reads any of it wherever a
+    :class:`~dt_tools.components.parameters.Parameter` is accepted::
+
+        MultigroupKinetics(sections, data,
+                           beta_eff=xs_set_entry("BETA_EFF"))
+
+    Args:
+        name: The entry's name inside the set.
+        key: Context key the set is published under.
+
+    Returns:
+        A parameter reading that entry, declaring the set as its dependency.
+    """
+    return Function(lambda ctx: _entry(ctx[key], name, name), {key})
+
+
 def xs_set_parameters(
     key: str = XS_SET_KEY,
     names: XsSetNames = XsSetNames(),
@@ -256,8 +295,9 @@ def xs_set_parameters(
 
     Returns:
         Keyword arguments for :class:`MultigroupCrossSections`:  ``total``,
-        ``scatter``, ``nu_fission``, ``chi``, ``diffusion``, ``buckling``
-        and ``kappa_fission``.
+        ``scatter``, ``nu_fission``, ``chi``, ``diffusion``, ``buckling``,
+        ``kappa_fission`` and ``velocities``.  The last two are ``None``
+        when *names* says the set does not carry them.
     """
     depends = {key}
     if extra_absorption is None:
@@ -302,6 +342,14 @@ def xs_set_parameters(
                 depends,
             )
         ),
+        "velocities": (
+            None
+            if names.velocities is None
+            else Function(
+                lambda ctx: _entry(ctx[key], names.velocities, "velocities"),
+                depends,
+            )
+        ),
     }
 
 
@@ -318,14 +366,18 @@ class XsSetCrossSections(MultigroupCrossSections):
         key: Context key the set is published under, which is
             :class:`XsSetComponent`'s ``key``.
         names: What each group constant is called inside the set.
-        velocities: Neutron speed per group, cm/s.  Not a cross section and
-            not in a set; needed only by
+        velocities: Neutron speed per group, cm/s, for a set that does not
+            carry them.  Needed only by
             :class:`~dt_tools.components.multigroup.MultigroupKinetics`.
+            A set that does carry them names them in *names* instead.
         volume: Volume the flux fills, cm^3.  Left at one, powers are
             densities.
         extra_absorption: Added to the total cross section -- see
             :func:`xs_set_parameters`.
         name: For error messages and ``repr``.
+
+    Raises:
+        ValueError: If speeds are given both here and in *names*.
     """
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -339,15 +391,18 @@ class XsSetCrossSections(MultigroupCrossSections):
         extra_absorption: ParameterLike | None = None,
         name: str = "xs_set",
     ) -> None:
-        super().__init__(
-            groups,
-            velocities=velocities,
-            volume=volume,
-            name=name,
-            **xs_set_parameters(
-                key, names, extra_absorption=extra_absorption
-            ),
+        parameters = xs_set_parameters(
+            key, names, extra_absorption=extra_absorption
         )
+        if velocities is not None:
+            if parameters["velocities"] is not None:
+                raise ValueError(
+                    f"names.velocities is {names.velocities!r}, so the set "
+                    "carries the neutron speeds; do not also pass "
+                    "velocities="
+                )
+            parameters["velocities"] = as_parameter(velocities)
+        super().__init__(groups, volume=volume, name=name, **parameters)
         self.key = key
         self.names = names
 

@@ -9,7 +9,7 @@ real thing.
 import numpy as np
 import pytest
 
-from dt_tools import Twin
+from dt_tools import Component, Twin
 from dt_tools.components.multigroup import (
     MultigroupBalance,
     MultigroupCrossSections,
@@ -18,6 +18,7 @@ from dt_tools.components.multigroup.xs_set import (
     XsSetComponent,
     XsSetCrossSections,
     XsSetNames,
+    xs_set_entry,
     xs_set_parameters,
 )
 from dt_tools.components.parameters import FromKey
@@ -285,6 +286,52 @@ class TestNames:
         assert sections.evaluate({"xsset": xs_set()}).kappa_fission is None
 
 
+class TestWhatElseTheSetCarries:
+    """A set is not limited to what the balance takes."""
+
+    def test_velocities_can_come_from_the_set(self) -> None:
+        """Which is where a set that carries them should be read."""
+        names = XsSetNames(velocities="VEL")
+        carried = xs_set(VEL=np.array([1.0e7, 2.2e5]))
+        operators = XsSetCrossSections(2, names=names).evaluate(
+            {"xsset": carried}
+        )
+        assert operators.velocities == pytest.approx([1.0e7, 2.2e5])
+
+    def test_velocities_may_still_be_given_at_the_constructor(self) -> None:
+        """For a set that does not carry them."""
+        sections = XsSetCrossSections(2, velocities=[1.0e7, 2.2e5])
+        assert sections.evaluate(
+            {"xsset": xs_set()}
+        ).velocities == pytest.approx([1.0e7, 2.2e5])
+
+    def test_giving_velocities_twice_is_rejected(self) -> None:
+        """Which of the two the model meant would be a guess."""
+        with pytest.raises(ValueError, match="do not also pass"):
+            XsSetCrossSections(
+                2, names=XsSetNames(velocities="VEL"), velocities=[1.0, 2.0]
+            )
+
+    def test_any_entry_can_be_read_as_a_parameter(self) -> None:
+        """Delayed neutron data next to the group constants, say."""
+        beta = xs_set_entry("BETA_EFF")
+        assert beta.depends_on == {"xsset"}
+        assert beta({"xsset": xs_set(BETA_EFF=0.0068)}) == pytest.approx(0.0068)
+
+    def test_an_entry_from_another_key(self) -> None:
+        """Two cores, two sets, one parameter each."""
+        beta = xs_set_entry("BETA_EFF", key="core_xs")
+        assert beta.depends_on == {"core_xs"}
+        assert beta({"core_xs": xs_set(BETA_EFF=0.0068)}) == pytest.approx(
+            0.0068
+        )
+
+    def test_a_missing_entry_says_what_the_set_holds(self) -> None:
+        """The same message the group constants get."""
+        with pytest.raises(KeyError, match="BETA_EFF"):
+            xs_set_entry("BETA_EFF")({"xsset": xs_set()})
+
+
 class TestExtraAbsorption:
     """The poison a model was trained without."""
 
@@ -419,6 +466,85 @@ class TestEndToEnd:
         context = twin.run({"bank": 0.0, "power": 1.1e6})
         flux = np.asarray(context["group_flux"])
         assert VOLUME * float(np.dot(KAPPA, flux)) == pytest.approx(1.1e6)
+
+    def coupled(self, kind):
+        """A Doppler loop: the set moves with a temperature it drives."""
+        class Surrogate(Component):
+            """The thermal removal follows the fuel temperature."""
+
+            name = "cross_sections"
+            requires = {"fuel_temp"}
+            provides = {"xsset"}
+
+            def execute(self, ctx):
+                """Publish a set at this temperature."""
+                ctx["xsset"] = kind(
+                    REMOVAL[1] + 2e-5 * (ctx["fuel_temp"] - 300.0)
+                )
+
+        class Fuel(Component):
+            """A temperature that follows the thermal flux."""
+
+            name = "fuel"
+            requires = {"group_flux"}
+            provides = {"fuel_temp"}
+
+            def execute(self, ctx):
+                """Heat up with the flux."""
+                ctx["fuel_temp"] = 300.0 + 1e-11 * float(
+                    np.asarray(ctx["group_flux"])[1]
+                )
+
+        return (
+            Twin()
+            .add(Surrogate())
+            .add(Fuel())
+            .add(
+                MultigroupBalance(
+                    XsSetCrossSections(2, volume=VOLUME),
+                    power_key="power",
+                    flux_key="group_flux",
+                )
+            )
+        )
+
+    def test_a_set_in_a_coupled_group_converges(self) -> None:
+        """The set is a feedback key, and has to converge like any other.
+
+        Measured element by element against the group's own tolerances --
+        not by equality, which would report "changed" every sweep and
+        never converge.
+        """
+        def as_dict(thermal_removal):
+            """The set at a thermal removal."""
+            return xs_set(XSRM=np.array([REMOVAL[0], thermal_removal]))
+
+        context = self.coupled(as_dict).run({
+            "power": 1.1e6, "fuel_temp": 300.0, "xsset": as_dict(REMOVAL[1]),
+        })
+        assert context["fuel_temp"] > 300.0
+        assert context["k_eff"] > 0.0
+
+    def test_a_real_xs_set_in_a_coupled_group_converges(self) -> None:
+        """The same, through xs_tools' own container."""
+        pytest.importorskip("xs_tools")
+
+        # pylint: disable=import-error
+        from xs_tools import XSSet
+
+        def as_set(thermal_removal):
+            """The set at a thermal removal, as an XSSet."""
+            values = XSSet()
+            for name, value in xs_set().items():
+                values[name] = value
+            values["XSRM"] = np.array([REMOVAL[0], thermal_removal])
+            return values
+
+        context = self.coupled(as_set).run({
+            "power": 1.1e6, "fuel_temp": 300.0, "xsset": as_set(REMOVAL[1]),
+        })
+        assert context["fuel_temp"] > 300.0
+        assert isinstance(context["xsset"], XSSet)
 
     def test_importing_this_module_loads_neither_package(self) -> None:
         """The reason the set is read by duck typing."""

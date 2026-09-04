@@ -1552,6 +1552,48 @@ class TestArrayFeedbackKeys:
         assert _convergence_metric(before, after, 1e-9, 1e-8)[0] > 1.0
         assert _convergence_metric(before, dict(before), 1e-9, 1e-8)[0] == 0.0
 
+    def test_a_mapping_of_numbers_is_measured_by_its_values(self) -> None:
+        """A cross-section set is a feedback key like any other.
+
+        Falling back to equality would score it 1.0 for any change at all,
+        so a group holding one could never converge.
+        """
+        before = {"k": {"a": 1.0, "b": [2.0, 3.0]}}
+        after = {"k": {"a": 1.0, "b": [2.0, 3.5]}}
+        assert _flatten(before["k"]) == (1.0, 2.0, 3.0)
+        _, _, delta, value = _convergence_metric(before, after, 1e-9, 1e-8)
+        assert delta == pytest.approx(0.5)
+        assert value == pytest.approx(3.5)
+        assert _convergence_metric(before, before, 1e-9, 1e-8)[0] == 0.0
+
+    def test_a_mapping_whose_entries_changed_shape_is_unconverged(
+        self,
+    ) -> None:
+        """Nothing sensible to compare element by element."""
+        before = {"k": {"a": [1.0]}}
+        after = {"k": {"a": [1.0, 2.0]}}
+        assert _convergence_metric(before, after, 1e-9, 1e-8)[0] > 1.0
+
+    def test_an_object_iterated_by_index_does_not_raise(self) -> None:
+        """An xs_tools XSSet is keyed by strings and has no __iter__.
+
+        Python falls back to iterating it by index, so item 0 raises a
+        KeyError -- which the guard has to treat as "not numeric" rather
+        than let out into the middle of a coupled solve.
+        """
+
+        class KeyedByName:
+            # No __iter__ and no keys(), so the last resort is index
+            # iteration, and this raises something that is not a TypeError.
+            def __getitem__(self, name):
+                """Look a name up, as a set of named arrays does."""
+                return {"a": 1.0}[name]
+
+        assert _flatten(KeyedByName()) is None
+        assert _convergence_metric(
+            {"k": KeyedByName()}, {"k": KeyedByName()}, 1e-9, 1e-8
+        )[0] > 1.0
+
     def test_an_object_whose_ravel_takes_arguments_does_not_raise(self) -> None:
         """ravel is a duck-typing hook, so something else may own the name."""
 
