@@ -266,7 +266,21 @@ class PredictionComponent(Component):
                     f"{self._name}: the strategy declared {name!r} among its "
                     f"predicted features but returned {sorted(predicted)}"
                 )
-            ctx[name] = _as_scalar(predicted[name])
+            self._write(ctx, name, predicted[name])
+
+    def _write(self, ctx: Any, name: str, value: Any) -> None:
+        """Publish one predicted value.
+
+        The hook a subclass overrides when a prediction is not a number --
+        :class:`~dt_tools.components.multigroup.xs_set.XsSetComponent`
+        publishes a whole cross-section set through it.
+
+        Args:
+            ctx: The model state.
+            name: The predicted feature.
+            value: What the strategy returned for it.
+        """
+        ctx[name] = _as_scalar(value)
 
     def __repr__(self) -> str:
         """Return a string representation of the component."""

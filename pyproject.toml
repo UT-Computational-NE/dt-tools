@@ -39,6 +39,12 @@ hdf5 = [
     "numpy>=1.24",
     "h5py>=3.0",
 ]
+# Cross sections from a trained xs_tools model. Neither package is on PyPI;
+# xs_tools declares its own dependency on ml_tools the same way.
+xs = [
+    "numpy>=1.24",
+    "xs_tools @ git+https://github.com/veracity-nuclear/xs_tools",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
