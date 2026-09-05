@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -22,6 +24,13 @@ from dt_tools.core.filters import (
     FilterCollisionError,
     FilterKeyError,
     FilterReuseError,
+)
+from dt_tools.core.sweep import (
+    GAUSS_SEIDEL,
+    JACOBI,
+    SWEEPS,
+    gauss_seidel_sweep,
+    jacobi_sweep,
 )
 from dt_tools.core.resolve import (
     ConvergenceError,
@@ -193,19 +202,51 @@ class Twin:
     rtol: float = 1e-8
     tolerance: float | None = None
     filters: list[Filter] = field(default_factory=list)
+    sweep: str = GAUSS_SEIDEL
+    max_workers: int = 1
 
     def __post_init__(self) -> None:
         """Validate the iteration and convergence settings.
 
         Raises:
             ValueError: If *max_iterations* < 1, *atol* <= 0, *rtol* < 0,
-                or a *tolerance* <= 0 is supplied.
+                a *tolerance* <= 0 is supplied, or the sweep settings do not
+                go together.
         """
         if self.max_iterations < 1:
             raise ValueError(
                 f"max_iterations must be >= 1, got {self.max_iterations}"
             )
         self._check_tolerances()
+        self._check_sweep()
+
+    def _check_sweep(self) -> None:
+        """Validate the sweep settings.
+
+        Resolved per run rather than only at construction, so assigning
+        ``twin.sweep`` afterwards is checked too.
+
+        Raises:
+            ValueError: If the sweep is not one of :data:`SWEEPS`, if
+                *max_workers* < 1, or if workers are asked for alongside a
+                Gauss-Seidel sweep -- which cannot use them, since each
+                component reads what the one before it wrote.
+        """
+        if self.sweep not in SWEEPS:
+            raise ValueError(
+                f"sweep must be one of {list(SWEEPS)}, got {self.sweep!r}"
+            )
+        if self.max_workers < 1:
+            raise ValueError(
+                f"max_workers must be >= 1, got {self.max_workers}"
+            )
+        if self.max_workers > 1 and self.sweep != JACOBI:
+            raise ValueError(
+                f"a {self.sweep!r} sweep is sequential by construction: each "
+                "component reads what the one before it wrote, so its order "
+                f"is the algorithm. Set sweep={JACOBI!r} to spread a sweep "
+                "over max_workers threads"
+            )
 
     def _check_tolerances(self) -> None:
         """Validate the tolerance settings.
@@ -527,11 +568,21 @@ class Twin:
         ctx: Context,
         conditioners: dict[str, list[Filter]] | None = None,
     ) -> None:
-        """Iterate a coupled group until convergence (Gauss-Seidel).
+        """Iterate a coupled group until convergence.
 
-        Each iteration executes every component in the group sequentially,
-        using the latest context values (Gauss-Seidel).  After each full
-        sweep the feedback keys are tested against ``atol``/``rtol``.
+        Each iteration sweeps every component in the group and then tests
+        the feedback keys against ``atol``/``rtol``.  How a sweep visits
+        them is :attr:`sweep`: Gauss-Seidel in the group's internal order,
+        or Jacobi against a frozen snapshot, which
+        :attr:`max_workers` can spread over threads.  See
+        :mod:`dt_tools.core.sweep`.
+
+        **The first sweep is always Gauss-Seidel.**  Only the keys on the
+        cycle's back-edges need seeding, so a group's other internal keys
+        do not exist until their producer has run once; priming sequentially
+        is what lets a Jacobi twin be a drop-in rather than a demand for
+        more initial guesses.  It costs nothing: a first sweep is a guess
+        either way.
 
         A filter on a key produced inside the group is applied immediately
         after its producer, on every sweep, so the group converges on the
@@ -543,8 +594,10 @@ class Twin:
         Raises:
             ConvergenceError: If convergence is not achieved within
                 *max_iterations*.
+            ValueError: If the sweep settings do not go together.
         """
         atol, rtol = self._effective_tolerances()
+        self._check_sweep()
 
         # Guard: __post_init__ keeps max_iterations >= 1, so the loop runs.
         error = math.inf
@@ -552,26 +605,12 @@ class Twin:
         worst_delta = 0.0
         worst_value = 0.0
 
-        for _iteration in range(1, self.max_iterations + 1):
-            # Snapshot feedback-key values before the sweep
-            old_values = {key: ctx[key] for key in group.feedback_keys}
-
-            # Execute every component in internal order, conditioning each
-            # one's outputs before the next component reads them.
-            for component in group.components:
-                component.execute(ctx)
-                if conditioners:
-                    for conditioner in conditioners.get(component.name, ()):
-                        conditioner.apply_to(ctx)
-
-            # Snapshot feedback-key values after the sweep
-            new_values = {key: ctx[key] for key in group.feedback_keys}
-
-            error, worst_key, worst_delta, worst_value = _convergence_metric(
-                old_values, new_values, atol, rtol
+        with self._executor_for(group) as executor:
+            error, worst_key, worst_delta, worst_value = self._sweep_to_convergence(
+                group, ctx, conditioners, executor, atol, rtol
             )
-            if error < 1.0:
-                return
+        if error < 1.0:
+            return
 
         raise ConvergenceError(
             group_names=group.names,
@@ -583,6 +622,78 @@ class Twin:
             atol=atol,
             rtol=rtol,
         )
+
+    def _executor_for(self, group: CoupledGroup) -> AbstractContextManager:
+        """A thread pool for this group's sweeps, or nothing.
+
+        One pool per group per step rather than per sweep: creating one
+        costs about 0.2 ms, which is noise beside a group that iterates
+        twenty times and nothing at all beside a group that does not run in
+        threads.
+
+        Args:
+            group: The group about to be iterated.
+
+        Returns:
+            A context manager yielding an executor, or ``None``.
+        """
+        if self.sweep != JACOBI or self.max_workers < 2:
+            return nullcontext(None)
+        return ThreadPoolExecutor(
+            max_workers=min(self.max_workers, len(group.components))
+        )
+
+    def _sweep_to_convergence(
+        self,
+        group: CoupledGroup,
+        ctx: Context,
+        conditioners: dict[str, list[Filter]] | None,
+        executor: Any,
+        atol: float,
+        rtol: float,
+    ) -> tuple[float, str | None, float, float]:
+        """Sweep until the feedback keys stop moving, or give up.
+
+        Args:
+            group: The group to iterate.
+            ctx: The shared context.
+            conditioners: Filters by producing component.
+            executor: Where a parallel sweep runs, or None.
+            atol: Absolute tolerance.
+            rtol: Relative tolerance.
+
+        Returns:
+            ``(error, worst key, its change, its magnitude)`` from the last
+            sweep.  An error below 1.0 means it converged.
+        """
+        error = math.inf
+        worst_key: str | None = None
+        worst_delta = 0.0
+        worst_value = 0.0
+
+        for iteration in range(1, self.max_iterations + 1):
+            parallel = self.sweep == JACOBI and iteration > 1
+            # A Jacobi sweep is tested on every key the group exchanges, not
+            # only the back edges: see CoupledGroup.internal_keys. The
+            # priming sweep is Gauss-Seidel and is what makes those keys
+            # exist, so it is tested on the back edges like any other.
+            watched = group.internal_keys if parallel else group.feedback_keys
+            old_values = {key: ctx[key] for key in watched}
+
+            if parallel:
+                jacobi_sweep(group.components, ctx, conditioners, executor)
+            else:
+                gauss_seidel_sweep(group.components, ctx, conditioners)
+
+            new_values = {key: ctx[key] for key in watched}
+
+            error, worst_key, worst_delta, worst_value = _convergence_metric(
+                old_values, new_values, atol, rtol
+            )
+            if error < 1.0:
+                break
+
+        return error, worst_key, worst_delta, worst_value
 
     def validate(
         self, inputs: dict[str, Any] | None = None

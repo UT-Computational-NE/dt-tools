@@ -202,6 +202,25 @@ class CoupledGroup:
         """
         return [c.name for c in self.components]
 
+    @property
+    def internal_keys(self) -> set[str]:
+        """Every key the group both provides and consumes.
+
+        A superset of :attr:`feedback_keys`, and what a Jacobi sweep has to
+        watch for convergence.  Under Gauss-Seidel a component reads what
+        the one before it just wrote, so any movement anywhere in the group
+        shows up on the back edges within the same sweep.  Under Jacobi
+        every read is one sweep behind, so a back-edge key can sit
+        perfectly still while the group is still moving -- and a test that
+        watched only those would call that converged.
+
+        Returns:
+            The keys exchanged inside the group.
+        """
+        provided = {key for c in self.components for key in c.provides}
+        required = {key for c in self.components for key in c.requires}
+        return (provided & required) | set(self.feedback_keys)
+
     def __repr__(self) -> str:
         return (
             f"CoupledGroup(names={self.names!r}, "

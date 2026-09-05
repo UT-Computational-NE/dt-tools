@@ -102,6 +102,30 @@ form matters as soon as one group couples quantities of different
 magnitude: a purely absolute tolerance cannot converge a flux around 1e13,
 and a purely relative one cannot converge a key heading to zero.
 
+### Sweeping in parallel
+
+A sweep visits the group's components in the resolver's internal order, each
+reading what the one before it wrote — Gauss-Seidel, which is sequential by
+construction. A twin can ask for the other one instead:
+
+```python
+Twin(sweep="jacobi", max_workers=4)
+```
+
+A Jacobi sweep runs every component against the same frozen snapshot and
+applies the writes at the end, so no component can observe another's and the
+sweep spreads over threads. The fixed point is the same either way; the path
+is not. Jacobi generally needs more sweeps, and there are models where
+Gauss-Seidel converges and it does not — it pays when the components are
+individually expensive.
+
+Two caveats worth knowing before reaching for it. A Jacobi sweep is tested for
+convergence on every key the group exchanges, not only the back edges, because
+a back-edge key can sit still for a sweep while the group is still moving.
+And if the components are already array-heavy, pin the BLAS threads
+(`OMP_NUM_THREADS=1`) — two components each spawning a full BLAS pool
+oversubscribe the machine and run *slower* than one thread.
+
 ## Marching through time
 
 `execute` is called repeatedly while a coupled group iterates, so it must
