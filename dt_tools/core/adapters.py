@@ -209,12 +209,17 @@ class Rename(Component):
 
         Rename({"bank_position": ("rod_TR", "rod_RR", "rod_S1", "rod_S2")})
 
-    Values are republished unchanged.  A conversion is not a rename; use
-    :class:`Derived` for that.
+    Values are republished unchanged, and *not copied*: every target holds
+    the same object as the source, so a component that mutates one of them
+    in place mutates all of them.  A conversion is not a rename; use
+    :class:`Derived` for that, which is also where a copy belongs.
 
     Args:
         renames: Source key to the name or names it is republished under.
-        name: Component name.
+        name: Component name.  Defaults to ``rename:`` and the targets,
+            which keeps two of them in one twin apart -- a component name
+            has to be unique, and two keys cannot be provided twice, so
+            naming it after what it writes is unique by construction.
 
     Raises:
         ValueError: If *renames* is empty, if two sources write the same
@@ -223,7 +228,10 @@ class Rename(Component):
     """
 
     def __init__(
-        self, renames: Mapping[str, str | Iterable[str]], *, name: str = "rename"
+        self,
+        renames: Mapping[str, str | Iterable[str]],
+        *,
+        name: str | None = None,
     ) -> None:
         if not renames:
             raise ValueError("no keys to rename")
@@ -248,7 +256,9 @@ class Rename(Component):
                 "Rename components if that is really what you mean"
             )
 
-        self._name = str(name)
+        self._name = (
+            "rename:" + "+".join(sorted(seen)) if name is None else str(name)
+        )
 
     # -- Component contract ------------------------------------------
 

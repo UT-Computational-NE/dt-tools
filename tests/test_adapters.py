@@ -142,8 +142,40 @@ class TestRename:
             500.0
         ] * 4
 
-    def test_the_value_is_not_copied(self) -> None:
-        """The same object, so a renamed array is not duplicated per name."""
+    def test_the_name_defaults_to_the_targets(self) -> None:
+        """Two of them in one twin must not collide.
+
+        A component name has to be unique, and the resolver drops the
+        second of two that share one -- silently, since it has no name of
+        its own to complain about.  Naming a Rename after what it writes
+        cannot collide, because two components cannot provide one key.
+        """
+        assert Rename({"a": "p"}).name == "rename:p"
+        assert Rename({"a": ("p", "q")}).name == "rename:p+q"
+        assert Rename({"a": "p"}, name="inputs").name == "inputs"
+
+    def test_two_of_them_survive_in_one_twin(self) -> None:
+        """The failure this defaults against: one silently disappearing."""
+
+        class Sink(Component):
+            """Needs what both of them republish."""
+
+            name = "sink"
+            requires = {"p", "q"}
+            provides = {"done"}
+
+            def execute(self, ctx):
+                """Prove both arrived."""
+                ctx["done"] = ctx["p"] + ctx["q"]
+
+        twin = (
+            Twin().add(Rename({"a": "p"})).add(Rename({"b": "q"})).add(Sink())
+        )
+        assert len(twin.validate({"a": 1.0, "b": 2.0})) == 3
+        assert twin.run({"a": 1.0, "b": 2.0})["done"] == 3.0
+
+    def test_a_renamed_value_is_the_same_object(self) -> None:
+        """Not a copy: worth knowing before mutating one in place."""
         profile = [1.0, 2.0]
         context = Twin().add(Rename({"p": ("a", "b")})).run({"p": profile})
         assert context["a"] is profile and context["b"] is profile
@@ -188,7 +220,7 @@ class TestInATwin:
             .add(Rename({"power_fraction": "p"}))
         )
         assert [step.name for step in twin.validate({"power_fraction": 1.0})] == [
-            "rename", "watts", "consumer"
+            "rename:p", "watts", "consumer"
         ]
         assert twin.run({"power_fraction": 0.5})["answer"] == pytest.approx(5.5e5)
 
