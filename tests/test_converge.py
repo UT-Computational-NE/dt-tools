@@ -52,7 +52,12 @@ class TestTheCriterion:
         assert abs(reached - exact) / exact < 2 * twin.rtol
 
     def test_it_costs_sweeps_only_where_it_is_needed(self) -> None:
-        """A fast group's correction is small, so it never binds."""
+        """A fast group's correction is small, so it never costs sweeps.
+
+        It may save one: at a rate of 0.25 the estimated error is a third
+        of the residual, so the group may stop a little sooner -- and still
+        lands inside the tolerance, which is the point.
+        """
         slow_residual, slow_estimate = [], []
         for criterion, taken in (
             (RESIDUAL, slow_residual), (ESTIMATE, slow_estimate)
@@ -69,12 +74,19 @@ class TestTheCriterion:
 
         assert slow_estimate[0] > slow_residual[0]
         assert slow_estimate[0] < 2 * slow_residual[0]
-        assert fast[ESTIMATE] == fast[RESIDUAL]
+        assert fast[ESTIMATE] <= fast[RESIDUAL]
 
     def test_an_unknown_criterion_is_rejected(self) -> None:
         """Naming what is allowed."""
         with pytest.raises(ValueError, match="estimate"):
             Twin(criterion="residuals")
+
+    def test_it_is_checked_again_per_solve(self) -> None:
+        """Otherwise a typo assigned later silently reverts the choice."""
+        twin, _, _ = cycle()
+        twin.criterion = "residuals"
+        with pytest.raises(ValueError, match="estimate"):
+            twin.run({"p": 0.0, "q": 0.0})
 
 
 class TestDivergence:
@@ -108,7 +120,9 @@ class TestDivergence:
             # Change and value both grow: normalised score stays flat.
             progress.observe(1.0, 0.2 * 1.05 ** step)
         assert progress.diverging
-        assert progress.rate == pytest.approx(1.05, rel=1e-6)
+        assert progress.growth == pytest.approx(1.05, rel=1e-6)
+        # The score never moved, so on that alone this looks merely stuck.
+        assert progress.rate == pytest.approx(1.0)
 
     def test_a_transient_does_not_trip_it(self) -> None:
         """Growth for a few sweeps then convergence is not divergence."""
@@ -141,6 +155,39 @@ class TestTheMessage:
             group_names=["a"], iterations=1, residual=5.0
         )
         assert "observed rate" not in str(error)
+
+
+class TestTheRateIsScaleFree:
+    """Why the rate is measured on the score and not the raw change."""
+
+    def test_a_hand_over_is_not_a_change_of_rate(self) -> None:
+        """The failure this is written against.
+
+        Measured on the raw change, a worst key handing over from a 1e6
+        scale to a 1 scale reads as a rate of 0.015 rather than the 0.3
+        the group is actually managing -- and the estimate, which is what
+        `criterion="estimate"` stops on, goes optimistic by 28x.
+        """
+        raw = Progress()
+        for change in (1e6, 3e5, 9e4, 2.7e4, 1.0, 0.99):
+            raw.observe(1.0, change)
+        assert raw.growth is not None and raw.growth < 0.05
+
+        scored = Progress()
+        # The same run, scored: each key's change over its own allowance,
+        # so the hand-over is invisible and the rate is the real one.
+        for score in (1.0, 0.3, 0.09, 0.027, 0.0081, 0.00243):
+            scored.observe(score, score)
+        assert scored.rate == pytest.approx(0.3, rel=1e-6)
+        assert scored.estimate == pytest.approx(0.00243 * 0.3 / 0.7, rel=1e-6)
+
+    def test_the_two_rates_are_reported_separately(self) -> None:
+        """One extrapolates, the other diagnoses."""
+        progress = Progress()
+        progress.observe(1.0, 100.0)
+        progress.observe(0.5, 200.0)
+        assert progress.rate == pytest.approx(0.5)
+        assert progress.growth == pytest.approx(2.0)
 
 
 class TestProgress:

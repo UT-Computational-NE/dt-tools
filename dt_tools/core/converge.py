@@ -41,16 +41,41 @@ ESTIMATE = "estimate"
 CRITERIA = (RESIDUAL, ESTIMATE)
 
 
+def _geometric_mean(ratios: list[float]) -> float | None:
+    """The per-sweep factor whose repetition gives the same total change.
+
+    Args:
+        ratios: Successive ratios, most recent last.
+
+    Returns:
+        Their geometric mean, or None if there are none.
+    """
+    if not ratios:
+        return None
+    product = 1.0
+    for ratio in ratios:
+        product *= max(ratio, 0.0)
+    return product ** (1.0 / len(ratios))
+
+
 class Progress:
     """The residual history of one solve, and what it implies.
 
-    Two numbers per sweep.  The *score* is the normalised error
-    :func:`_convergence_metric` returns -- each key's change over the change
-    allowed for it -- so "converged" means below one.  The *change* is that
-    key's unnormalised movement, and it is what the rate is measured on:
-    normalising divides by the value as well, so a run whose values are
-    growing exponentially reports a rate of exactly one and looks merely
-    stuck rather than divergent.
+    Two numbers per sweep, and two rates measured from them.
+
+    The *score* is the normalised error :func:`_convergence_metric`
+    returns -- each key's change over the change allowed for it -- so
+    "converged" means below one.  It is what :attr:`estimate` extrapolates,
+    and it must be: the score is scale-free, so it stays comparable when
+    the worst key hands over from one quantity to another.  Measuring the
+    rate on the raw movement instead reads that hand-over as a change of
+    rate, and a hand-over from a large-scale key to a small one makes the
+    estimate optimistic by whatever the two scales differ by.
+
+    The *change* is the worst key's unnormalised movement, and it decides
+    :attr:`diverging` only.  Normalising divides by the value as well, so a
+    run whose values are growing exponentially reports a normalised rate of
+    exactly one and looks merely stuck rather than divergent.
 
     One belongs to one solve: a rate measured across two of them describes
     neither.
@@ -79,6 +104,7 @@ class Progress:
         self._changes: list[float] = []
         self._ratios: list[float] = []
         self._growing = 0
+        self._growth: list[float] = []
 
     def observe(self, error: float, change: float | None = None) -> None:
         """Record one sweep.
@@ -89,10 +115,12 @@ class Progress:
                 score, which is right only when the values are steady.
         """
         change = error if change is None else float(change)
+        if self._errors and self._errors[-1] > 0.0:
+            self._ratios.append(error / self._errors[-1])
         if self._changes and self._changes[-1] > 0.0:
-            ratio = change / self._changes[-1]
-            self._ratios.append(ratio)
-            self._growing = self._growing + 1 if ratio > 1.0 else 0
+            growth = change / self._changes[-1]
+            self._growth.append(growth)
+            self._growing = self._growing + 1 if growth > 1.0 else 0
         self._errors.append(error)
         self._changes.append(change)
 
@@ -105,17 +133,21 @@ class Progress:
     def rate(self) -> float | None:
         """The observed contraction rate, or None before it is measurable.
 
-        The geometric mean of the last *window* ratios, which is the right
-        average for a rate: it is the per-sweep factor whose repetition
-        gives the same total reduction.
+        Measured on the normalised score, so a change of scale is not read
+        as a change of rate.  The geometric mean of the last *window*
+        ratios, which is the right average for a rate: it is the per-sweep
+        factor whose repetition gives the same total reduction.
         """
-        recent = self._ratios[-self.window:]
-        if not recent:
-            return None
-        product = 1.0
-        for ratio in recent:
-            product *= max(ratio, 0.0)
-        return product ** (1.0 / len(recent))
+        return _geometric_mean(self._ratios[-self.window:])
+
+    @property
+    def growth(self) -> float | None:
+        """The observed rate of the unnormalised change, or None.
+
+        What :attr:`diverging` is judged on, and what an error message
+        should quote when the answer is running away rather than settling.
+        """
+        return _geometric_mean(self._growth[-self.window:])
 
     @property
     def estimate(self) -> float:
@@ -159,10 +191,11 @@ class Progress:
         rate = self.rate
         if rate is None:
             return ""
-        if rate >= 1.0:
+        if self.diverging or rate >= 1.0:
+            growth = self.growth if self.diverging else rate
             return (
-                f"  the residual is growing, rate {rate:.4f} per sweep: this "
-                "is not converging. Damp it with relaxation=, or set "
+                f"  the residual is growing, rate {growth:.4f} per sweep: "
+                "this is not converging. Damp it with relaxation=, or set "
                 "acceleration='anderson'"
             )
         remaining = self.remaining()
