@@ -206,13 +206,20 @@ class CoupledGroup:
     def internal_keys(self) -> set[str]:
         """Every key the group both provides and consumes.
 
-        A superset of :attr:`feedback_keys`, and what a Jacobi sweep has to
-        watch for convergence.  Under Gauss-Seidel a component reads what
-        the one before it just wrote, so any movement anywhere in the group
-        shows up on the back edges within the same sweep.  Under Jacobi
-        every read is one sweep behind, so a back-edge key can sit
-        perfectly still while the group is still moving -- and a test that
-        watched only those would call that converged.
+        A superset of :attr:`feedback_keys`, and what convergence is tested
+        on.  The back edges alone are not enough under either sweep:
+
+        Under Jacobi every read is one sweep behind, so a back-edge key can
+        sit perfectly still while the group is still moving.
+
+        Under Gauss-Seidel a component does read what the one before it
+        just wrote -- but only *through the coupling*.  Where that coupling
+        is weak, a back-edge key converges while another exchanged key is
+        still far from its own fixed point, and watching only the back
+        edges calls that converged.  Measured on a cycle of a fast
+        large-scale key and a slow small-scale one joined by coefficients
+        of 1e-9: the back edge settles after 17 sweeps with the other key
+        84% wrong, where watching both takes 1376 and lands at 1e-6.
 
         Returns:
             The keys exchanged inside the group.

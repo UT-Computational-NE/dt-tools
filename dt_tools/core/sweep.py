@@ -36,11 +36,19 @@ Parallelism buys back what Jacobi's extra sweeps cost, and with two
 components that is all it buys; the win grows with the number of components
 in the group.
 
-**Pin your BLAS threads.**  The same case with numpy left to thread its own
-solves runs the two-thread sweep at 409 ms -- three times *slower* than one
-thread -- because two components each spawning a full BLAS pool oversubscribe
-every core.  ``OMP_NUM_THREADS=1`` is the fix when the components are already
-array-heavy.
+**Pin your library threads.**  The same case with numpy left to thread its
+own solves runs the two-thread sweep at 409 ms -- three times *slower* than
+one thread -- because two components each spawning a full BLAS pool
+oversubscribe every core.  ``OMP_NUM_THREADS=1`` is the fix when the
+components are already array-heavy, and the same applies to a trained model
+that threads internally: LightGBM, which is what a POD flux model is made of,
+has its own pool and its own ``num_threads``.
+
+**One model, one component.**  Two components sharing a trained strategy
+means two threads inside one ``predict`` at once, and neither ``ml_tools``
+nor ``xs_tools`` documents that as safe -- ``xs_tools``' own activity manager
+takes a lock around its state, which is the tell.  Predicting two things from
+one model is a job for one component that returns both, or for two copies.
 """
 
 from __future__ import annotations
@@ -70,8 +78,10 @@ class _Scratch:
     writes during the sweep can be observed.
 
     Implements the part of :class:`~dt_tools.core.context.Context` a
-    component sees -- item access, ``in``, ``get`` and ``keys`` -- so
-    ``execute`` cannot tell the difference.
+    component can reach -- item access, ``in``, ``get``, ``keys``,
+    ``update``, ``data`` -- so ``execute`` cannot tell the difference.
+    Anything missing would work under Gauss-Seidel and fail here, in a
+    worker thread, a long way from its cause.
     """
 
     __slots__ = ("_base", "writes")
@@ -101,6 +111,20 @@ class _Scratch:
     def keys(self) -> set[str]:
         """Every readable key."""
         return set(self._base) | set(self.writes)
+
+    def update(self, other: Mapping[str, Any]) -> None:
+        """Record several writes at once."""
+        self.writes.update(other)
+
+    @property
+    def data(self) -> dict[str, Any]:
+        """What this component can see, as a plain dict.
+
+        A copy: writing to it would not reach the context, and a component
+        reaching for ``ctx.data`` to mutate it is outside the contract
+        under either sweep.
+        """
+        return {**self._base, **self.writes}
 
     def __repr__(self) -> str:
         """Return a string representation."""

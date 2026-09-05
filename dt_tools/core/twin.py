@@ -582,7 +582,8 @@ class Twin:
         do not exist until their producer has run once; priming sequentially
         is what lets a Jacobi twin be a drop-in rather than a demand for
         more initial guesses.  It costs nothing: a first sweep is a guess
-        either way.
+        either way, and it cannot be judged for convergence regardless --
+        a key seen once has nothing to be compared against.
 
         A filter on a key produced inside the group is applied immediately
         after its producer, on every sweep, so the group converges on the
@@ -673,19 +674,25 @@ class Twin:
 
         for iteration in range(1, self.max_iterations + 1):
             parallel = self.sweep == JACOBI and iteration > 1
-            # A Jacobi sweep is tested on every key the group exchanges, not
-            # only the back edges: see CoupledGroup.internal_keys. The
-            # priming sweep is Gauss-Seidel and is what makes those keys
-            # exist, so it is tested on the back edges like any other.
-            watched = group.internal_keys if parallel else group.feedback_keys
-            old_values = {key: ctx[key] for key in watched}
+            # Tested on every key the group exchanges, not only the back
+            # edges: see CoupledGroup.internal_keys. Only the back edges are
+            # seeded, so on the first sweep the rest have no previous value,
+            # and a sweep that produces one for the first time cannot be
+            # judged at all.
+            watched = group.internal_keys
+            unseen = [key for key in watched if key not in ctx]
+            old_values = {key: ctx[key] for key in watched if key in ctx}
 
             if parallel:
                 jacobi_sweep(group.components, ctx, conditioners, executor)
             else:
                 gauss_seidel_sweep(group.components, ctx, conditioners)
 
-            new_values = {key: ctx[key] for key in watched}
+            if unseen:
+                # Nothing to compare against: the next sweep judges the lot.
+                continue
+
+            new_values = {key: ctx[key] for key in old_values}
 
             error, worst_key, worst_delta, worst_value = _convergence_metric(
                 old_values, new_values, atol, rtol

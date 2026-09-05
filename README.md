@@ -119,12 +119,17 @@ is not. Jacobi generally needs more sweeps, and there are models where
 Gauss-Seidel converges and it does not — it pays when the components are
 individually expensive.
 
-Two caveats worth knowing before reaching for it. A Jacobi sweep is tested for
-convergence on every key the group exchanges, not only the back edges, because
-a back-edge key can sit still for a sweep while the group is still moving.
-And if the components are already array-heavy, pin the BLAS threads
-(`OMP_NUM_THREADS=1`) — two components each spawning a full BLAS pool
-oversubscribe the machine and run *slower* than one thread.
+One caveat before reaching for it: if the components are already array-heavy
+or hold a model that threads internally, pin the library threads
+(`OMP_NUM_THREADS=1`, LightGBM's `num_threads`). Two components each spawning
+a full pool oversubscribe the machine and run *slower* than one thread. And
+give each component its own model — two threads inside one `predict` is not
+documented as safe by either `ml_tools` or `xs_tools`.
+
+Convergence is tested on every key the group exchanges, not only the keys on
+its back edges. Under Jacobi that is because every read is a sweep behind;
+under Gauss-Seidel it is because weak coupling lets a back-edge key settle
+while another exchanged key is still far from its own answer.
 
 ## Marching through time
 

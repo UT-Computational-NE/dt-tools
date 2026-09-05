@@ -175,6 +175,104 @@ class TestJacobiSemantics:
         assert context["x"] == pytest.approx(2.5, rel=1e-6)
 
 
+class TestWhatConvergenceIsTestedOn:
+    """Every key the group exchanges, not only the back edges."""
+
+    def weakly_coupled(self, **settings):
+        """A fast large key and a slow small one, barely joined.
+
+        The resolver puts only the fast one on the back edge, and the two
+        are coupled through 1e-9 and 1e-12 -- so the fast one settles long
+        before the slow one is anywhere near its own fixed point.
+        """
+
+        class Fast(Component):
+            """Large scale, quick rate."""
+
+            name = "fast"
+            requires = {"slow"}
+            provides = {"fast"}
+
+            def __init__(self):
+                self.calls = 0
+
+            def execute(self, ctx):
+                """Contract quickly, barely reading the other key."""
+                self.calls += 1
+                ctx["fast"] = (
+                    0.3 * float(ctx["fast"]) + 1e6 + 1e-9 * float(ctx["slow"])
+                )
+
+        class Slow(Component):
+            """Small scale, slow rate -- the one that decides the answer."""
+
+            name = "slow"
+            requires = {"fast"}
+            provides = {"slow"}
+
+            def execute(self, ctx):
+                """Contract slowly."""
+                ctx["slow"] = (
+                    0.99 * float(ctx["slow"]) + 1.0 + 1e-12 * float(ctx["fast"])
+                )
+
+        fast = Fast()
+        twin = Twin(max_iterations=9000, **settings).add(fast).add(Slow())
+        exact = (1.0 + 1e-12 * (1e6 / 0.7)) / 0.01
+        return twin, fast, exact
+
+    def test_a_weakly_coupled_key_is_not_left_behind(self) -> None:
+        """The failure this is written against.
+
+        Watching only the back edge, this group reported convergence after
+        17 sweeps with the slow key 84% wrong: the back edge had stopped
+        moving because it barely depends on the key that had not.
+        """
+        twin, fast, exact = self.weakly_coupled()
+        context = twin.run({"fast": 0.0, "slow": 0.0})
+        assert fast.calls > 100
+        assert abs(context["slow"] - exact) / exact < 1e-5
+
+    def test_it_holds_under_a_parallel_sweep_too(self) -> None:
+        """Same test, same answer, the other way round the loop."""
+        twin, _, exact = self.weakly_coupled(sweep=JACOBI)
+        context = twin.run({"fast": 0.0, "slow": 0.0})
+        assert abs(context["slow"] - exact) / exact < 1e-5
+
+    def test_a_first_sweep_is_never_convergence(self) -> None:
+        """A key seen once has nothing to be compared against."""
+
+        class Produce(Component):
+            """Publishes an internal key that nothing seeds."""
+
+            name = "produce"
+            requires = {"back"}
+            provides = {"middle"}
+
+            def __init__(self):
+                self.calls = 0
+
+            def execute(self, ctx):
+                """Constant, so a back-edge test would stop immediately."""
+                self.calls += 1
+                ctx["middle"] = 5.0
+
+        class Close(Component):
+            """Closes the cycle."""
+
+            name = "close"
+            requires = {"middle"}
+            provides = {"back"}
+
+            def execute(self, ctx):
+                """Constant too."""
+                ctx["back"] = float(ctx["middle"])
+
+        produce = Produce()
+        Twin().add(produce).add(Close()).run({"back": 5.0})
+        assert produce.calls >= 2
+
+
 class TestParallelism:
     """Threads, and what happens when one of them fails."""
 
@@ -271,6 +369,43 @@ class TestSettings:
                 ctx["b"] = 2.0 * ctx["a"]
 
         assert Twin(sweep=JACOBI).add(Source()).run({"a": 2.0})["b"] == 4.0
+
+
+class TestScratchIsAContext:
+    """A component must not be able to tell it is not the real one."""
+
+    def test_it_answers_everything_a_component_can_reach(self) -> None:
+        """update and data included: missing either fails only in threads."""
+        scratch = _Scratch({"a": 1.0})
+        scratch.update({"b": 2.0, "c": 3.0})
+        assert scratch["b"] == 2.0 and scratch["c"] == 3.0
+        assert scratch.data == {"a": 1.0, "b": 2.0, "c": 3.0}
+        assert scratch.writes == {"b": 2.0, "c": 3.0}
+
+    def test_data_is_a_copy(self) -> None:
+        """Writing to it must not look like writing to the context."""
+        scratch = _Scratch({"a": 1.0})
+        scratch.data["a"] = 99.0
+        assert scratch["a"] == 1.0
+
+    def test_a_component_writing_through_update_sweeps_correctly(self) -> None:
+        """End to end, since that is the shape that would have failed."""
+        from dt_tools import Context  # pylint: disable=import-outside-toplevel
+
+        class Bulk(Component):
+            """Writes its outputs in one go."""
+
+            name = "bulk"
+            requires = {"x"}
+            provides = {"y", "z"}
+
+            def execute(self, ctx):
+                """Two keys, one call."""
+                ctx.update({"y": 2.0 * ctx["x"], "z": 3.0 * ctx["x"]})
+
+        ctx = Context({"x": 2.0})
+        jacobi_sweep([Bulk()], ctx)
+        assert (ctx["y"], ctx["z"]) == (4.0, 6.0)
 
 
 class TestScratch:
