@@ -93,6 +93,44 @@ class TestTheLastStep:
         assert [row["i"] for row in inner.history] == [0]
 
 
+class TestTheFinalStateIsTheRunSOwn:
+    """What close reports, through the runner that will call it."""
+
+    def test_it_is_the_state_the_run_ended_on(self) -> None:
+        """Held by reference, so this pins that nothing moves under it."""
+        from dt_tools import Component, Twin  # pylint: disable=C0415
+        from dt_tools.io import CsvSource, run  # pylint: disable=C0415
+
+        class Double(Component):
+            """One key out, so the archive has something to hold."""
+
+            name = "double"
+            requires = {"x"}
+            provides = {"y"}
+
+            def execute(self, ctx):
+                """Double it."""
+                ctx["y"] = 2.0 * float(ctx["x"])
+
+        path = tmp_csv([(index, index) for index in range(7)])
+        inner = MemoryReporter()
+        with CsvSource(path, time_column="t") as source:
+            run(Twin().add(Double()), source, Sampled(inner, every=100))
+        assert [row["y"] for row in inner.history] == [0.0, 12.0]
+
+
+def tmp_csv(rows):
+    """Write a two-column csv and return its path."""
+    import tempfile  # pylint: disable=import-outside-toplevel
+
+    path = tempfile.mkstemp(suffix=".csv")[1]
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("t,x\n")
+        for time, value in rows:
+            handle.write(f"{time},{value}\n")
+    return path
+
+
 class TestClosing:
     """A wrapper has to be transparent about it."""
 

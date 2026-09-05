@@ -11,8 +11,8 @@ them its own cadence::
         display,                                          # every step
     ])
 
-A twin stepping at 20 Hz produces 1.7 million steps a day, and an archive
-rarely wants all of them -- while the display driving a control room does.
+A twin stepping at 20 Hz makes 1.7 million steps a day, and an archive
+rarely wants all of them.
 """
 
 from __future__ import annotations
@@ -300,35 +300,28 @@ class SocketReporter(Reporter):
 class Sampled(Reporter):
     """One reporter, on its own cadence.
 
-    Wraps any reporter -- including a :class:`Reporters` group -- and passes
-    on a sample of the steps.  Different destinations want different rates
-    from the same run: an archive every minute, a display every step, a
-    console line every hour.
+    Wraps any reporter, including a :class:`Reporters` group, so an archive
+    can be written every minute while a display sees every step.  ``every``
+    and ``interval`` mean what they mean for a component; see
+    :class:`~dt_tools.core.rates.Rate`.
 
-    ``every`` counts steps and ``interval`` counts seconds of model time,
-    accumulated from the ``dt`` in the state, exactly as
-    :class:`~dt_tools.core.rates.Rate` does for a component -- including
-    how it keeps an interval that does not divide the timestep, which an
-    archive of a variable-step run depends on.  The first step is always
-    reported: an archive that begins one interval in has lost the initial
-    condition.
+    The first step is always kept -- an archive that begins one interval in
+    has lost its initial condition -- and so is the last, at :meth:`close`,
+    unless *final* says otherwise.
 
-    So is the last, unless ``final`` says otherwise.  A run that ends
-    between samples would otherwise stop short of where it got to, and the
-    final state is usually the one being asked about.  It is reported at
-    :meth:`close`, so a reporter that has already seen it is not offered it
-    twice.
-
-    This samples; it does not average.  What reaches the reporter is the
-    state as it was on the steps that were kept, not a mean over the ones
-    that were not -- a peak between two samples is not in the archive.  A
-    reporter that should average is a different reporter.
+    It samples rather than averages: a peak between two samples is not in
+    the archive.
 
     Args:
         reporter: Where the kept steps go.
         every: Keep every *n*-th step.
         interval: Keep a step once this much model time has passed.
-        final: Report the last step at close, if it was not already.
+        final: Report the last step at close, if it was not already.  The
+            state is held by reference rather than copied, so what is
+            reported is that step as it stands at close.  Nothing runs
+            between the last step and the close of a
+            :func:`~dt_tools.io.runner.run`; copying every skipped step
+            instead would cost exactly what the sampling saves.
 
     Raises:
         ValueError: If the cadence is malformed -- see
