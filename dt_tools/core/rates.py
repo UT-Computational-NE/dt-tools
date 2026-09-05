@@ -12,12 +12,14 @@ A :class:`Rate` says when a component is due:
     twin.add(kinetics)                                     # every step
     twin.add(thermal, interval=0.5, dt_key="dt_thermal")
     twin.add(xenon, interval=360.0, dt_key="dt_xenon")
-    twin.add(monitor, every=20)
+    twin.add(time_to_activity, every=20)
 
 ``interval`` is model seconds, which is what the physics means -- xenon
 wants six minutes of burn, not one hundred and twenty steps, and a source
 that derives ``dt`` from timestamps makes those two different things.
-``every`` counts steps, for the diagnostics that genuinely do.
+``every`` counts steps, for the things that genuinely do: the last one
+above is a forecast that integrates forward to a target, iterating
+thousands of times to answer a question nobody asks fifty times a second.
 
 The timestep a slow component sees
 ----------------------------------

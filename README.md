@@ -228,11 +228,15 @@ every six minutes and a critical-position search every hour:
 
 ```python
 twin.add(kinetics)
-twin.add(thermal,  interval=0.5,    dt_key="dt_thermal")
-twin.add(xenon,    interval=360.0,  dt_key="dt_xenon")
-twin.add(critical, interval=3600.0)
-twin.add(monitor,  every=20)            # steps, for a diagnostic
+twin.add(thermal,   interval=0.5,    dt_key="dt_thermal")
+twin.add(xenon,     interval=360.0,  dt_key="dt_xenon")
+twin.add(critical,  interval=3600.0)
+twin.add(time_to_activity, every=20)    # steps, for a forecast
 ```
+
+The last one is the case `every` is for: a forecast that integrates forward
+until a target is reached iterates thousands of times, and it answers a
+question an operator asks once a minute, not fifty times a second.
 
 Over an hour at 20 Hz that is 115,211 solves instead of 360,000, and xenon
 runs 10 times rather than 72,000 for a quantity that has not measurably
