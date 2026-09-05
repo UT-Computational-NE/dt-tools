@@ -92,5 +92,7 @@ max-branches = 15
 max-args = 7
 max-positional-arguments = 7
 # Twin is a settings object: components, data, three tolerances, iteration
-# limit, filters, sweep, workers and three acceleration knobs.
-max-attributes = 12
+# limit, filters, sweep, workers, three acceleration knobs and the
+# convergence criterion. Thirteen is the argument for grouping the solve
+# settings into one object, not for raising this again.
+max-attributes = 13

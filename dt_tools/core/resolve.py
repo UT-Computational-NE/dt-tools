@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeAlias, Union
+from typing import TYPE_CHECKING, Any, TypeAlias, Union
 
 if TYPE_CHECKING:
     from dt_tools.core.component import Component
@@ -139,6 +139,8 @@ class ConvergenceError(Exception):
         worst_value: That key's magnitude on the final sweep.
         atol: Absolute tolerance in force.
         rtol: Relative tolerance in force.
+        progress: What the residual history says about the rate.  See
+            :class:`~dt_tools.core.converge.Progress`.
     """
 
     group_names: list[str]
@@ -149,11 +151,15 @@ class ConvergenceError(Exception):
     worst_value: float | None = None
     atol: float | None = None
     rtol: float | None = None
+    progress: Any = None
+
+    #: How the headline reads.  A subclass says what happened instead.
+    outcome = "did not converge after"
 
     def __str__(self) -> str:
         names = ", ".join(self.group_names)
         lines = [
-            f"Coupled group [{names}] did not converge after "
+            f"Coupled group [{names}] {self.outcome} "
             f"{self.iterations} iterations "
             f"(normalised error {self.residual:.3e}, need < 1)"
         ]
@@ -169,7 +175,23 @@ class ConvergenceError(Exception):
                     f"  atol={self.atol:.3e} rtol={self.rtol:.3e} "
                     f"allows |change| <= {allowed:.3e}"
                 )
+        if self.progress is not None:
+            summary = self.progress.summary()
+            if summary:
+                lines.append(summary)
         return "\n".join(lines)
+
+
+@dataclass
+class DivergenceError(ConvergenceError):
+    """Raised when a coupled group's residual grows sweep after sweep.
+
+    A separate failure from running out of iterations, and a separate fix:
+    more iterations will not help something that is getting worse.  Caught
+    by ``except ConvergenceError`` like any other, since it is one.
+    """
+
+    outcome = "diverged after"
 
 
 # ---------------------------------------------------------------------------
