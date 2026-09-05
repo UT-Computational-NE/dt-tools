@@ -307,9 +307,11 @@ class Sampled(Reporter):
 
     ``every`` counts steps and ``interval`` counts seconds of model time,
     accumulated from the ``dt`` in the state, exactly as
-    :class:`~dt_tools.core.rates.Rate` does for a component -- both measured
-    from the last step that was kept.  The first step is always reported: an
-    archive that begins one interval in has lost the initial condition.
+    :class:`~dt_tools.core.rates.Rate` does for a component -- including
+    how it keeps an interval that does not divide the timestep, which an
+    archive of a variable-step run depends on.  The first step is always
+    reported: an archive that begins one interval in has lost the initial
+    condition.
 
     So is the last, unless ``final`` says otherwise.  A run that ends
     between samples would otherwise stop short of where it got to, and the
@@ -365,7 +367,9 @@ class Sampled(Reporter):
         if not self.rate.due(self._steps, self._clock, self._last_kept):
             self._pending = state
             return
-        self._last_kept = Ran(self._steps, self._clock)
+        self._last_kept = self.rate.ran(
+            self._steps, self._clock, self._last_kept
+        )
         self._pending = None
         self._kept += 1
         self.reporter.report(state)

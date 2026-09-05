@@ -36,10 +36,23 @@ class TestCadence:
         assert [row["i"] for row in inner.history] == [0, 3, 6, 9]
 
     def test_interval_counts_model_time(self) -> None:
-        """Accumulated from the dt in the state."""
+        """Accumulated from the dt in the state.
+
+        2.5 s on a 1 s step cannot land on the interval, so the samples
+        alternate three steps and two, averaging the 2.5 that was asked
+        for rather than settling at 3.
+        """
         inner = MemoryReporter()
         feed(Sampled(inner, interval=2.5))
-        assert [row["i"] for row in inner.history] == [0, 3, 6, 9]
+        assert [row["i"] for row in inner.history] == [0, 3, 5, 8, 9]
+
+    def test_an_unaligned_interval_keeps_its_average(self) -> None:
+        """The archive of a variable-step run depends on it."""
+        inner = MemoryReporter()
+        feed(Sampled(inner, interval=0.3), steps=101, step_dt=0.2)
+        kept = [row["i"] for row in inner.history]
+        gaps = [(b - a) * 0.2 for a, b in zip(kept, kept[1:])]
+        assert sum(gaps) / len(gaps) == pytest.approx(0.3, rel=0.02)
 
     def test_a_shorter_step_means_more_of_them_per_sample(self) -> None:
         """The cadence is time, not steps."""
