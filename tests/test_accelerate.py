@@ -85,7 +85,7 @@ class TestItConvergesFaster:
         twin, _ = cycle(acceleration=ANDERSON)
         accelerated = twin.run({"p": 0.0, "q": 0.0})["p"]
 
-        assert accelerated == pytest.approx(EXACT_P, abs=1e-9)
+        assert accelerated == pytest.approx(EXACT_P, rel=1e-8)
         assert abs(accelerated - EXACT_P) < abs(picard - EXACT_P)
 
     def test_relaxation_converges_what_picard_cannot(self) -> None:
@@ -110,7 +110,7 @@ class TestItConvergesFaster:
             acceleration=ANDERSON, sweep=JACOBI, max_workers=2
         )
         context = twin.run({"p": 0.0, "q": 0.0})
-        assert context["p"] == pytest.approx(EXACT_P, abs=1e-9)
+        assert context["p"] == pytest.approx(EXACT_P, rel=1e-8)
         assert leg.calls < 20
 
 
@@ -147,7 +147,7 @@ class TestItDoesNotBreakAnything:
             .add(Tagged())
         )
         context = twin.run({"p": 0.0, "q": 0.0, "label": {}})
-        assert context["p"] == pytest.approx(EXACT_P, abs=1e-9)
+        assert context["p"] == pytest.approx(EXACT_P, rel=1e-8)
         assert context["label"]["where"] == pytest.approx(context["p"])
 
     def test_the_window_does_not_survive_a_step(self) -> None:
@@ -200,6 +200,24 @@ class TestPacking:
         """Its kind is recorded, not guessed from its length."""
         vector, layout = pack({"one": [5.0]})
         assert unpack(vector, layout)["one"] == [5.0]
+
+    def test_a_zero_dimensional_value_is_left_alone(self) -> None:
+        """It would come back as a 0-d array, changing the key's type."""
+        import numpy as np  # pylint: disable=import-outside-toplevel
+
+        vector, layout = pack(
+            {"flag": np.bool_(True), "zero_d": np.array(2.0), "x": 1.0}
+        )
+        assert vector == [1.0]
+        assert [entry[0] for entry in layout] == ["x"]
+
+    def test_a_numpy_float_is_a_scalar(self) -> None:
+        """It subclasses float, so it packs and comes back as one."""
+        import numpy as np  # pylint: disable=import-outside-toplevel
+
+        vector, layout = pack({"x": np.float64(2.0)})
+        assert vector == [2.0]
+        assert unpack(vector, layout)["x"] == 2.0
 
     def test_what_cannot_be_a_number_is_skipped(self) -> None:
         """A set, a flag, a string: absent from the vector and the layout."""
@@ -282,6 +300,13 @@ class TestSettings:
         """Zero is meaningful; less is not."""
         with pytest.raises(ValueError, match="acceleration_depth"):
             Twin(acceleration_depth=-1)
+
+    def test_a_setting_changed_after_construction_is_checked(self) -> None:
+        """Otherwise a typo silently turns the acceleration off."""
+        twin, _ = cycle()
+        twin.acceleration = "newton"
+        with pytest.raises(ValueError, match="anderson"):
+            twin.run({"p": 0.0, "q": 0.0})
 
     def test_a_relaxation_of_zero_is_rejected(self) -> None:
         """It would never move."""

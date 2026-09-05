@@ -604,6 +604,7 @@ class Twin:
         """
         atol, rtol = self._effective_tolerances()
         self._check_sweep()
+        self._check_acceleration()
 
         # Guard: __post_init__ keeps max_iterations >= 1, so the loop runs.
         error = math.inf

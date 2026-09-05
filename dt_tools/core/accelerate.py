@@ -71,6 +71,12 @@ def pack(values: Mapping[str, Any]) -> tuple[list[float], list[tuple]]:
             vector.append(float(value))
             continue
         shape = getattr(value, "shape", None)
+        # A numpy scalar has a shape of () and a numpy bool has one too.
+        # Packing either would hand back a 0-d float array in its place,
+        # changing the type of a key behind the model's back, so leave
+        # them where a Python scalar and a Python bool are left.
+        if shape == ():
+            continue
         flat = value.ravel() if hasattr(value, "ravel") else value
         if shape is None and not isinstance(flat, Sequence):
             continue
