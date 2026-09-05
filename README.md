@@ -220,6 +220,45 @@ The resolver still checks those keys are produced somewhere in the step, so
 an unsatisfiable finalize read fails at resolve time rather than quietly
 reading a stale value.
 
+## Running at different rates
+
+A twin marches at one timestep; its physics does not. The reactor ROM this
+was written against runs kinetics at 20 Hz, fuel temperature at 2 Hz, xenon
+every six minutes and a critical-position search every hour:
+
+```python
+twin.add(kinetics)
+twin.add(thermal,  interval=0.5,    dt_key="dt_thermal")
+twin.add(xenon,    interval=360.0,  dt_key="dt_xenon")
+twin.add(critical, interval=3600.0)
+twin.add(monitor,  every=20)            # steps, for a diagnostic
+```
+
+Over an hour at 20 Hz that is 115,211 solves instead of 360,000, and xenon
+runs 10 times rather than 72,000 for a quantity that has not measurably
+moved.
+
+`interval` is model seconds, because that is what the physics means — xenon
+wants six minutes of burn, not 120 steps, and a source deriving `dt` from
+timestamps makes those two different things. `dt_key` is where the twin
+publishes the *elapsed* time for that component, since one running every
+360 s must integrate 360 s and not the twin's 0.05; every time-integrating
+component in the library already takes a `dt_key`, and one naming a key the
+component does not read is an error rather than a silent no-op.
+
+A component that is not due keeps the values it last published, and does not
+finalize — advancing state it never computed would be incoherent. The plan
+is resolved over every component whatever is due, so the graph never changes
+shape between steps. Rates apply to `step` only: `run` evaluates the model
+without advancing it, so it runs all of it.
+
+This is **operator splitting**, not a performance knob. Freezing a feedback
+for N steps is an approximation whose error grows with the interval, and it
+can destabilise a loop that is stable when tightly coupled. One consequence
+is worth stating on its own: a held key inside a coupled group does not move
+during the step, so it converges trivially and the residual test cannot see
+the splitting error.
+
 ## Filtering a noisy signal
 
 A measured rod position is noisy, and so is a power reconstructed by a

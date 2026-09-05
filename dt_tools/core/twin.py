@@ -27,6 +27,7 @@ from dt_tools.core.filters import (
 )
 from dt_tools.core.accelerate import ACCELERATIONS, ANDERSON, PICARD, Accelerator
 from dt_tools.core.converge import CRITERIA, ESTIMATE, RESIDUAL, Progress
+from dt_tools.core.rates import Schedule
 from dt_tools.core.sweep import (
     GAUSS_SEIDEL,
     JACOBI,
@@ -41,6 +42,11 @@ from dt_tools.core.resolve import (
     DependencyResolver,
     ExecutionStep,
 )
+
+
+def _provided(components: list[Component]) -> set[str]:
+    """Every key a set of components provides."""
+    return {key for component in components for key in component.provides}
 
 
 def _flatten(value: Any) -> tuple[float, ...] | None:
@@ -195,8 +201,12 @@ def _convergence_metric(
     return worst, worst_key, worst_delta, worst_value
 
 
+# Fourteen attributes: the components and their data, the filters, the
+# schedule, and ten settings for how a coupled group is solved. The ten are
+# what wants grouping into a per-group policy object -- the exemption is
+# here rather than in pyproject so the cap still protects everything else.
 @dataclass
-class Twin:
+class Twin:  # pylint: disable=too-many-instance-attributes
     """Digital twin runner that orchestrates component execution.
 
     The Twin manages components, resolves execution order, and runs
@@ -246,6 +256,7 @@ class Twin:
     acceleration_depth: int = 5
     relaxation: float = 1.0
     criterion: str = RESIDUAL
+    schedule: Schedule = field(default_factory=Schedule, repr=False)
 
     def __post_init__(self) -> None:
         """Validate the iteration and convergence settings.
@@ -332,16 +343,43 @@ class Twin:
             return self.tolerance, 0.0
         return self.atol, self.rtol
 
-    def add(self, component: Component) -> "Twin":
-        """Add a component to the twin.
+    def add(
+        self,
+        component: Component,
+        *,
+        every: int | None = None,
+        interval: float | None = None,
+        dt_key: str | None = None,
+    ) -> "Twin":
+        """Add a component to the twin, optionally on its own cadence.
+
+        A component with neither *every* nor *interval* runs on every step,
+        which is what every component did before rates existed.  See
+        :mod:`dt_tools.core.rates` for what a rate means, and for the
+        approximation it makes.
+
+        Rates apply to :meth:`step` only.  :meth:`run` evaluates the model
+        without advancing it, so it runs everything: a gauge twin asking
+        "what would k be here" wants the whole model, not the part of it
+        that happens to be due.
 
         Args:
             component: The component to add.
+            every: Run on every *n*-th step.
+            interval: Run when this many seconds of model time have passed.
+            dt_key: Context key for the time since this component last ran.
 
         Returns:
             Self for method chaining.
+
+        Raises:
+            ValueError: If the cadence is malformed, or if *dt_key* names a
+                key the component does not read -- which would look like it
+                worked while the component kept using the twin's ``dt``.
         """
         self.components.append(component)
+        if every is not None or interval is not None or dt_key is not None:
+            self.schedule.add(component, every, interval, dt_key)
         return self
 
     def add_all(self, components: list[Component]) -> "Twin":
@@ -448,15 +486,25 @@ class Twin:
         """
         ctx = Context()
         ctx.update(self.initial_data)
+        # Under the initial data and the inputs: a caller overriding a key
+        # by hand means it, and the hold is only standing in for a
+        # component that did not run.
+        self.schedule.seed(ctx)
         if inputs:
             ctx.update(inputs)
         return ctx
 
-    def _execute(self, ctx: Context) -> None:
+    def _execute(self, ctx: Context, due: set[str] | None = None) -> None:
         """Resolve the plan and run it against *ctx*.
+
+        The plan is resolved over *every* component, whatever is due, so
+        the graph and its ordering are the same on every step; a component
+        that is not due is stepped over, with its outputs already in the
+        context from the hold.
 
         Args:
             ctx: The seeded context, modified in place.
+            due: Names of the components to run, or None for all of them.
 
         Raises:
             ResolutionError: If dependency resolution fails.
@@ -466,8 +514,18 @@ class Twin:
         conditioners = self._filters_by_provider()
         for step in resolver.resolve(self.components):
             if isinstance(step, CoupledGroup):
-                self._iterate_coupled_group(step, ctx, conditioners)
-            else:
+                members = [
+                    c for c in step.components if due is None or c.name in due
+                ]
+                if not members:
+                    continue
+                self._iterate_coupled_group(
+                    CoupledGroup(members, step.feedback_keys & _provided(members))
+                    if len(members) != len(step.components) else step,
+                    ctx,
+                    conditioners,
+                )
+            elif due is None or step.name in due:
                 step.execute(ctx)
                 for conditioner in conditioners.get(step.name, ()):
                     conditioner.apply_to(ctx)
@@ -494,11 +552,43 @@ class Twin:
             ResolutionError: If dependency resolution fails.
             ConvergenceError: If a coupled group does not converge.
         """
-        ctx = self.run(inputs)
-        for conditioner in self.filters:
+        if not self.schedule:
+            ctx = self.run(inputs)
+            for conditioner in self.filters:
+                conditioner.commit_step()
+            self._finalize(ctx)
+            return ctx
+
+        self._check_filters(inputs)
+        ctx = self._seed(inputs)
+        elapsed = self.schedule.tick(ctx)
+        due = self.schedule.due(self.components, ctx, elapsed)
+        for conditioner in self.seeded_filters():
+            conditioner.apply_to(ctx)
+        self._execute(ctx, due)
+        for conditioner in self._filters_for(due):
             conditioner.commit_step()
-        self._finalize(ctx)
+        self._finalize(ctx, due)
+        self.schedule.hold(self.components, ctx, due)
         return ctx
+
+    def _filters_for(self, due: set[str] | None) -> list[Filter]:
+        """Filters whose key was produced this step.
+
+        A filter on a held key must not commit: the value has not been
+        measured again, and folding it in would have the filter learn from
+        its own memory.
+
+        Args:
+            due: Names of the components that ran, or None for all of them.
+
+        Returns:
+            The filters to commit.
+        """
+        if due is None:
+            return list(self.filters)
+        stale = self.schedule.stale_keys(self.components, due)
+        return [f for f in self.filters if f.key not in stale]
 
     def seeded_filters(self) -> list[Filter]:
         """Filters on keys nothing provides, conditioned before the plan.
@@ -595,16 +685,24 @@ class Twin:
                     )
                 claimed[diagnostic] = key
 
-    def _finalize(self, ctx: Context) -> None:
-        """Call finalize_step on every component with a read-only context.
+    def _finalize(self, ctx: Context, due: set[str] | None = None) -> None:
+        """Call finalize_step on the components that ran.
 
         The order is unspecified by contract.  Handing each component a
         read-only view is what makes that safe: no component can write, so
         none can observe another's finalization.
+
+        A component that did not execute does not finalize either --
+        advancing state it never computed would be incoherent.
+
+        Args:
+            ctx: The converged context.
+            due: Names of the components that ran, or None for all of them.
         """
         view = MappingProxyType(ctx.data)
         for component in self.components:
-            component.finalize_step(view)
+            if due is None or component.name in due:
+                component.finalize_step(view)
 
     def _iterate_coupled_group(
         self,
