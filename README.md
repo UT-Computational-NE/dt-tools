@@ -131,6 +131,34 @@ its back edges. Under Jacobi that is because every read is a sweep behind;
 under Gauss-Seidel it is because weak coupling lets a back-edge key settle
 while another exchanged key is still far from its own answer.
 
+### Converging faster
+
+A sweep is a map, and iterating it until it stops moving converges at
+whatever rate the physics dictates — slowly when the coupling is strong, and
+not at all when it is stronger than that. Two settings change the rate
+without changing a single component:
+
+```python
+Twin(acceleration="anderson", acceleration_depth=5)   # extrapolate
+Twin(relaxation=0.4)                                  # damp
+```
+
+Anderson acceleration combines the last few iterates to make the residual as
+small as the history allows — the derivative-free relative of Newton. On a
+cycle whose gains multiply to 0.96, Picard takes **376 sweeps and Anderson
+takes 3**, and Anderson lands nearer the true fixed point: a change-based
+convergence test flatters a slow Picard iteration, which stops short by about
+`rate / (1 - rate)` times its last step.
+
+Relaxation damps instead of extrapolating, which is the fix for a group that
+oscillates apart rather than converging. A cycle with gains multiplying to
+−1.05 diverges under Picard, converges in 12 sweeps at `relaxation=0.4`, and
+in 3 under Anderson.
+
+Only what can be treated as a vector of numbers is accelerated. A key holding
+a cross-section set or a flag is left at whatever the sweep made of it, which
+is right — it is recomputed from the rest.
+
 ## Marching through time
 
 `execute` is called repeatedly while a coupled group iterates, so it must

@@ -85,4 +85,6 @@ max-locals = 25
 max-branches = 15
 max-args = 7
 max-positional-arguments = 7
-max-attributes = 10
+# Twin is a settings object: components, data, three tolerances, iteration
+# limit, filters, sweep, workers and three acceleration knobs.
+max-attributes = 12
