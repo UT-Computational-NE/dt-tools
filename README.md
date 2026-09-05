@@ -387,6 +387,25 @@ leaves every completed step readable and a key may change shape between steps:
 /STATE_0002/...
 ```
 
+A reporter can have its own cadence, which is usually what an archive wants
+when a display does not:
+
+```python
+run(twin, source, [
+    Sampled(Hdf5Reporter("run.h5"), interval=60.0),   # a minute apart
+    display,                                          # every step
+])
+```
+
+`every` and `interval` mean what they mean for a component. The first step is
+always kept, since an archive starting an interval in has lost its initial
+condition, and so is the last, at `close`, since a run that ends between
+samples would otherwise stop short of where it got to. Sixty seconds of a
+20 Hz run archived at `interval=10.0` is 7 rows instead of 1200.
+
+It samples; it does not average. A peak between two samples is not in the
+archive.
+
 The trade is on reading — one key's time series means walking every group,
 which `read_series(path, key)` does. It needs `pip install dt_tools[hdf5]`.
 
