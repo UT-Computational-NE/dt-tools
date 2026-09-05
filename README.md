@@ -244,7 +244,9 @@ moved.
 
 `interval` is model seconds, because that is what the physics means — xenon
 wants six minutes of burn, not 120 steps, and a source deriving `dt` from
-timestamps makes those two different things. `dt_key` is where the twin
+timestamps makes those two different things. Both cadences measure from the
+last time the component ran, so "every four steps" means four steps since
+the last one. `dt_key` is where the twin
 publishes the *elapsed* time for that component, since one running every
 360 s must integrate 360 s and not the twin's 0.05; every time-integrating
 component in the library already takes a `dt_key`, and one naming a key the

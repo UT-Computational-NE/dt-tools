@@ -56,7 +56,23 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from dt_tools.core.component import Component
 
-__all__ = ["Rate", "Schedule"]
+__all__ = ["Ran", "Rate", "Schedule"]
+
+
+@dataclass(frozen=True)
+class Ran:
+    """When a component last ran.
+
+    Both numbers, because a cadence in steps and one in model time measure
+    the same thing against different clocks.
+
+    Args:
+        step: The step it ran on, counting from one.
+        clock: Model time at the end of that step.
+    """
+
+    step: int
+    clock: float
 
 
 @dataclass(frozen=True)
@@ -90,14 +106,18 @@ class Rate:
         if self.interval is not None and self.interval <= 0.0:
             raise ValueError(f"interval must be > 0, got {self.interval}")
 
-    def due(self, step: int, clock: float, last: float | None) -> bool:
+    def due(self, step: int, clock: float, last: "Ran | None") -> bool:
         """Whether a component on this rate should run.
+
+        Both cadences measure from the last time it ran, not from an
+        absolute grid: "every four steps" means four steps since the last
+        one, the way "every 0.5 seconds" means half a second since the
+        last one.  A grid would make the first gap a short one.
 
         Args:
             step: The step about to be taken, counting from one.
             clock: Model time at the *end* of that step.
-            last: Model time when the component last ran, or None if it
-                never has.
+            last: When it last ran, or None if it never has.
 
         Returns:
             True if it is due.  Always true the first time: there is
@@ -107,8 +127,8 @@ class Rate:
         if last is None:
             return True
         if self.every is not None:
-            return step % self.every == 0
-        return clock - last >= self.interval - _SLACK * self.interval
+            return step - last.step >= self.every
+        return clock - last.clock >= self.interval - _SLACK * self.interval
 
     def __str__(self) -> str:
         """Return a short description, for a plan listing."""
@@ -138,7 +158,7 @@ class Schedule:
         self.rates: dict[str, Rate] = {}
         self.clock = 0.0
         self.steps = 0
-        self._last_ran: dict[str, float] = {}
+        self._last_ran: dict[str, Ran] = {}
         self._held: dict[str, Any] = {}
 
     def __bool__(self) -> bool:
@@ -231,7 +251,7 @@ class Schedule:
             last = self._last_ran.get(component.name)
             if rate.dt_key is not None:
                 ctx[rate.dt_key] = (
-                    elapsed if last is None else self.clock - last
+                    elapsed if last is None else self.clock - last.clock
                 )
             if rate.due(self.steps, self.clock, last):
                 running.add(component.name)
@@ -262,7 +282,7 @@ class Schedule:
             if component.name not in self.rates:
                 continue
             if component.name in due:
-                self._last_ran[component.name] = self.clock
+                self._last_ran[component.name] = Ran(self.steps, self.clock)
             for key in component.provides:
                 if key in ctx:
                     self._held[key] = ctx[key]

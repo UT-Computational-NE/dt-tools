@@ -48,12 +48,16 @@ class TestCadence:
         assert counter.runs == 10
 
     def test_every_counts_steps(self) -> None:
-        """One run in four, starting with the first."""
+        """One run in four, measured from the last one.
+
+        Steps 1, 5 and 9 of twelve: four steps *since it last ran*, not a
+        grid of multiples of four, which would make the first gap short.
+        """
         counter = Counter("slow", dt_key="dt_slow")
         twin = Twin().add(counter, every=4, dt_key="dt_slow")
         for _ in range(12):
             twin.step({"dt": 0.5})
-        assert counter.runs == 4
+        assert counter.runs == 3
 
     def test_interval_counts_model_time(self) -> None:
         """Six minutes of burn, not a number of steps."""
@@ -292,8 +296,8 @@ class TestSettings:
         """A diagnostic that runs every tenth step needs no clock."""
         counter = Counter("slow", dt_key="dt_slow")
         twin = Twin().add(counter, every=2, dt_key="dt_slow")
-        twin.step({"dt_slow": 1.0})
-        twin.step({"dt_slow": 1.0})
+        for _ in range(3):
+            twin.step({"dt_slow": 1.0})
         assert counter.runs == 2
 
     def test_it_reads_as_what_it_is(self) -> None:
