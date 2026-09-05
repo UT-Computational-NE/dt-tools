@@ -246,7 +246,16 @@ moved.
 wants six minutes of burn, not 120 steps, and a source deriving `dt` from
 timestamps makes those two different things. Both cadences measure from the
 last time the component ran, so "every four steps" means four steps since
-the last one. `dt_key` is where the twin
+the last one.
+
+An interval that is not a multiple of the timestep is served late, because a
+component can only run on a step boundary — but only that once. The next
+deadline is measured from the last *deadline*, not from when the run
+happened, so a 0.3 s interval on a 0.2 s step alternates 0.4 and 0.2 and
+averages 0.3, rather than settling at 0.4 forever. Periods missed because
+the timestep grew are dropped rather than caught up: a source that skips an
+hour does not make a component fire every step until it has worked off the
+debt. `dt_key` is where the twin
 publishes the *elapsed* time for that component, since one running every
 360 s must integrate 360 s and not the twin's 0.05; every time-integrating
 component in the library already takes a `dt_key`, and one naming a key the

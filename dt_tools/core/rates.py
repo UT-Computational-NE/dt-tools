@@ -61,18 +61,25 @@ __all__ = ["Ran", "Rate", "Schedule"]
 
 @dataclass(frozen=True)
 class Ran:
-    """When a component last ran.
+    """When a component last ran, and when it was due to.
 
-    Both numbers, because a cadence in steps and one in model time measure
-    the same thing against different clocks.
+    Two clocks, because a cadence in steps and one in model time measure
+    the same thing differently, and a third number because *due* and *ran*
+    are not the same: a step lands where it lands, and an interval that is
+    not a multiple of the timestep is always served a little late.
 
     Args:
         step: The step it ran on, counting from one.
         clock: Model time at the end of that step.
+        deadline: The model time it was due at, which the next deadline is
+            measured from.  Keeping that rather than *clock* is what stops
+            the lateness of one period becoming the lateness of every one
+            after it.
     """
 
     step: int
     clock: float
+    deadline: float
 
 
 @dataclass(frozen=True)
@@ -128,7 +135,38 @@ class Rate:
             return True
         if self.every is not None:
             return step - last.step >= self.every
-        return clock - last.clock >= self.interval - _SLACK * self.interval
+        return clock >= last.deadline + self.interval - _SLACK * self.interval
+
+    def ran(self, step: int, clock: float, last: "Ran | None") -> Ran:
+        """The record to keep after a run.
+
+        The next deadline is one interval on from the last *deadline*, not
+        from when the run actually happened.  A timestep that does not
+        divide the interval means every run is a little late; measuring the
+        next one from the last deadline gives the periods back on average,
+        where measuring from the run would make a 1.0 s interval on a 0.3 s
+        step into a 1.2 s one, forever.
+
+        Missed periods are dropped rather than caught up: a component that
+        has fallen more than a whole interval behind -- because the
+        timestep grew, or because it is on an interval shorter than one
+        step -- starts again from now rather than firing repeatedly to
+        settle a debt it cannot pay.
+
+        Args:
+            step: The step it ran on.
+            clock: Model time at the end of that step.
+            last: The previous record, or None for the first run.
+
+        Returns:
+            The new record.
+        """
+        if last is None or self.interval is None:
+            return Ran(step, clock, clock)
+        deadline = last.deadline + self.interval
+        if clock - deadline >= self.interval:
+            deadline = clock
+        return Ran(step, clock, deadline)
 
     def __str__(self) -> str:
         """Return a short description, for a plan listing."""
@@ -279,10 +317,13 @@ class Schedule:
             due: Names of the components that ran.
         """
         for component in components:
-            if component.name not in self.rates:
+            rate = self.rates.get(component.name)
+            if rate is None:
                 continue
             if component.name in due:
-                self._last_ran[component.name] = Ran(self.steps, self.clock)
+                self._last_ran[component.name] = rate.ran(
+                    self.steps, self.clock, self._last_ran.get(component.name)
+                )
             for key in component.provides:
                 if key in ctx:
                     self._held[key] = ctx[key]

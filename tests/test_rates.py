@@ -126,6 +126,76 @@ class TestTheTimestepItSees:
             Twin().add(Counter("slow"), interval=1.0, dt_key="dt_slow")
 
 
+class TestWhenTheStepsDoNotAlign:
+    """An interval that is not a multiple of the timestep."""
+
+    def march(self, interval, step_dts):
+        """Run a component on *interval* through a sequence of timesteps."""
+        counter = Counter("slow", dt_key="dt_slow")
+        twin = Twin().add(counter, interval=interval, dt_key="dt_slow")
+        clock, ran_at = 0.0, []
+        for step_dt in step_dts:
+            clock += step_dt
+            twin.step({"dt": step_dt})
+            if len(counter.steps_seen) > len(ran_at):
+                ran_at.append(clock)
+        return counter, ran_at, clock
+
+    def test_the_cadence_holds_on_average(self) -> None:
+        """The failure this is written against.
+
+        A run is always served a little late, because it can only happen
+        on a step boundary.  Measuring the next deadline from when it ran
+        rather than when it was due makes that lateness permanent: a 0.3 s
+        interval on a 0.2 s step ran every 0.4 s, a third slower than
+        asked, for the whole run.
+        """
+        _, ran_at, clock = self.march(0.3, [0.2] * 100)
+        gaps = [b - a for a, b in zip(ran_at, ran_at[1:])]
+        assert sum(gaps) / len(gaps) == pytest.approx(0.3, rel=0.02)
+        assert len(ran_at) == pytest.approx(clock / 0.3, rel=0.02)
+
+    def test_it_recovers_the_average_without_ever_running_early(self) -> None:
+        """A short gap after a late run is how the average comes back.
+
+        Individual gaps swing by up to a timestep either side -- 1.2 then
+        0.9 on a 0.3 s step -- but no run ever happens before the deadline
+        it was scheduled for, which is the invariant that matters.
+        """
+        _, ran_at, _ = self.march(1.0, [0.3] * 100)
+        gaps = [b - a for a, b in zip(ran_at, ran_at[1:])]
+        assert max(abs(gap - 1.0) for gap in gaps) <= 0.3 + 1e-9
+        for index, when in enumerate(ran_at):
+            assert when >= ran_at[0] + index * 1.0 - 1e-9
+
+    def test_it_holds_when_the_timestep_is_ragged(self) -> None:
+        """Which is what a source deriving dt from timestamps produces."""
+        _, ran_at, _ = self.march(1.0, [0.2, 0.35, 0.15, 0.4, 0.3] * 20)
+        gaps = [b - a for a, b in zip(ran_at, ran_at[1:])]
+        assert sum(gaps) / len(gaps) == pytest.approx(1.0, rel=0.02)
+
+    def test_the_time_it_integrates_is_the_time_that_passed(self) -> None:
+        """However ragged the cadence, none of it is lost or repeated."""
+        counter, ran_at, _ = self.march(0.3, [0.2] * 100)
+        assert sum(counter.steps_seen) == pytest.approx(ran_at[-1])
+
+    def test_an_interval_shorter_than_a_step_runs_every_step(self) -> None:
+        """And builds no backlog it would have to work off."""
+        counter, _, _ = self.march(0.05, [0.2] * 20)
+        assert counter.runs == 20
+
+    def test_a_long_step_does_not_leave_a_debt(self) -> None:
+        """The missed periods are gone, not owed.
+
+        A source that skips an hour would otherwise make the component
+        fire on every step until it had caught up.
+        """
+        _, ran_at, _ = self.march(1.0, [0.2] * 10 + [50.0] + [0.2] * 40)
+        after = [t for t in ran_at if t > 52.0]
+        gaps = [b - a for a, b in zip(after, after[1:])]
+        assert gaps and max(gaps) <= 1.0 + 0.2 + 1e-9
+
+
 class TestHolding:
     """What a component that did not run leaves behind."""
 
