@@ -4,6 +4,7 @@ __version__ = "0.1.0"
 
 from dt_tools.core.context import Context
 from dt_tools.core.component import Component
+from dt_tools.core.adapters import Derived, Rename
 from dt_tools.core.filters import (
     Estimator,
     Filter,
@@ -33,6 +34,7 @@ __all__ = [
     "ConvergenceError",
     "CoupledGroup",
     "DependencyResolver",
+    "Derived",
     "Estimator",
     "Filter",
     "FilterCollisionError",
@@ -42,6 +44,7 @@ __all__ = [
     "MissingFinalizeKeysError",
     "MissingInitialGuessError",
     "MissingKeysError",
+    "Rename",
     "ResolutionError",
     "ScalarKalman",
     "Twin",
