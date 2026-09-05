@@ -1,50 +1,15 @@
 """How often a component runs.
 
-A twin marches at one timestep, but its physics does not.  The reactor ROM
-this library was written against runs kinetics at 20 Hz, fuel temperature at
-2 Hz, xenon every six minutes and a critical-position search every hour --
-because that is what each of them is worth, not because anything forces it.
-Running xenon at 20 Hz would burn 7,200 solves for a quantity that has not
-measurably moved.
+    twin.add(kinetics)                                  # every step
+    twin.add(xenon, interval=360.0, dt_key="dt_xenon")  # model seconds
+    twin.add(forecast, every=20)                        # steps
 
-A :class:`Rate` says when a component is due:
+``dt_key`` is where the twin publishes the time since that component last
+ran, which is what it must integrate over rather than the twin's ``dt``.
 
-    twin.add(kinetics)                                     # every step
-    twin.add(thermal, interval=0.5, dt_key="dt_thermal")
-    twin.add(xenon, interval=360.0, dt_key="dt_xenon")
-    twin.add(time_to_activity, every=20)
-
-``interval`` is model seconds, which is what the physics means -- xenon
-wants six minutes of burn, not one hundred and twenty steps, and a source
-that derives ``dt`` from timestamps makes those two different things.
-``every`` counts steps, for the things that genuinely do: the last one
-above is a forecast that integrates forward to a target, iterating
-thousands of times to answer a question nobody asks fifty times a second.
-
-The timestep a slow component sees
-----------------------------------
-
-A component that runs every 360 s must integrate 360 s, not the twin's 0.05.
-``dt_key`` is where the twin publishes its *elapsed* time, and every
-time-integrating component in this library already takes one -- so the
-component is built with ``dt_key="dt_xenon"`` and reads its own timestep
-like any other input.  Nothing rewrites the shared ``dt`` behind anyone's
-back, and the effective timestep is in the context, where a reporter
-archives it and a reader can check it.
-
-What this is, and is not
-------------------------
-
-It is **operator splitting**: a component that is not due has its outputs
-held at what it last published, and everything else advances against them.
-That is an approximation, and its error grows with the interval.  It can
-destabilise a loop that is stable when tightly coupled.  An interval is a
-statement about the physics, not a performance knob.
-
-One consequence is worth stating on its own: a held key inside a coupled
-group does not change during the step, so it converges trivially and **the
-residual test cannot see the splitting error**.  The group will report
-converged whatever interval it was given.
+A component that is not due keeps the values it last published.  That is
+operator splitting: the error grows with the interval, and a held key
+inside a coupled group cannot move, so the residual test does not see it.
 """
 
 from __future__ import annotations
@@ -58,23 +23,23 @@ if TYPE_CHECKING:
 
 __all__ = ["Ran", "Rate", "Schedule"]
 
+#: The twin's own timestep, which no component may take as its own.
+STEP_KEY = "dt"
+
+#: Fraction of an interval a component may be early, against float error.
+_SLACK = 1e-9
+
 
 @dataclass(frozen=True)
 class Ran:
     """When a component last ran, and when it was due to.
 
-    Two clocks, because a cadence in steps and one in model time measure
-    the same thing differently, and a third number because *due* and *ran*
-    are not the same: a step lands where it lands, and an interval that is
-    not a multiple of the timestep is always served a little late.
-
     Args:
         step: The step it ran on, counting from one.
         clock: Model time at the end of that step.
-        deadline: The model time it was due at, which the next deadline is
-            measured from.  Keeping that rather than *clock* is what stops
-            the lateness of one period becoming the lateness of every one
-            after it.
+        deadline: The model time it was due at.  The next deadline is
+            measured from this, not from *clock*, so one late period does
+            not make every period after it late.
     """
 
     step: int
@@ -116,10 +81,9 @@ class Rate:
     def due(self, step: int, clock: float, last: "Ran | None") -> bool:
         """Whether a component on this rate should run.
 
-        Both cadences measure from the last time it ran, not from an
-        absolute grid: "every four steps" means four steps since the last
-        one, the way "every 0.5 seconds" means half a second since the
-        last one.  A grid would make the first gap a short one.
+        Both cadences measure from the last one: "every four steps" means
+        four steps since the last, as "every 0.5 s" means half a second
+        since the last.
 
         Args:
             step: The step about to be taken, counting from one.
@@ -140,18 +104,13 @@ class Rate:
     def ran(self, step: int, clock: float, last: "Ran | None") -> Ran:
         """The record to keep after a run.
 
-        The next deadline is one interval on from the last *deadline*, not
-        from when the run actually happened.  A timestep that does not
-        divide the interval means every run is a little late; measuring the
-        next one from the last deadline gives the periods back on average,
-        where measuring from the run would make a 1.0 s interval on a 0.3 s
-        step into a 1.2 s one, forever.
+        The next deadline is one interval on from the last *deadline*.  A
+        run can only land on a step boundary, so measuring from when it
+        happened would make a 1.0 s interval on a 0.3 s step into a 1.2 s
+        one, forever.
 
-        Missed periods are dropped rather than caught up: a component that
-        has fallen more than a whole interval behind -- because the
-        timestep grew, or because it is on an interval shorter than one
-        step -- starts again from now rather than firing repeatedly to
-        settle a debt it cannot pay.
+        More than a whole interval behind, the missed periods are dropped
+        rather than caught up.
 
         Args:
             step: The step it ran on.
@@ -175,21 +134,14 @@ class Rate:
         return f"every {self.interval:g} s"
 
 
-#: Fraction of an interval a component may be early.  A twin stepping at
-#: 0.05 s against a 0.5 s interval accumulates float error, and being one
-#: step late every tenth interval is a worse answer than being 1e-9 early.
-_SLACK = 1e-9
+
 
 
 class Schedule:
-    """Which components are due, and what they missed while they waited.
+    """The rates, model time, and what a component last published.
 
-    Holds everything a twin needs to know across steps to run components
-    at different cadences: the rates themselves, model time, and the last
-    values a rate-limited component published.  A twin owns one.
-
-    Empty by default, and an empty schedule changes nothing: a twin whose
-    components have no rates takes the path it always took.
+    A twin owns one.  Empty by default, and an empty schedule changes
+    nothing.
     """
 
     def __init__(self) -> None:
@@ -224,7 +176,23 @@ class Schedule:
                 worked while the component kept using the twin's ``dt``.
         """
         rate = Rate(every=every, interval=interval, dt_key=dt_key)
-        if dt_key is not None and dt_key not in (
+        if dt_key is not None:
+            self._check_dt_key(component, dt_key)
+        self.rates[component.name] = rate
+
+    def _check_dt_key(self, component: Component, dt_key: str) -> None:
+        """Check that a component's elapsed time has somewhere of its own.
+
+        Args:
+            component: The component being scheduled.
+            dt_key: Where its elapsed time would go.
+
+        Raises:
+            ValueError: If the component does not read the key, if the key
+                is the twin's own timestep, or if another component is
+                already using it.
+        """
+        if dt_key not in (
             set(component.requires) | set(component.finalizes_from)
         ):
             raise ValueError(
@@ -233,7 +201,29 @@ class Schedule:
                 f"dt_key={dt_key!r} too, or drop the argument and let it "
                 "read the twin's dt"
             )
-        self.rates[component.name] = rate
+        if dt_key == STEP_KEY:
+            raise ValueError(
+                f"{component.name} cannot take its elapsed time in "
+                f"{STEP_KEY!r}: that is the twin's own timestep, and "
+                "overwriting it would hand this component's interval to "
+                "every other component in the model. Give it a key of its "
+                f"own, such as 'dt_{component.name}'"
+            )
+        owner = next(
+            (
+                name
+                for name, rate in self.rates.items()
+                if rate.dt_key == dt_key
+            ),
+            None,
+        )
+        if owner is not None:
+            raise ValueError(
+                f"{owner} already publishes its elapsed time to {dt_key!r}. "
+                "Two components on different cadences would overwrite each "
+                f"other there, and {component.name} would integrate "
+                f"{owner}'s timestep"
+            )
 
     def tick(self, ctx: Any) -> float:
         """Move model time on by this step's dt.
@@ -248,13 +238,13 @@ class Schedule:
             KeyError: If a component runs on an interval and nothing
                 supplies a ``dt`` to measure it against.
         """
-        step_dt = ctx.get("dt")
+        step_dt = ctx.get(STEP_KEY)
         if step_dt is None:
             if any(rate.interval is not None for rate in self.rates.values()):
                 raise KeyError(
                     "a component runs on an interval, so the twin needs a "
-                    "'dt' to accumulate model time from. Supply one, or use "
-                    "every= to count steps instead"
+                    f"{STEP_KEY!r} to accumulate model time from. Supply "
+                    "one, or use every= to count steps instead"
                 )
             step_dt = 0.0
         self.steps += 1
@@ -266,11 +256,10 @@ class Schedule:
     ) -> set[str]:
         """Which components run this step, publishing their timesteps.
 
-        A component's ``dt_key`` gets the time since it last ran, which for
-        one on an interval is not the twin's ``dt``.  Published whether or
-        not it is due: the plan is resolved over every component, and a key
-        that came and went would make the graph valid only on the steps
-        that happened to need it.
+        ``dt_key`` gets the time since that component last ran, published
+        whether or not it is due: the plan is resolved over every
+        component, so a key that came and went would make the graph valid
+        only on some steps.
 
         Args:
             components: The twin's components.
@@ -299,7 +288,7 @@ class Schedule:
         """Put the held values into a fresh context.
 
         The context is rebuilt every step, so a component that does not run
-        would leave its keys missing rather than unchanged.
+        would otherwise leave its keys missing rather than unchanged.
 
         Args:
             ctx: The context being seeded.

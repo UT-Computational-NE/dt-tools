@@ -125,6 +125,33 @@ class TestTheTimestepItSees:
         with pytest.raises(ValueError, match="does not read"):
             Twin().add(Counter("slow"), interval=1.0, dt_key="dt_slow")
 
+    def test_it_cannot_take_the_twin_s_own_timestep(self) -> None:
+        """It would hand its interval to every other component.
+
+        A component reading plain "dt" is the normal case, so this passes
+        the does-it-read-the-key check and then overwrites the timestep
+        every other component is integrating over.
+        """
+        with pytest.raises(ValueError, match="the twin's own timestep"):
+            Twin().add(Counter("slow", dt_key="dt"), interval=2.0, dt_key="dt")
+
+    def test_two_components_cannot_share_one(self) -> None:
+        """The later one wins the key, and the other integrates its step.
+
+        Two components on different intervals publishing to one key means
+        whichever ran last decides what both of them integrate: a 1 s
+        component was seen taking 3 s steps.
+        """
+        twin = Twin().add(
+            Counter("a", dt_key="dt_shared"), interval=1.0, dt_key="dt_shared"
+        )
+        with pytest.raises(ValueError, match="already publishes"):
+            twin.add(
+                Counter("b", dt_key="dt_shared"),
+                interval=3.0,
+                dt_key="dt_shared",
+            )
+
 
 class TestWhenTheStepsDoNotAlign:
     """An interval that is not a multiple of the timestep."""

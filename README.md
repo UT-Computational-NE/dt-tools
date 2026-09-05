@@ -242,37 +242,25 @@ Over an hour at 20 Hz that is 115,211 solves instead of 360,000, and xenon
 runs 10 times rather than 72,000 for a quantity that has not measurably
 moved.
 
-`interval` is model seconds, because that is what the physics means — xenon
-wants six minutes of burn, not 120 steps, and a source deriving `dt` from
-timestamps makes those two different things. Both cadences measure from the
-last time the component ran, so "every four steps" means four steps since
-the last one.
+`interval` is model seconds, `every` counts steps, and both measure from the
+last time the component ran. An interval that does not divide the timestep is
+served late — a run can only land on a step boundary — but the next deadline
+is measured from the last *deadline*, so the periods come back on average
+rather than settling one step slow forever.
 
-An interval that is not a multiple of the timestep is served late, because a
-component can only run on a step boundary — but only that once. The next
-deadline is measured from the last *deadline*, not from when the run
-happened, so a 0.3 s interval on a 0.2 s step alternates 0.4 and 0.2 and
-averages 0.3, rather than settling at 0.4 forever. Periods missed because
-the timestep grew are dropped rather than caught up: a source that skips an
-hour does not make a component fire every step until it has worked off the
-debt. `dt_key` is where the twin
-publishes the *elapsed* time for that component, since one running every
-360 s must integrate 360 s and not the twin's 0.05; every time-integrating
-component in the library already takes a `dt_key`, and one naming a key the
-component does not read is an error rather than a silent no-op.
+`dt_key` is where the twin publishes that component's *elapsed* time: one
+running every 360 s must integrate 360 s, not the twin's 0.05. Every
+time-integrating component here already takes a `dt_key`, and one that names
+a key the component does not read, or the twin's own `dt`, or a key another
+component already claims, is refused.
 
-A component that is not due keeps the values it last published, and does not
-finalize — advancing state it never computed would be incoherent. The plan
-is resolved over every component whatever is due, so the graph never changes
-shape between steps. Rates apply to `step` only: `run` evaluates the model
-without advancing it, so it runs all of it.
+A component that is not due keeps the values it last published and does not
+finalize. The plan is resolved over every component whatever is due, so the
+graph never changes shape. Rates apply to `step` only.
 
-This is **operator splitting**, not a performance knob. Freezing a feedback
-for N steps is an approximation whose error grows with the interval, and it
-can destabilise a loop that is stable when tightly coupled. One consequence
-is worth stating on its own: a held key inside a coupled group does not move
-during the step, so it converges trivially and the residual test cannot see
-the splitting error.
+This is **operator splitting**, not a performance knob: the error grows with
+the interval, and a held key inside a coupled group cannot move, so the
+residual test does not see it.
 
 ## Filtering a noisy signal
 

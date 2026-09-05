@@ -353,15 +353,10 @@ class Twin:  # pylint: disable=too-many-instance-attributes
     ) -> "Twin":
         """Add a component to the twin, optionally on its own cadence.
 
-        A component with neither *every* nor *interval* runs on every step,
-        which is what every component did before rates existed.  See
-        :mod:`dt_tools.core.rates` for what a rate means, and for the
-        approximation it makes.
-
-        Rates apply to :meth:`step` only.  :meth:`run` evaluates the model
-        without advancing it, so it runs everything: a gauge twin asking
-        "what would k be here" wants the whole model, not the part of it
-        that happens to be due.
+        A component with neither *every* nor *interval* runs on every step.
+        Rates apply to :meth:`step` only: :meth:`run` evaluates the model
+        without advancing it, so it runs all of it.  See
+        :mod:`dt_tools.core.rates`.
 
         Args:
             component: The component to add.
@@ -498,9 +493,8 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         """Resolve the plan and run it against *ctx*.
 
         The plan is resolved over *every* component, whatever is due, so
-        the graph and its ordering are the same on every step; a component
-        that is not due is stepped over, with its outputs already in the
-        context from the hold.
+        the graph is the same on every step; one that is not due is stepped
+        over, its outputs already in the context from the hold.
 
         Args:
             ctx: The seeded context, modified in place.
@@ -575,9 +569,8 @@ class Twin:  # pylint: disable=too-many-instance-attributes
     def _filters_for(self, due: set[str] | None) -> list[Filter]:
         """Filters whose key was produced this step.
 
-        A filter on a held key must not commit: the value has not been
-        measured again, and folding it in would have the filter learn from
-        its own memory.
+        A filter on a held key must not commit: nothing measured it again,
+        so folding it in would have the filter learn from its own memory.
 
         Args:
             due: Names of the components that ran, or None for all of them.
