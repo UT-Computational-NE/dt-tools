@@ -159,6 +159,32 @@ Only what can be treated as a vector of numbers is accelerated. A key holding
 a cross-section set or a flag is left at whatever the sweep made of it, which
 is right — it is recomputed from the rest.
 
+### Knowing when you have converged
+
+The convergence test measures the residual of the fixed-point problem, which
+is not the distance to the answer: for a contraction of rate `r` the two
+differ by `r / (1 - r)`. Ask for `rtol=1e-8` on a group whose rate is 0.96 and
+you get 2.4e-7; at 0.99, 1e-6. The rate is observable, so the correction is
+available for the asking:
+
+```python
+Twin(criterion="estimate")     # converge on the estimated error, not the residual
+```
+
+That costs 20–30% more sweeps where the coupling is strong and nothing where
+it is not, since a small rate makes a small correction.
+
+The same rate makes a stuck model diagnosable. A group whose residual grows
+ten sweeps running raises `DivergenceError` — a `ConvergenceError`, so
+existing handling still catches it — instead of burning the whole iteration
+budget, and one that is merely slow says how slow:
+
+```
+Coupled group [b, a] did not converge after 60 iterations
+  worst key 'p': |change| = 2.810e-01, |value| = 1.742e+01
+  observed rate 0.9989 per sweep: about 12983 more sweeps to converge
+```
+
 ## Marching through time
 
 `execute` is called repeatedly while a coupled group iterates, so it must

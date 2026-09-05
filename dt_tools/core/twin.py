@@ -26,6 +26,7 @@ from dt_tools.core.filters import (
     FilterReuseError,
 )
 from dt_tools.core.accelerate import ACCELERATIONS, ANDERSON, PICARD, Accelerator
+from dt_tools.core.converge import CRITERIA, ESTIMATE, RESIDUAL, Progress
 from dt_tools.core.sweep import (
     GAUSS_SEIDEL,
     JACOBI,
@@ -34,6 +35,7 @@ from dt_tools.core.sweep import (
     jacobi_sweep,
 )
 from dt_tools.core.resolve import (
+    DivergenceError,
     ConvergenceError,
     CoupledGroup,
     DependencyResolver,
@@ -208,6 +210,7 @@ class Twin:
     acceleration: str = PICARD
     acceleration_depth: int = 5
     relaxation: float = 1.0
+    criterion: str = RESIDUAL
 
     def __post_init__(self) -> None:
         """Validate the iteration and convergence settings.
@@ -224,6 +227,7 @@ class Twin:
         self._check_tolerances()
         self._check_sweep()
         self._check_acceleration()
+        self._check_criterion()
 
     def _check_sweep(self) -> None:
         """Validate the sweep settings.
@@ -613,10 +617,13 @@ class Twin:
         worst_value = 0.0
 
         with self._executor_for(group) as executor:
-            error, worst_key, worst_delta, worst_value = self._sweep_to_convergence(
+            (
+                error, worst_key, worst_delta, worst_value, progress
+            ) = self._sweep_to_convergence(
                 group, ctx, conditioners, executor, atol, rtol
             )
-        if error < 1.0:
+        judged = progress.estimate if self.criterion == ESTIMATE else error
+        if judged < 1.0:
             return
 
         raise ConvergenceError(
@@ -628,6 +635,7 @@ class Twin:
             worst_value=worst_value,
             atol=atol,
             rtol=rtol,
+            progress=progress,
         )
 
     def _executor_for(self, group: CoupledGroup) -> AbstractContextManager:
@@ -672,6 +680,19 @@ class Twin:
                 f"relaxation must be > 0, got {self.relaxation}"
             )
 
+    def _check_criterion(self) -> None:
+        """Validate the convergence criterion.
+
+        Raises:
+            ValueError: If it is not one of
+                :data:`~dt_tools.core.converge.CRITERIA`.
+        """
+        if self.criterion not in CRITERIA:
+            raise ValueError(
+                f"criterion must be one of {list(CRITERIA)}, got "
+                f"{self.criterion!r}"
+            )
+
     def _accelerator(self) -> Accelerator | None:
         """An accelerator for one group's iteration, or nothing.
 
@@ -697,7 +718,7 @@ class Twin:
         executor: Any,
         atol: float,
         rtol: float,
-    ) -> tuple[float, str | None, float, float]:
+    ) -> tuple[float, str | None, float, float, Progress]:
         """Sweep until the feedback keys stop moving, or give up.
 
         Args:
@@ -709,14 +730,19 @@ class Twin:
             rtol: Relative tolerance.
 
         Returns:
-            ``(error, worst key, its change, its magnitude)`` from the last
-            sweep.  An error below 1.0 means it converged.
+            ``(error, worst key, its change, its magnitude, progress)`` from
+            the last sweep.
+
+        Raises:
+            DivergenceError: If the residual grows sweep after sweep, which
+                more sweeps cannot fix.
         """
         error = math.inf
         worst_key: str | None = None
         worst_delta = 0.0
         worst_value = 0.0
         accelerator = self._accelerator()
+        progress = Progress()
 
         for iteration in range(1, self.max_iterations + 1):
             parallel = self.sweep == JACOBI and iteration > 1
@@ -743,8 +769,27 @@ class Twin:
             error, worst_key, worst_delta, worst_value = _convergence_metric(
                 old_values, new_values, atol, rtol
             )
-            if error < 1.0:
+            progress.observe(error, worst_delta)
+            judged = (
+                progress.estimate if self.criterion == ESTIMATE else error
+            )
+            if judged < 1.0:
                 break
+
+            # More iterations do not help something that is getting worse,
+            # so stop where the diagnosis is still readable.
+            if progress.diverging:
+                raise DivergenceError(
+                    group_names=group.names,
+                    iterations=iteration,
+                    residual=error,
+                    worst_key=worst_key,
+                    worst_delta=worst_delta,
+                    worst_value=worst_value,
+                    atol=atol,
+                    rtol=rtol,
+                    progress=progress,
+                )
 
             # Accelerate only once the sweep has been judged: the test is on
             # what the components produced, and the extrapolation is where
@@ -752,7 +797,7 @@ class Twin:
             if accelerator is not None:
                 ctx.update(accelerator.next(old_values, new_values))
 
-        return error, worst_key, worst_delta, worst_value
+        return error, worst_key, worst_delta, worst_value, progress
 
     def validate(
         self, inputs: dict[str, Any] | None = None
