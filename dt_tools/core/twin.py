@@ -54,10 +54,16 @@ def _flatten(value: Any) -> tuple[float, ...] | None:
     except (TypeError, ValueError):
         pass
 
-    # A mapping iterates its keys, so a dict of numeric keys would report the
-    # keys as its value and look converged however much the values moved.
-    if isinstance(value, Mapping):
-        return None
+    # Iterating a mapping yields its keys, so a dict of numeric keys would
+    # report those keys as its value and look converged however much the
+    # values moved. Read the values instead, in a fixed order -- which is
+    # also the only way a cross-section set converges on the group's own
+    # tolerances rather than on whatever its __eq__ happens to allow.
+    keys = getattr(value, "keys", None)
+    if isinstance(value, Mapping) or (
+        callable(keys) and hasattr(value, "__getitem__")
+    ):
+        return _flatten_mapping(value)
 
     ravel = getattr(value, "ravel", None)
     if callable(ravel):
@@ -67,10 +73,39 @@ def _flatten(value: Any) -> tuple[float, ...] | None:
             # Something else called ravel; it is not an array we can read.
             return None
 
+    # LookupError too: an object with __getitem__ but no __iter__ is
+    # iterated by index, so asking it for item 0 can raise KeyError rather
+    # than saying it is not a sequence.
     try:
         return tuple(float(item) for item in value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, LookupError):
         return None
+
+
+def _flatten_mapping(value: Any) -> tuple[float, ...] | None:
+    """Return a mapping's values as a flat tuple of floats, or None.
+
+    Sorted by name, so the same set of names always reduces to the same
+    ordering and successive sweeps are compared entry against entry.
+
+    Args:
+        value: Something with ``keys()`` and ``__getitem__``.
+
+    Returns:
+        Its values' elements as floats, or None if any of them is not a
+        number, or if its names cannot be ordered.
+    """
+    try:
+        names = sorted(value.keys())
+    except TypeError:
+        return None
+    flattened: tuple[float, ...] = ()
+    for name in names:
+        part = _flatten(value[name])
+        if part is None:
+            return None
+        flattened += part
+    return flattened
 
 
 def _equal(left: Any, right: Any) -> bool:

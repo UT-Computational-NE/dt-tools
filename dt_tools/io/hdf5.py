@@ -12,6 +12,13 @@ does, sorting by step number rather than by name.
 A key containing ``/`` becomes a subgroup rather than a dataset.  It still
 round-trips.
 
+A value that is itself a mapping of name to array -- an ``xs_tools`` XSSet is
+the case in hand -- is written as a subgroup, one dataset per entry, with the
+entry order and the number-of-groups key kept as attributes.  Those are what
+``XSSet.from_array`` needs to rebuild the set; the shapes are the datasets
+themselves.  Flattening it into one array instead would store the numbers and
+lose what they were.
+
 Requires h5py::
 
     pip install dt_tools[hdf5]
@@ -23,7 +30,7 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from dt_tools.io.reporters import Reporter
 
@@ -44,6 +51,44 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
     ) from exc
 
 __all__ = ["Hdf5Reporter", "read_series", "step_group_name"]
+
+
+class _Nested(NamedTuple):
+    """A mapping-shaped value, ready to be written as a subgroup."""
+
+    entries: dict[str, Any]
+    attrs: dict[str, Any]
+
+
+def _set_entries(value: Any) -> dict[str, Any] | None:
+    """A mapping-shaped value's entries, in its own order, or None.
+
+    An ``xs_tools`` XSSet is not a :class:`~collections.abc.Mapping` and
+    defines ``__array__``, so ``np.asarray`` succeeds on it and would store
+    a flat array of numbers with no record of what they were.  Checked
+    before that, by the same duck typing the cross-section adapter uses.
+
+    Args:
+        value: The context value.
+
+    Returns:
+        Name to value, or None if this is not a mapping of named values.
+    """
+    keys = getattr(value, "keys", None)
+    if not isinstance(value, Mapping) and not (
+        callable(keys) and hasattr(value, "__getitem__")
+    ):
+        return None
+    try:
+        names = list(value.keys())
+    except TypeError:  # pragma: no cover - something else owns the name
+        return None
+    # HDF5 names entries with strings, and a mapping keyed by anything else
+    # is not a set; it falls through to the numeric path and is rejected
+    # there, which is what it did before.
+    if not all(isinstance(name, str) for name in names):
+        return None
+    return {name: value[name] for name in names}
 
 #: Zero-padded to four digits for readability only.  Ordering never depends
 #: on it: past 9999 the name widens and lexical order diverges from step
@@ -144,7 +189,8 @@ class Hdf5Reporter(Reporter):
 
         Raises:
             RuntimeError: If the reporter has been closed.
-            TypeError: If a recorded value is not numeric.
+            TypeError: If a recorded value is neither numeric nor a mapping
+                of names to numeric values.
         """
         if self._file is None:
             raise RuntimeError(
@@ -161,14 +207,38 @@ class Hdf5Reporter(Reporter):
         self._steps += 1
         group = self._file.create_group(step_group_name(self._steps))
         for key, value in data.items():
-            group.create_dataset(
-                key, data=value, compression=self.compression
-            )
+            if isinstance(value, _Nested):
+                self._write_nested(group, key, value)
+            else:
+                group.create_dataset(
+                    key, data=value, compression=self.compression
+                )
         self._file.attrs["steps"] = self._steps
         if self.flush_every and self._steps % self.flush_every == 0:
             self._file.flush()
 
-    def _as_data(self, key: str, value: Any) -> np.ndarray:
+    def _write_nested(
+        self, group: h5py.Group, key: str, value: "_Nested"
+    ) -> None:
+        """Write a mapping-shaped value as a subgroup.
+
+        Args:
+            group: The step's group.
+            key: The context key.
+            value: Its entries and the attributes that describe them.
+        """
+        subgroup = group.create_group(key)
+        for name, item in value.entries.items():
+            subgroup.create_dataset(
+                name, data=item, compression=self.compression
+            )
+        # Order, because a group lists its members alphabetically and
+        # XSSet.from_array rebuilds from a flat array in the set's own order.
+        subgroup.attrs["keys"] = list(value.entries)
+        for name, item in value.attrs.items():
+            subgroup.attrs[name] = item
+
+    def _as_data(self, key: str, value: Any) -> Any:
         """Coerce a context value to something h5py will store.
 
         No copy: ``create_dataset`` writes through to the file, so a producer
@@ -179,11 +249,24 @@ class Hdf5Reporter(Reporter):
             value: The context value.
 
         Returns:
-            An array h5py can write.
+            An array h5py can write, or a :class:`_Nested` of them.
 
         Raises:
             TypeError: If the value is not numeric.
         """
+        entries = _set_entries(value)
+        if entries is not None:
+            attributes = {}
+            groups_key = getattr(value, "num_groups_key", None)
+            if isinstance(groups_key, str):
+                attributes["num_groups_key"] = groups_key
+            return _Nested(
+                entries={
+                    name: self._as_data(f"{key}/{name}", item)
+                    for name, item in entries.items()
+                },
+                attrs=attributes,
+            )
         try:
             array = np.asarray(value)
         except (TypeError, ValueError) as exc:
@@ -223,7 +306,9 @@ def read_series(path: str | Path, key: str) -> list[Any]:
         key: The context key.
 
     Returns:
-        The values, one per step, scalars unwrapped to floats.
+        The values, one per step, scalars unwrapped to floats.  A key that
+        was written as a subgroup comes back as a dict of its entries, in
+        the order it was stored in.
 
     Raises:
         KeyError: If a step does not hold the key, naming the step.
@@ -237,11 +322,44 @@ def read_series(path: str | Path, key: str) -> list[Any]:
                 raise KeyError(
                     f"{name} has no {key!r}; it holds {sorted(group)}"
                 )
-            data = group[key][()]
-            values.append(
-                float(data) if np.ndim(data) == 0 else np.asarray(data)
-            )
+            entry = group[key]
+            if isinstance(entry, h5py.Group):
+                values.append({
+                    member: _unwrap(entry[member][()])
+                    for member in _stored_order(entry)
+                })
+            else:
+                values.append(_unwrap(entry[()]))
     return values
+
+
+def _stored_order(group: h5py.Group) -> list[str]:
+    """The entry order a subgroup was written in.
+
+    A group lists its members alphabetically, which is not the order an
+    XSSet stores them in, and ``XSSet.from_array`` rebuilds from that order.
+
+    Args:
+        group: The subgroup.
+
+    Returns:
+        Its entry names, as written, falling back to alphabetical.
+    """
+    stored = group.attrs.get("keys")
+    if stored is None:
+        return sorted(group)
+    names = [
+        item.decode("utf-8") if isinstance(item, bytes) else str(item)
+        for item in stored
+    ]
+    # Alphabetical for anything the attribute missed, so a hand-edited file
+    # still reads completely rather than silently short.
+    return names + sorted(set(group) - set(names))
+
+
+def _unwrap(data: Any) -> Any:
+    """A stored value, scalars as floats."""
+    return float(data) if np.ndim(data) == 0 else np.asarray(data)
 
 
 def _version() -> str:

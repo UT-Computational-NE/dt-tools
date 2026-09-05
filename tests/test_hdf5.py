@@ -299,6 +299,94 @@ class TestRefusals:
         reporter.close()
 
 
+class TestNestedValues:
+    """A value that is itself a set of named arrays."""
+
+    def set_like(self):
+        """A mapping of names to arrays, in a deliberate non-alphabetical order."""
+        return {
+            "XSTR": np.array([0.24, 0.83]),
+            "XSS": np.array([[0.50, 0.03], [0.00, 1.10]]),
+            "CHI": np.array([1.0, 0.0]),
+        }
+
+    def test_it_is_written_as_a_subgroup(self, tmp_path) -> None:
+        """One dataset per entry, so the shapes survive."""
+        out = tmp_path / "nested.h5"
+        with Hdf5Reporter(out) as reporter:
+            reporter.report({"xsset": self.set_like(), "power": 1.0})
+        with h5py.File(out, "r") as handle:
+            group = handle["STATE_0001/xsset"]
+            assert sorted(group) == ["CHI", "XSS", "XSTR"]
+            assert group["XSS"].shape == (2, 2)
+            assert group["XSTR"][()] == pytest.approx([0.24, 0.83])
+
+    def test_the_entry_order_is_kept(self, tmp_path) -> None:
+        """A group lists members alphabetically; a set has its own order."""
+        out = tmp_path / "order.h5"
+        with Hdf5Reporter(out) as reporter:
+            reporter.report({"xsset": self.set_like()})
+        with h5py.File(out, "r") as handle:
+            stored = list(handle["STATE_0001/xsset"].attrs["keys"])
+        assert [str(name) for name in stored] == ["XSTR", "XSS", "CHI"]
+
+    def test_read_series_returns_the_entries_in_that_order(
+        self, tmp_path
+    ) -> None:
+        """Because XSSet.from_array rebuilds from the set's own order."""
+        out = tmp_path / "read.h5"
+        with Hdf5Reporter(out) as reporter:
+            reporter.report({"xsset": self.set_like()})
+            reporter.report({"xsset": self.set_like()})
+        series = read_series(out, "xsset")
+        assert len(series) == 2
+        assert list(series[0]) == ["XSTR", "XSS", "CHI"]
+        assert series[0]["XSS"] == pytest.approx(
+            np.array([[0.50, 0.03], [0.00, 1.10]])
+        )
+
+    def test_the_number_of_groups_key_is_kept_when_there_is_one(
+        self, tmp_path
+    ) -> None:
+        """What XSSet.from_array needs, beyond the keys and the shapes."""
+
+        class SetLike(dict):
+            """Shaped like an xs_tools XSSet."""
+
+            num_groups_key = "XSTR"
+
+        out = tmp_path / "meta.h5"
+        with Hdf5Reporter(out) as reporter:
+            reporter.report({"xsset": SetLike(self.set_like())})
+        with h5py.File(out, "r") as handle:
+            attributes = handle["STATE_0001/xsset"].attrs
+            assert attributes["num_groups_key"] == "XSTR"
+
+    def test_an_object_that_is_not_a_mapping_is_unaffected(
+        self, tmp_path
+    ) -> None:
+        """Arrays still land as datasets, not as one-entry groups."""
+        out = tmp_path / "plain.h5"
+        with Hdf5Reporter(out) as reporter:
+            reporter.report({"flux": np.array([1.0, 2.0])})
+        with h5py.File(out, "r") as handle:
+            assert isinstance(handle["STATE_0001/flux"], h5py.Dataset)
+
+    def test_a_mapping_keyed_by_numbers_is_still_refused(
+        self, tmp_path
+    ) -> None:
+        """HDF5 names entries with strings; this is not a set."""
+        with Hdf5Reporter(tmp_path / "keys.h5") as reporter:
+            with pytest.raises(TypeError, match="only numeric values"):
+                reporter.report({"lookup": {1.0: 2.0}})
+
+    def test_a_non_numeric_entry_names_itself(self, tmp_path) -> None:
+        """Which entry of which key, rather than just the key."""
+        with Hdf5Reporter(tmp_path / "bad.h5") as reporter:
+            with pytest.raises(TypeError, match="xsset/CHI"):
+                reporter.report({"xsset": {"CHI": "not a spectrum"}})
+
+
 class TestReadSeries:
     """The cost of the layout, paid in one place."""
 

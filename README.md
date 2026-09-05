@@ -258,6 +258,7 @@ leaves every completed step readable and a key may change shape between steps:
 ```
 /STATE_0001/power       scalar
 /STATE_0001/flux        (2,)
+/STATE_0001/xsset/XSTR  (2,)      a mapping value becomes a subgroup
 /STATE_0002/...
 ```
 
