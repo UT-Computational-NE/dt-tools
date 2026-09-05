@@ -25,6 +25,7 @@ from dt_tools.core.filters import (
     FilterKeyError,
     FilterReuseError,
 )
+from dt_tools.core.accelerate import ACCELERATIONS, ANDERSON, PICARD, Accelerator
 from dt_tools.core.sweep import (
     GAUSS_SEIDEL,
     JACOBI,
@@ -239,6 +240,9 @@ class Twin:
     filters: list[Filter] = field(default_factory=list)
     sweep: str = GAUSS_SEIDEL
     max_workers: int = 1
+    acceleration: str = PICARD
+    acceleration_depth: int = 5
+    relaxation: float = 1.0
 
     def __post_init__(self) -> None:
         """Validate the iteration and convergence settings.
@@ -254,6 +258,7 @@ class Twin:
             )
         self._check_tolerances()
         self._check_sweep()
+        self._check_acceleration()
 
     def _check_sweep(self) -> None:
         """Validate the sweep settings.
@@ -634,6 +639,7 @@ class Twin:
         """
         atol, rtol = self._effective_tolerances()
         self._check_sweep()
+        self._check_acceleration()
 
         # Guard: __post_init__ keeps max_iterations >= 1, so the loop runs.
         error = math.inf
@@ -679,6 +685,45 @@ class Twin:
             max_workers=min(self.max_workers, len(group.components))
         )
 
+    def _check_acceleration(self) -> None:
+        """Validate the acceleration settings.
+
+        Raises:
+            ValueError: If the method is unknown, the depth is negative, or
+                the relaxation is not positive.
+        """
+        if self.acceleration not in ACCELERATIONS:
+            raise ValueError(
+                f"acceleration must be one of {list(ACCELERATIONS)}, got "
+                f"{self.acceleration!r}"
+            )
+        if self.acceleration_depth < 0:
+            raise ValueError(
+                f"acceleration_depth must be >= 0, got "
+                f"{self.acceleration_depth}"
+            )
+        if self.relaxation <= 0.0:
+            raise ValueError(
+                f"relaxation must be > 0, got {self.relaxation}"
+            )
+
+    def _accelerator(self) -> Accelerator | None:
+        """An accelerator for one group's iteration, or nothing.
+
+        Returns:
+            An :class:`~dt_tools.core.accelerate.Accelerator`, or None when
+            the iteration is plain undamped Picard and there is nothing for
+            one to do.
+        """
+        if self.acceleration == ANDERSON:
+            return Accelerator(self.acceleration_depth, self.relaxation)
+        if self.relaxation != 1.0:
+            # A depth of zero extrapolates from nothing, which is Picard
+            # with the relaxation applied -- the fix for a group that
+            # oscillates rather than converges.
+            return Accelerator(0, self.relaxation)
+        return None
+
     def _sweep_to_convergence(
         self,
         group: CoupledGroup,
@@ -706,6 +751,7 @@ class Twin:
         worst_key: str | None = None
         worst_delta = 0.0
         worst_value = 0.0
+        accelerator = self._accelerator()
 
         for iteration in range(1, self.max_iterations + 1):
             parallel = self.sweep == JACOBI and iteration > 1
@@ -734,6 +780,12 @@ class Twin:
             )
             if error < 1.0:
                 break
+
+            # Accelerate only once the sweep has been judged: the test is on
+            # what the components produced, and the extrapolation is where
+            # the *next* sweep starts from.
+            if accelerator is not None:
+                ctx.update(accelerator.next(old_values, new_values))
 
         return error, worst_key, worst_delta, worst_value
 
