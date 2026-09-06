@@ -211,7 +211,10 @@ class _MemberView(Mapping):
 
     Args:
         outer: The shared context.
-        sources: Member key to the whole distribution it is scattered from.
+        scatter: Member key to the distribution key it is taken from.
+            Resolved lazily, so a key the members read only at finalize is
+            not touched while ``execute`` runs -- it has no dependency
+            edge, so it need not be in the context yet.
         index: Which member this is.
         writable: False for the finalize view, which is read-only exactly
             as the twin's own is.
@@ -220,13 +223,13 @@ class _MemberView(Mapping):
     def __init__(
         self,
         outer: Any,
-        sources: Mapping[str, Any],
+        scatter: Mapping[str, str],
         index: int,
         *,
         writable: bool = True,
     ) -> None:
         self._outer = outer
-        self._sources = sources
+        self._scatter = scatter
         self._index = index
         self._writable = writable
         #: What the member published, in the order it published it.
@@ -236,8 +239,8 @@ class _MemberView(Mapping):
         """Read a written, scattered or shared key, in that order."""
         if key in self.writes:
             return self.writes[key]
-        if key in self._sources:
-            return self._sources[key][self._index]
+        if key in self._scatter:
+            return self._outer[self._scatter[key]][self._index]
         return self._outer[key]
 
     def __setitem__(self, key: str, value: Any) -> None:
@@ -254,11 +257,11 @@ class _MemberView(Mapping):
 
     def __iter__(self) -> Any:
         """Iterate the keys visible to this member."""
-        return iter({*self._outer, *self._sources, *self.writes})
+        return iter({*self._outer, *self._scatter, *self.writes})
 
     def __len__(self) -> int:
         """How many keys are visible to this member."""
-        return len({*self._outer, *self._sources, *self.writes})
+        return len({*self._outer, *self._scatter, *self.writes})
 
 
 class Mapped(Component):
@@ -326,11 +329,12 @@ class Mapped(Component):
             was built from.
 
     Raises:
-        TypeError: If *factory* is not callable or does not return
-            components.
-        ValueError: If *count* is less than one, if the members disagree
-            about what they provide, or if a scattered key is not one the
-            members read.
+        TypeError: If *factory* is not callable, if *count* is not an
+            integer, or if the factory does not return components.
+        ValueError: If *count* is less than one, if the members provide
+            nothing or disagree about what they provide, if a scattered key
+            is not one the members read, or if scattering would leave the
+            ensemble depending on its own output.
     """
 
     def __init__(
@@ -346,6 +350,10 @@ class Mapped(Component):
             raise TypeError(
                 f"factory must be callable, got {type(factory).__name__}"
             )
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError(
+                f"count must be an integer, got {type(count).__name__}"
+            )
         if count < 1:
             raise ValueError(f"count must be >= 1, got {count}")
 
@@ -359,6 +367,11 @@ class Mapped(Component):
 
         first = self._members[0]
         self._member_provides = tuple(sorted(first.provides))
+        if not self._member_provides:
+            raise ValueError(
+                f"{first.name!r} provides nothing, so there is nothing to "
+                "gather"
+            )
         for index, member in enumerate(self._members):
             if set(member.provides) != set(self._member_provides):
                 raise ValueError(
@@ -386,6 +399,13 @@ class Mapped(Component):
             else f"mapped:{first.name}"
         )
         self._name = default if name is None else str(name)
+
+        overlap = self.requires & self.provides
+        if overlap:
+            raise ValueError(
+                f"{sorted(overlap)} is both required and provided; a "
+                "component cannot depend on its own output"
+            )
 
     # -- Component contract ------------------------------------------
 
@@ -418,22 +438,34 @@ class Mapped(Component):
         """Swap each scattered member key for the distribution it comes from."""
         return {self._scatter.get(key, key) for key in keys}
 
-    def _sources(self, ctx: Any) -> dict[str, Any]:
-        """The distributions this step scatters from, length-checked once.
+    def _check(self, ctx: Any, member_keys: set[str]) -> None:
+        """Check the distributions this phase scatters from.
+
+        Only the keys read in this phase are looked at.  A key the members
+        read at finalize carries no dependency edge, so it need not be in
+        the context yet while ``execute`` runs, and touching it there would
+        break the very case ``finalizes_from`` exists for.
 
         Args:
             ctx: The shared context.
-
-        Returns:
-            Member key to the whole distribution.
+            member_keys: The member keys read in this phase.
 
         Raises:
-            ValueError: If a distribution is not *count* values long, which
-                includes the scalar somebody meant to be a distribution.
+            ValueError: If a distribution is not a positional sequence of
+                *count* values -- which covers the scalar somebody meant to
+                be a distribution, and the mapping or string that would be
+                indexed by key or by character rather than by position.
         """
-        sources = {}
         for member_key, distribution_key in self._scatter.items():
+            if member_key not in member_keys:
+                continue
             values = ctx[distribution_key]
+            if isinstance(values, (str, bytes, Mapping)):
+                raise ValueError(
+                    f"{self._name}: {distribution_key!r} is "
+                    f"{type(values).__name__}; a distribution is indexed by "
+                    "position, so a mapping or a string is refused"
+                )
             try:
                 length = len(values)
             except TypeError:
@@ -447,8 +479,6 @@ class Mapped(Component):
                     f"{self._name}: {distribution_key!r} holds {length} "
                     f"values but there are {len(self._members)} members"
                 )
-            sources[member_key] = values
-        return sources
 
     def execute(self, ctx: Any) -> None:
         """Run every member, and gather what they publish.
@@ -457,12 +487,12 @@ class Mapped(Component):
             KeyError: If a member leaves one of its provided keys unset,
                 which would make the gathered key ragged.
         """
-        sources = self._sources(ctx)
+        self._check(ctx, self._reads)
         columns: dict[str, list[Any]] = {
             key: [] for key in self._member_provides
         }
         for index, member in enumerate(self._members):
-            view = _MemberView(ctx, sources, index)
+            view = _MemberView(ctx, self._scatter, index)
             try:
                 member.execute(view)
             except Exception as exc:
@@ -480,9 +510,9 @@ class Mapped(Component):
 
     def finalize_step(self, ctx: Mapping[str, Any]) -> None:
         """Advance every member once."""
-        sources = self._sources(ctx)
+        self._check(ctx, self._finalize_reads)
         for index, member in enumerate(self._members):
-            view = _MemberView(ctx, sources, index, writable=False)
+            view = _MemberView(ctx, self._scatter, index, writable=False)
             try:
                 member.finalize_step(view)
             except Exception as exc:

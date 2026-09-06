@@ -97,9 +97,10 @@ advances each exactly once per step.
 **Only the scattered keys vary.** Everything else is read from the shared
 context, which is the right default — the step size and the coolant
 temperature are shared, and it is the power that differs. A scattered key
-must be a sequence of `count` values; a scalar is refused rather than
-broadcast, because a scalar where a distribution was meant is the mistake
-that cannot be seen in the output. The same translation applies to
+must be a positional sequence of `count` values; a scalar is refused rather
+than broadcast, and so are a mapping and a string, because each of those
+where a distribution was meant is a mistake that cannot be seen in the
+output. The same translation applies to
 `finalizes_from`, so a chain that reads its flux at finalize can be scattered
 on it too.
 

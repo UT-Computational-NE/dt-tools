@@ -237,6 +237,45 @@ class TestRefusals:
         with pytest.raises(ValueError, match="cannot scatter"):
             Mapped(lambda index: Scale(), 2, scatter={"power": "powers"})
 
+    def test_a_count_that_is_not_an_integer(self) -> None:
+        """Rather than an unhelpful one from range()."""
+        with pytest.raises(TypeError, match="count must be an integer"):
+            Mapped(lambda index: Scale(), 2.5, scatter={"x": "xs"})
+
+    def test_members_that_provide_nothing(self) -> None:
+        """There would be nothing to gather."""
+
+        class Nothing(Component):
+            """Reads and publishes nothing."""
+
+            name = "nothing"
+            requires = {"x"}
+            provides: set = set()
+
+            def execute(self, ctx):
+                """Write nothing."""
+
+        with pytest.raises(ValueError, match="provides nothing"):
+            Mapped(lambda index: Nothing(), 2, scatter={"x": "xs"})
+
+    def test_scattering_from_its_own_output(self) -> None:
+        """Which would otherwise resolve as a cycle of one that does nothing."""
+        with pytest.raises(ValueError, match="cannot depend on its own"):
+            Mapped(lambda index: Scale(), 2,
+                   scatter={"x": "pin_y"}, prefix="pin_")
+
+    def test_a_mapping_where_a_distribution_was_meant(self) -> None:
+        """It has a length, and would be indexed by key rather than position."""
+        twin = Twin().add(Mapped(lambda index: Scale(), 3, scatter={"x": "xs"}))
+        with pytest.raises(ValueError, match="indexed by position"):
+            twin.run({"xs": {0: 1.0, 1: 2.0, 2: 3.0}, "gain": 1.0})
+
+    def test_a_string_where_a_distribution_was_meant(self) -> None:
+        """Which would otherwise scatter characters, silently."""
+        twin = Twin().add(Mapped(lambda index: Scale(), 3, scatter={"x": "xs"}))
+        with pytest.raises(ValueError, match="indexed by position"):
+            twin.run({"xs": "abc", "gain": 1.0})
+
     def test_a_distribution_of_the_wrong_length(self) -> None:
         """Checked every step, since the length is data."""
         twin = Twin().add(Mapped(lambda index: Scale(), 3, scatter={"x": "xs"}))
@@ -369,7 +408,12 @@ class TestInATwin:
         assert context["mean_y"] == pytest.approx(4.0)
 
     def test_a_scattered_finalize_read_makes_no_edge(self) -> None:
-        """So an ensemble of chains stays out of the cycle, as one does."""
+        """So an ensemble of chains stays out of the cycle, as one does.
+
+        And it has to *run*: a finalize read creates no edge, so the key it
+        scatters from is produced after this component, and fetching it any
+        earlier than finalize breaks the case the declaration exists for.
+        """
         mapped = Mapped(lambda index: Accumulate(), 2,
                         scatter={"x": "xs"}, prefix="each_")
         twin = (
@@ -379,3 +423,6 @@ class TestInATwin:
                          requires={"each_total"}))
         )
         assert [step.name for step in twin.validate()] == ["each_accumulate", "xs"]
+        twin.step({})
+        twin.step({})
+        assert twin.step({})["each_total"] == (3.0, 2.0)
