@@ -10,3 +10,11 @@ venv/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Generated verification report: the source of truth is verification/*.py.
+verification/report.tex
+verification/report.pdf
+verification/*.aux
+verification/*.log
+verification/*.out
+verification/*.toc

@@ -192,7 +192,12 @@ class TestAndersonOnALinearFixedPoint:
     ``n + 1`` iterations, however slowly Picard would have crawled.
     """
 
-    MATRIX = np.array([[0.9, 0.2], [0.1, 0.85]])
+    # A genuine contraction: rho(M) = 0.7186. Worth stating, because a
+    # matrix that merely looks small can have a spectral radius above one
+    # -- [[0.9, 0.2], [0.1, 0.85]] does, at 1.0186 -- and then plain
+    # iteration diverges while a test comparing the observed rate to
+    # rho(M) still passes, since that identity holds either way.
+    MATRIX = np.array([[0.6, 0.2], [0.1, 0.55]])
     OFFSET = np.array([1.0, -0.5])
 
     @property
@@ -203,6 +208,10 @@ class TestAndersonOnALinearFixedPoint:
     def apply(self, x) -> np.ndarray:
         """One application of ``g``."""
         return self.MATRIX @ np.asarray(x, dtype=float) + self.OFFSET
+
+    def test_the_iteration_is_a_contraction(self) -> None:
+        """The premise of the rest: rho(M) < 1, so x* is attracting."""
+        assert max(abs(np.linalg.eigvals(self.MATRIX))) < 1.0
 
     def test_picard_contracts_at_the_spectral_radius(self) -> None:
         """The baseline the acceleration has to beat, and its exact rate."""
@@ -231,9 +240,12 @@ class TestAndersonOnALinearFixedPoint:
         picard = np.zeros(2)
         for _ in range(4):
             picard = self.apply(picard)
-        assert np.linalg.norm(picard - self.fixed_point) > 1.0
+        # Not "Picard is bad" but "Anderson is exact": at the same iterate
+        # plain iteration is still six orders of magnitude away.
+        assert (np.linalg.norm(picard - self.fixed_point)
+                > 1e6 * np.linalg.norm(np.asarray(x) - self.fixed_point))
 
-    @pytest.mark.parametrize("ridge", [1e-10, 1e-12, 1e-14])
+    @pytest.mark.parametrize("ridge", [1e-8, 1e-10, 1e-12])
     def test_the_ridge_biases_the_extrapolation_in_proportion(
         self, ridge
     ) -> None:
@@ -241,15 +253,25 @@ class TestAndersonOnALinearFixedPoint:
 
         At the step where the history first spans the space the error is
         proportional to *ridge* -- a decade of regularisation buys a decade
-        of bias -- and only roundoff floors it.  Worth pinning: it is the
-        one place the default trades accuracy for conditioning.
+        of bias -- with a constant of about 82 for this problem, holding
+        over four decades until roundoff floors it near 1e-14.  Worth
+        pinning: it is the one place the default trades accuracy for
+        conditioning.
         """
         anderson = Anderson(depth=2, ridge=ridge)
         x = [0.0, 0.0]
         for _ in range(3):
             x = anderson.next(x, list(self.apply(x)))
         error = np.linalg.norm(np.asarray(x) - self.fixed_point)
-        assert error == pytest.approx(1.7e6 * ridge, rel=0.2)
+        assert error == pytest.approx(82.5 * ridge, rel=0.05)
+
+    def test_without_the_ridge_termination_is_exact(self) -> None:
+        """Set it to zero and the third iterate is at machine precision."""
+        anderson = Anderson(depth=2, ridge=0.0)
+        x = [0.0, 0.0]
+        for _ in range(3):
+            x = anderson.next(x, list(self.apply(x)))
+        assert np.asarray(x) == pytest.approx(self.fixed_point, abs=1e-13)
 
     def test_depth_zero_is_plain_iteration(self) -> None:
         """With no history to extrapolate from it must return g(x) itself."""
