@@ -197,6 +197,31 @@ def crossing_time(times, values, fraction: float = 1.0 - 1.0 / np.e) -> float:
     return float(times[index - 1] + weight * (times[index] - times[index - 1]))
 
 
+def staged_march(step, stages):
+    """March a component over several step sizes, on one time axis.
+
+    A transient with widely separated timescales cannot be plotted from a
+    single step size: too coarse and the fast stage has already finished
+    before the first sample, too fine and the slow stage is unreachable.
+    So the same transient is marched in stages, coarsening as it settles,
+    and the times are accumulated.
+
+    Args:
+        step: ``step(dt, count) -> array`` of the quantity per step.
+        stages: ``(dt, count)`` pairs, in order.
+
+    Returns:
+        ``(times, values)``.
+    """
+    times, values, clock = [], [], 0.0
+    for dt, count in stages:
+        block = np.asarray(step(dt, count), dtype=float)
+        times.append(clock + np.arange(1, len(block) + 1) * dt)
+        values.append(block)
+        clock = times[-1][-1]
+    return np.concatenate(times), np.concatenate(values)
+
+
 def build(sections: list[Section], title: str, path: Path) -> Path:
     """Write the report and compile it.
 

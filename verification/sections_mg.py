@@ -5,7 +5,14 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 import numpy as np
 
-from harness import Check, Section, Test, crossing_time, save
+from harness import (
+    Check,
+    Section,
+    Test,
+    crossing_time,
+    save,
+    staged_march,
+)
 
 from dt_tools import Twin
 from dt_tools.components import U235_THERMAL_6GROUP
@@ -322,17 +329,30 @@ def _mgk_transition() -> Test:
     dt, hold = 1.0, 3_000
     start, end = fixed_source_flux(low), fixed_source_flux(high)
 
+    # Staged, because the prompt collapse takes ~9 us and the delayed
+    # approach ~79 s: at a single step size one of the two is invisible.
     kinetics = _driven(low)
-    trace = _march(kinetics, [high] * hold, dt)
-    times = np.arange(1, hold + 1) * dt
+    times, trace = staged_march(
+        lambda step, count: _march(kinetics, [high] * count, step),
+        [(1e-6, 2_000), (1e-3, 2_000), (1.0, hold)],
+    )
     forward = float(kinetics.flux[0])
     back = _march(kinetics, [low] * hold, dt)[-1]
+
+    prompt_rate = VELOCITY * (
+        high + SCATTER + DIFFUSION * BUCKLING - (1.0 - BETA) * NU_FISSION
+    )
 
     residual = np.abs(trace - end)
     tail = (times > 300.0) & (residual > 1e-13 * end)
     measured_rate = -float(
         np.polyfit(times[tail], np.log(residual[tail]), 1)[0]
     )
+    # Measured against the analytic starting equilibrium, not the first
+    # sample -- at a coarse step the first sample is already past the
+    # prompt stage, and 1-1/e of what is left is not the transition.
+    prompt = times[np.argmax(np.abs(trace - start)
+                             >= (1.0 - 1.0 / np.e) * abs(end - start))]
     transition = crossing_time(times, trace)
 
     checks = [
@@ -344,6 +364,14 @@ def _mgk_transition() -> Test:
         Check(r"\(\phi\) after the round trip", start, float(back),
               r"\(1\times10^{-9}\)",
               note="Out and back closes on the flux it left."),
+        Check(r"prompt time constant (s)", 1.0 / prompt_rate,
+              float(prompt) / (1.0 - 1.0 / np.e), r"order of magnitude",
+              note=r"Analytic value $1/[v(\Sigma_r - (1-\beta)"
+                   r"\nu\Sigma_f)]$. The measured column is the "
+                   r"$1-1/e$ crossing divided by $1-1/e$, so the two are "
+                   r"comparable; they agree to a factor of about two, "
+                   r"which is all a single-mode estimate of a "
+                   r"seven-mode system should be expected to."),
         Check(r"asymptotic decay rate (1/s)", None, measured_rate, "---",
               note=rf"Governed by the longest-lived precursor group; "
                    rf"$1/\lambda_1 = 78.7\,$s against a measured "
@@ -352,21 +380,25 @@ def _mgk_transition() -> Test:
         Check(r"time to cover \(1-1/e\) (s)", None, transition, "---"),
     ]
 
-    _, axes = plt.subplots(2, 1, figsize=(6.2, 4.4))
-    axes[0].plot(times, trace, label="computed")
+    _, axes = plt.subplots(2, 1, figsize=(6.4, 4.6),
+                           constrained_layout=True)
+    axes[0].semilogx(times, trace, label="computed")
     axes[0].axhline(start, color="0.4", ls=":",
-                    label=r"$\phi_\infty(\Sigma_a^1)$")
+                    label=r"$\phi_\infty(\Sigma_a^1)$, before")
     axes[0].axhline(end, color="k", ls="--",
-                    label=r"$\phi_\infty(\Sigma_a^2)$")
-    axes[0].plot([transition], [trace[0] + (end - trace[0])
-                                * (1.0 - 1.0 / np.e)], "ro", ms=5,
-                 label=rf"$1-1/e$ at {transition:.0f} s")
-    # The excursion is over in a few hundred seconds; the residual panel
-    # below needs the full window to show the asymptote.
-    axes[0].set_xlim(0, 400)
+                    label=r"$\phi_\infty(\Sigma_a^2)$, after")
+    axes[0].axvline(1.0 / prompt_rate, color="tab:red", lw=0.9, ls="-.")
+    axes[0].annotate(
+        rf"prompt time constant, $1/v\Sigma_r = "
+        rf"{1e6/prompt_rate:.0f}\,\mu\mathrm{{s}}$",
+        xy=(1.0 / prompt_rate, 0.62), xycoords=("data", "axes fraction"),
+        fontsize=7, xytext=(5, 0), textcoords="offset points",
+        color="tab:red", va="center",
+        bbox={"fc": "white", "ec": "none", "alpha": 0.85, "pad": 1.0},
+    )
+    axes[0].set_xlabel("time (s), logarithmic")
     axes[0].set_ylabel(r"$\phi$ (cm$^{-2}$s$^{-1}$)")
-    axes[0].set_xlabel("time (s)")
-    axes[0].legend(fontsize=7)
+    axes[0].legend(fontsize=7, loc="center left")
     axes[1].semilogy(times, residual, label=r"$|\phi(t)-\phi_\infty|$")
     anchor = int(np.argmax(times > 250.0))
     axes[1].semilogy(
@@ -396,8 +428,12 @@ def _mgk_transition() -> Test:
         checks=checks,
         figure=figure,
         caption=r"""Flux transition between two fixed-source equilibria.
-        \emph{Top}: bounded by both steady states. \emph{Bottom}: the
-        residual against its fitted exponential over the full window,
+        \emph{Top}: on a logarithmic time axis, because the two stages are
+        seven decades apart --- the prompt flux redistributes in
+        $\sim 9\,\mu$s, and the delayed approach then takes minutes. A
+        linear axis at any single step size shows only one of them. The
+        path is bounded by both steady states throughout.
+        \emph{Bottom}: the residual against its fitted exponential,
         whose time constant is set by the longest-lived precursor group
         rather than by anything in the group structure. The floor beyond
         $t \approx 2200\,$s is double precision: the residual there is
