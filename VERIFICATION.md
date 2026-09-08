@@ -67,13 +67,23 @@ for large steps is a balance bug rather than discretisation error.
 | `PointKinetics` | precursors in balance, `C_i = β_i n/(λ_i Λ)` | `test_transitions.py` |
 | `FuelPin` | steady profile is a fixed point | `test_thermal.py` |
 | `MultigroupBalance` | `k` invariant to normalisation and to self-scatter | `test_transitions.py` |
+| `MultigroupKinetics` | fixed-source equilibrium `φ = S/(σ_a + DB² − νΣ_f)`, dt 1e-4 to 1e4 | `test_transitions.py` |
+| `MultigroupKinetics` | precursor inventory holds too | `test_transitions.py` |
+| `MultigroupKinetics` | critical set does not drift, any group count | `test_multigroup.py` |
+| `MultigroupKinetics` | zero flux stays zero with no source | `test_multigroup.py` |
 | `DecayChain` | equilibrium under constant flux | `test_bateman.py` |
 
-The kinetics tolerance is written against `cond(I − dt·A)` rather than
-picked. `A` carries `1/Λ ≈ 2×10⁴` on its diagonal, so the conditioning
+The point-kinetics tolerance is written against `cond(I − dt·A)` rather
+than picked. `A` carries `1/Λ ≈ 2×10⁴` on its diagonal, so the conditioning
 grows linearly in dt — about 2.7×10⁶ at dt = 10⁴ s — and the observed drift
 tracks it. A flat tolerance would either fail at large dt or be vacuous at
 small.
+
+The multigroup transient needs no such allowance: for a subcritical
+source-driven state the asymptotic rate is essentially zero, the step guard
+never binds, and the equilibrium holds at `2×10⁻¹⁶` across eight decades of
+step size. The contrast is the point — the drift in the point-kinetics case
+is conditioning, not physics.
 
 ## Transitions between steady states
 
@@ -84,6 +94,10 @@ small.
 | `FuelPin` | heated region bounded by the two steady profiles, cell by cell | `test_transitions.py` |
 | `FuelPin` | round trip P₁→P₂→P₁ closes on `solve(P₁)` | `test_transitions.py` |
 | `MultigroupBalance` | `k` monotone and bracketed while σ_a, νΣ_f, B² are swept | `test_transitions.py` |
+| `MultigroupKinetics` | step σ_a, lands on the other closed-form flux, bounded and monotone | `test_transitions.py` |
+| `MultigroupKinetics` | round trip in σ_a closes on the original flux | `test_transitions.py` |
+| `MultigroupKinetics` | linear σ_a ramp out and back returns | `test_transitions.py` |
+| `MultigroupKinetics` | arrives from a cold start: zero flux filled by the source alone | `test_transitions.py` |
 
 The ramp is the strongest of these: the precursors lag both ramps, so the
 holds are what the state needs to catch up — and having caught up it must

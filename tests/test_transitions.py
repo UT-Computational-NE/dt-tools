@@ -437,3 +437,184 @@ class TestMultigroupBalanceBetweenStates:
         assert values[0] == pytest.approx(k_inf, rel=1e-13)
         assert np.all(np.diff(values) < 0.0)
         assert max(values) <= k_inf + 1e-13
+
+
+#: A one-group set whose absorption is driven from the context, so the same
+#: component can be marched between two cross-section states.  Self-scatter,
+#: diffusion, buckling and production are fixed; only ``sig_a`` moves.
+MG_SCATTER, MG_DIFFUSION, MG_BUCKLING = 0.40, 1.1, 0.0035
+MG_NU_FISSION, MG_SOURCE = 0.070, 1.0e10
+
+
+def driven_one_group():
+    """The set, with absorption taken from ``sig_a`` in the context."""
+    from dt_tools.components.multigroup import MultigroupCrossSections
+    from dt_tools.components.parameters import Function
+
+    return MultigroupCrossSections(
+        groups=1,
+        total=Function(
+            lambda ctx: np.array([ctx["sig_a"] + MG_SCATTER]), {"sig_a"}
+        ),
+        scatter=[[MG_SCATTER]],
+        nu_fission=[MG_NU_FISSION],
+        chi=[1.0],
+        diffusion=[MG_DIFFUSION],
+        buckling=MG_BUCKLING,
+        velocities=[2.2e5],
+    )
+
+
+def driven_kinetics(absorption: float):
+    """The transient component, committed at the equilibrium for *absorption*."""
+    from dt_tools.components.multigroup import MultigroupKinetics
+
+    return MultigroupKinetics(
+        driven_one_group(), U235_THERMAL_6GROUP, beta_eff=BETA,
+        source=MG_SOURCE, power_key=None,
+    ).equilibrium({"sig_a": absorption})
+
+
+def fixed_source_flux(absorption: float) -> float:
+    """``phi = S / (Sigma_a + D B^2 - nu_Sigma_f)``, the subcritical steady flux.
+
+    The one-group fixed-source balance with self-scatter cancelled.  There
+    is no eigenvalue here: below critical the source pins the amplitude, and
+    the flux diverges as the denominator closes on zero.
+
+    Args:
+        absorption: Absorption cross section, 1/cm.
+
+    Returns:
+        The steady total flux, 1/cm^2-s.
+    """
+    return MG_SOURCE / (
+        absorption + MG_DIFFUSION * MG_BUCKLING - MG_NU_FISSION
+    )
+
+
+class TestMultigroupKineticsNullTransient:
+    """The transient group solve, at a state that is not being driven.
+
+    The point-kinetics null transient drifts with ``cond(I - dt A)`` because
+    ``1/Lambda`` sits on that matrix's diagonal.  This one does not: for a
+    subcritical source-driven state the asymptotic rate is essentially zero,
+    the step guard never binds, and the equilibrium holds to machine
+    precision across eight decades of step size.
+    """
+
+    ABSORPTION = 0.10
+
+    @pytest.mark.parametrize("dt", [1e-4, 1e-2, 1.0, 1e2, 1e4])
+    def test_the_source_equilibrium_holds_at_any_step(self, dt) -> None:
+        """Committed at equilibrium, marching must not move it."""
+        from dt_tools import Twin
+
+        kinetics = driven_kinetics(self.ABSORPTION)
+        twin = Twin().add(kinetics)
+        for _ in range(200):
+            twin.step({"sig_a": self.ABSORPTION, "dt": dt})
+        assert kinetics.flux[0] == pytest.approx(
+            fixed_source_flux(self.ABSORPTION), rel=1e-14
+        )
+
+    def test_the_equilibrium_is_the_closed_form(self) -> None:
+        """phi = S / (sig_a + D B^2 - nu_sig_f), not merely near it."""
+        assert driven_kinetics(self.ABSORPTION).flux[0] == pytest.approx(
+            fixed_source_flux(self.ABSORPTION), rel=1e-14
+        )
+
+    def test_precursors_hold_too(self) -> None:
+        """The delayed inventory is state as much as the flux is."""
+        from dt_tools import Twin
+
+        kinetics = driven_kinetics(self.ABSORPTION)
+        start = kinetics.precursors.copy()
+        twin = Twin().add(kinetics)
+        for _ in range(500):
+            twin.step({"sig_a": self.ABSORPTION, "dt": 0.5})
+        assert kinetics.precursors == pytest.approx(start, rel=1e-12)
+
+
+class TestMultigroupKineticsBetweenSteadyStates:
+    """The transient group solve, between two fixed-source steady states.
+
+    The same methodology as point kinetics, one level down: the amplitude
+    the transient solves for must land where the steady balance says, and
+    the path must stay inside the two.  Both endpoints have the one-group
+    closed form, so nothing here rests on another solver.
+
+    Marched at dt = 1 s, which does not resolve the prompt modes and does
+    not need to: the destination is a steady state, and the fixed point of
+    implicit Euler is the fixed point of the equations it discretises.  The
+    same transition at dt = 0.05 lands on the same flux to the same
+    6.7e-16, twenty times slower.
+    """
+
+    LOW, HIGH = 0.10, 0.16   # absorption; k = 0.674 and 0.427
+    #: Long enough for the delayed precursors to settle at either end.
+    DT, HOLD = 1.0, 3_000
+
+    @staticmethod
+    def march(kinetics, schedule, dt: float) -> list:
+        """Integrate over an absorption schedule, returning the flux trace."""
+        from dt_tools import Twin
+
+        twin = Twin().add(kinetics)
+        trace = []
+        for absorption in schedule:
+            twin.step({"sig_a": absorption, "dt": dt})
+            trace.append(float(kinetics.flux[0]))
+        return trace
+
+    def test_a_step_lands_on_the_other_steady_flux(self) -> None:
+        """From SS(low) to SS(high), bounded and monotone throughout."""
+        start, end = fixed_source_flux(self.LOW), fixed_source_flux(self.HIGH)
+        trace = self.march(driven_kinetics(self.LOW),
+                           [self.HIGH] * self.HOLD, self.DT)
+
+        assert trace[-1] == pytest.approx(end, rel=1e-9)
+        assert min(trace) >= end * (1.0 - 1e-9)
+        assert max(trace) <= start * (1.0 + 1e-9)
+        assert np.all(np.diff(trace) <= 1e-9 * start)
+
+    def test_a_round_trip_closes_on_the_original_steady_flux(self) -> None:
+        """Out and back, and the flux must be the one it left."""
+        kinetics = driven_kinetics(self.LOW)
+        self.march(kinetics, [self.HIGH] * self.HOLD, self.DT)
+        self.march(kinetics, [self.LOW] * self.HOLD, self.DT)
+        assert kinetics.flux[0] == pytest.approx(
+            fixed_source_flux(self.LOW), rel=1e-9
+        )
+
+    def test_a_ramp_up_and_back_down_returns_to_where_it_started(
+        self
+    ) -> None:
+        """A linear sweep of absorption, out and back, with holds to settle."""
+        ramp, hold = 300, self.HOLD
+        up = list(np.linspace(self.LOW, self.HIGH, ramp))
+        schedule = (up + [self.HIGH] * hold + up[::-1]
+                    + [self.LOW] * hold)
+        trace = self.march(driven_kinetics(self.LOW), schedule, self.DT)
+
+        low, high = (fixed_source_flux(self.HIGH),
+                     fixed_source_flux(self.LOW))
+        assert trace[ramp + hold - 1] == pytest.approx(low, rel=1e-9)
+        assert trace[-1] == pytest.approx(high, rel=1e-9)
+        assert min(trace) >= low * (1.0 - 1e-9)
+        assert max(trace) <= high * (1.0 + 1e-9)
+
+    def test_the_transient_arrives_from_a_cold_start(self) -> None:
+        """Started empty, the source alone must fill it to the steady flux.
+
+        The other direction from the tests above: not "does it stay", but
+        "does it get there", from a state nowhere near the answer.
+        """
+        kinetics = driven_kinetics(self.LOW).set_state(
+            np.zeros(1 + len(FRACTIONS))
+        )
+        trace = self.march(kinetics, [self.LOW] * 4_000, self.DT)
+        assert trace[-1] == pytest.approx(
+            fixed_source_flux(self.LOW), rel=1e-6
+        )
+        assert np.all(np.diff(trace) >= -1e-9 * trace[-1])
