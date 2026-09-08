@@ -201,6 +201,22 @@ class TestPacking:
         vector, layout = pack({"one": [5.0]})
         assert unpack(vector, layout)["one"] == [5.0]
 
+    def test_a_tuple_comes_back_a_tuple(self) -> None:
+        """A list would change the key's type behind the model's back.
+
+        Mapped gathers into tuples, so a gathered key exchanged inside an
+        accelerated group goes through here every sweep.
+        """
+        vector, layout = pack({"pins": (1.0, 2.0, 3.0)})
+        restored = unpack(vector, layout)["pins"]
+        assert restored == (1.0, 2.0, 3.0)
+        assert isinstance(restored, tuple)
+
+    def test_a_list_comes_back_a_list(self) -> None:
+        """The container is recorded, not defaulted to."""
+        vector, layout = pack({"xs": [1.0, 2.0]})
+        assert isinstance(unpack(vector, layout)["xs"], list)
+
     def test_a_zero_dimensional_value_is_left_alone(self) -> None:
         """It would come back as a 0-d array, changing the key's type."""
         import numpy as np  # pylint: disable=import-outside-toplevel

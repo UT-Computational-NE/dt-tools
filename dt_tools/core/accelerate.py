@@ -57,8 +57,10 @@ def pack(values: Mapping[str, Any]) -> tuple[list[float], list[tuple]]:
 
     Returns:
         ``(vector, layout)``, where the layout records each packed key and
-        how to restore it.  Keys that are not numbers, sequences of numbers
-        or arrays are absent from both.
+        how to restore it -- for an array its shape, and for a sequence the
+        container to rebuild, so a key holding a tuple does not come back a
+        list.  Keys that are not numbers, sequences of numbers or arrays
+        are absent from both.
     """
     vector: list[float] = []
     layout: list[tuple] = []
@@ -85,7 +87,8 @@ def pack(values: Mapping[str, Any]) -> tuple[list[float], list[tuple]]:
         except (TypeError, ValueError):
             continue
         if shape is None:
-            layout.append((key, "sequence", None, len(numbers)))
+            container = tuple if isinstance(value, tuple) else list
+            layout.append((key, "sequence", container, len(numbers)))
         else:
             layout.append((key, "array", tuple(shape), len(numbers)))
         vector.extend(numbers)
@@ -105,12 +108,16 @@ def unpack(vector: Sequence[float], layout: Sequence[tuple]) -> dict[str, Any]:
     values: dict[str, Any] = {}
     at = 0
     for key, kind, shape, size in layout:
+        # For a sequence, *shape* is the container to rebuild rather than a
+        # shape: restoring a tuple as a list would change the type of a key
+        # behind the model's back, which is what the packing rules above
+        # exist to prevent.
         chunk = list(vector[at:at + size])
         at += size
         if kind == "scalar":
             values[key] = chunk[0]
         elif kind == "sequence":
-            values[key] = chunk
+            values[key] = shape(chunk)
         else:
             # An array can only be here if numpy made it, so importing it
             # now cannot fail -- and importing dt_tools still does not.

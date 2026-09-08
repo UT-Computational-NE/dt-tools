@@ -77,6 +77,49 @@ and units are supplied in one place. Its reads are declared, because a
 callable's are not recoverable from the outside; `Rename` needs no
 declaration, since its sources are its mapping.
 
+## One component over a distribution
+
+A physics component solves one thing: a fuel pin at a power, a nuclide chain
+at a flux. The same physics over a distribution — 114 pins at their own
+powers, one chain per core region — is that component many times, which
+otherwise means a copy per element to keep in step.
+
+```python
+twin.add(Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1)), 114,
+                scatter={"power": "pin_power"}, prefix="pin_"))
+```
+
+Each member is built by its own call to the factory and carries its own
+state, so the fan-out is independent by construction and the two-phase
+contract composes: a member's `execute` stays repeatable, and `finalize_step`
+advances each exactly once per step.
+
+**Only the scattered keys vary.** Everything else is read from the shared
+context, which is the right default — the step size and the coolant
+temperature are shared, and it is the power that differs. A scattered key
+must be a positional sequence of `count` values; a scalar is refused rather
+than broadcast, and so are a mapping and a string, because each of those
+where a distribution was meant is a mistake that cannot be seen in the
+output. The same translation applies to
+`finalizes_from`, so a chain that reads its flux at finalize can be scattered
+on it too.
+
+**The prefix is what lets two fidelities coexist.** A core-average pin inside
+the feedback loop and a per-pin ensemble beside it both publish `fuel_temp`;
+without a prefix the second one collides. Outputs are gathered into tuples in
+member order, under the prefixed keys.
+
+Reductions are deliberately absent. A mean would immediately need a weighted
+mean, then a weight key, then a class for it — and `Derived` already reduces a
+gathered key in the one place the weighting is worth reading:
+
+```python
+twin.add(Derived("fuel_temp",
+                 lambda ctx: np.average(ctx["pin_fuel_temp"],
+                                        weights=ctx["pin_power"]),
+                 requires={"pin_fuel_temp", "pin_power"}))
+```
+
 ## Coupled components
 
 Feedback makes cycles. Reactor power depends on reactivity, reactivity

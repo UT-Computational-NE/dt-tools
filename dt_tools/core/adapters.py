@@ -8,6 +8,8 @@ class, and the wiring is what is worth reading.
     twin.add(Derived("thermal_power", lambda ctx: 1.1e6 * ctx["power_fraction"],
                      requires={"power_fraction"}))
     twin.add(Rename({"bank_position": ("rod_TR", "rod_RR", "rod_S1")}))
+    twin.add(Mapped(lambda i: FuelTemperature(pin), 114,
+                    scatter={"power": "pin_power"}, prefix="pin_"))
 
 Dependencies are declared rather than inferred.  A callable's reads cannot be
 recovered from the outside, and understating them is the one way to defeat
@@ -26,7 +28,7 @@ from typing import Any
 
 from dt_tools.core.component import Component
 
-__all__ = ["Derived", "Rename"]
+__all__ = ["Derived", "Mapped", "Rename"]
 
 
 def _names(value: Any, what: str) -> tuple[str, ...]:
@@ -192,6 +194,337 @@ class Derived(Component):
             f"Derived(name={self._name!r}, "
             f"requires={sorted(self._requires)!r}, "
             f"provides={sorted(self._provides)!r})"
+        )
+
+
+class _MemberView(Mapping):
+    """One member's view of the shared context.
+
+    Shared keys pass straight through; a scattered key yields that member's
+    element of the distribution.  Writes are captured rather than published,
+    so a member cannot reach the outer context and two members cannot see
+    each other -- which is what makes the fan-out independent by
+    construction.
+
+    A member may read a key it has just written, because some components
+    publish an inventory and then derive from it in the same ``execute``.
+
+    Args:
+        outer: The shared context.
+        scatter: Member key to the distribution key it is taken from.
+            Resolved lazily, so a key the members read only at finalize is
+            not touched while ``execute`` runs -- it has no dependency
+            edge, so it need not be in the context yet.
+        index: Which member this is.
+        writable: False for the finalize view, which is read-only exactly
+            as the twin's own is.
+    """
+
+    def __init__(
+        self,
+        outer: Any,
+        scatter: Mapping[str, str],
+        index: int,
+        *,
+        writable: bool = True,
+    ) -> None:
+        self._outer = outer
+        self._scatter = scatter
+        self._index = index
+        self._writable = writable
+        #: What the member published, in the order it published it.
+        self.writes: dict[str, Any] = {}
+
+    def __getitem__(self, key: str) -> Any:
+        """Read a written, scattered or shared key, in that order."""
+        if key in self.writes:
+            return self.writes[key]
+        if key in self._scatter:
+            return self._outer[self._scatter[key]][self._index]
+        return self._outer[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        """Capture a write.
+
+        Raises:
+            TypeError: On the read-only finalize view.
+        """
+        if not self._writable:
+            raise TypeError(
+                f"{key!r}: finalize_step gets a read-only view of the context"
+            )
+        self.writes[key] = value
+
+    def __iter__(self) -> Any:
+        """Iterate the keys visible to this member."""
+        return iter({*self._outer, *self._scatter, *self.writes})
+
+    def __len__(self) -> int:
+        """How many keys are visible to this member."""
+        return len({*self._outer, *self._scatter, *self.writes})
+
+
+class Mapped(Component):
+    """One component, run once per element of a distribution.
+
+    A physics component usually solves one thing: a fuel pin at a power, a
+    nuclide chain at a flux.  The same physics over a distribution -- 114
+    pins at their own powers, one chain per core region -- is that component
+    many times, and writing it out is a copy per element that then has to be
+    kept in step::
+
+        Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1)), 114,
+               scatter={"power": "pin_power"}, prefix="pin_")
+
+    The members share nothing.  Each is built by its own call to *factory*
+    and carries its own state, so the fan-out is independent by
+    construction, and the two-phase contract composes: if a member's
+    ``execute`` is repeatable then so is this one's, and ``finalize_step``
+    advances each member exactly once per step.
+
+    **Only the scattered keys vary.**  Everything else a member requires is
+    read straight from the shared context, which is the right default -- a
+    step size and a coolant temperature are shared, and it is the power that
+    differs.  A scattered key must be a sequence of *count* values; a scalar
+    is refused rather than broadcast, because a scalar where a distribution
+    was meant is the mistake that cannot be seen in the output.
+
+    The same transformation applies to ``finalizes_from``, so a component
+    that reads its driver at finalize -- a
+    :class:`~dt_tools.components.bateman.BatemanComponent` and its flux --
+    can be scattered on that key just as well.
+
+    **The prefix is what lets two fidelities coexist.**  A core-average pin
+    inside the feedback loop and a per-pin ensemble beside it both publish
+    ``fuel_temp``; without a prefix the second registration raises
+    :class:`~dt_tools.core.resolve.CollisionError`.
+
+    Outputs are gathered into tuples, in member order, under the prefixed
+    keys.  Tuples rather than arrays because the core carries no third-party
+    dependency; numpy takes them unchanged wherever one is wanted.
+
+    Reductions are deliberately absent.  A mean here would immediately need
+    a weighted mean, then a weight key, then a class for it -- and
+    :class:`Derived` already reduces a gathered key in the one place the
+    weighting is worth reading::
+
+        Derived("fuel_temp",
+                lambda ctx: np.average(ctx["pin_fuel_temp"],
+                                       weights=ctx["pin_power"]),
+                requires={"pin_fuel_temp", "pin_power"})
+
+    Args:
+        factory: Called with each index, returning that member.  The index
+            is passed so members may differ -- a burnup, a gap conductance
+            -- even when they do not.
+        count: How many members.
+        scatter: Member key to the distribution key it is taken from.  Any
+            key not named here is shared.
+        prefix: Prepended to every gathered key.
+        name: Component name.  Defaults to the prefix and the members'
+            name, which keeps two ensembles apart -- their prefixes must
+            already differ for their outputs not to collide.  With no
+            prefix it falls back to ``mapped:`` and the members' name, so
+            an ensemble is still distinguishable from the lone component it
+            was built from.
+
+    Raises:
+        TypeError: If *factory* is not callable, if *count* is not an
+            integer, or if the factory does not return components.
+        ValueError: If *count* is less than one, if the members provide
+            nothing or disagree about what they provide, if a scattered key
+            is not one the members read, or if scattering would leave the
+            ensemble depending on its own output.
+    """
+
+    def __init__(
+        self,
+        factory: Callable[[int], Component],
+        count: int,
+        *,
+        scatter: Mapping[str, str] | None = None,
+        prefix: str = "",
+        name: str | None = None,
+    ) -> None:
+        if not callable(factory):
+            raise TypeError(
+                f"factory must be callable, got {type(factory).__name__}"
+            )
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError(
+                f"count must be an integer, got {type(count).__name__}"
+            )
+        if count < 1:
+            raise ValueError(f"count must be >= 1, got {count}")
+
+        self._members = tuple(factory(index) for index in range(count))
+        for index, member in enumerate(self._members):
+            if not isinstance(member, Component):
+                raise TypeError(
+                    f"factory({index}) returned "
+                    f"{type(member).__name__}, not a Component"
+                )
+
+        first = self._members[0]
+        self._member_provides = tuple(sorted(first.provides))
+        if not self._member_provides:
+            raise ValueError(
+                f"{first.name!r} provides nothing, so there is nothing to "
+                "gather"
+            )
+        for index, member in enumerate(self._members):
+            if set(member.provides) != set(self._member_provides):
+                raise ValueError(
+                    f"member [{index}] provides "
+                    f"{sorted(member.provides)!r} but member [0] provides "
+                    f"{list(self._member_provides)!r}; a gathered key has to "
+                    "come from every member"
+                )
+
+        self._reads = set().union(*(m.requires for m in self._members))
+        self._finalize_reads = set().union(
+            *(m.finalizes_from for m in self._members)
+        )
+        self._scatter = dict(scatter or {})
+        unknown = set(self._scatter) - (self._reads | self._finalize_reads)
+        if unknown:
+            raise ValueError(
+                f"cannot scatter {sorted(unknown)}: the members do not read "
+                f"it. They read {sorted(self._reads | self._finalize_reads)}"
+            )
+
+        self._prefix = str(prefix)
+        default = (
+            f"{self._prefix}{first.name}" if self._prefix
+            else f"mapped:{first.name}"
+        )
+        self._name = default if name is None else str(name)
+
+        overlap = self.requires & self.provides
+        if overlap:
+            raise ValueError(
+                f"{sorted(overlap)} is both required and provided; a "
+                "component cannot depend on its own output"
+            )
+
+    # -- Component contract ------------------------------------------
+
+    @property
+    def name(self) -> str:
+        """Component name."""
+        return self._name
+
+    @property
+    def requires(self) -> set[str]:
+        """The members' shared reads, with the scattered ones replaced."""
+        return self._translate(self._reads)
+
+    @property
+    def provides(self) -> set[str]:
+        """Every member key, prefixed."""
+        return {self._prefix + key for key in self._member_provides}
+
+    @property
+    def finalizes_from(self) -> set[str]:
+        """The members' finalize reads, with the scattered ones replaced."""
+        return self._translate(self._finalize_reads)
+
+    @property
+    def members(self) -> tuple[Component, ...]:
+        """The members, in order, so each can be initialised on its own."""
+        return self._members
+
+    def _translate(self, keys: set[str]) -> set[str]:
+        """Swap each scattered member key for the distribution it comes from."""
+        return {self._scatter.get(key, key) for key in keys}
+
+    def _check(self, ctx: Any, member_keys: set[str]) -> None:
+        """Check the distributions this phase scatters from.
+
+        Only the keys read in this phase are looked at.  A key the members
+        read at finalize carries no dependency edge, so it need not be in
+        the context yet while ``execute`` runs, and touching it there would
+        break the very case ``finalizes_from`` exists for.
+
+        Args:
+            ctx: The shared context.
+            member_keys: The member keys read in this phase.
+
+        Raises:
+            ValueError: If a distribution is not a positional sequence of
+                *count* values -- which covers the scalar somebody meant to
+                be a distribution, and the mapping or string that would be
+                indexed by key or by character rather than by position.
+        """
+        for member_key, distribution_key in self._scatter.items():
+            if member_key not in member_keys:
+                continue
+            values = ctx[distribution_key]
+            if isinstance(values, (str, bytes, Mapping)):
+                raise ValueError(
+                    f"{self._name}: {distribution_key!r} is "
+                    f"{type(values).__name__}; a distribution is indexed by "
+                    "position, so a mapping or a string is refused"
+                )
+            try:
+                length = len(values)
+            except TypeError:
+                raise ValueError(
+                    f"{self._name}: {distribution_key!r} is "
+                    f"{type(values).__name__}, not a sequence of "
+                    f"{len(self._members)} values"
+                ) from None
+            if length != len(self._members):
+                raise ValueError(
+                    f"{self._name}: {distribution_key!r} holds {length} "
+                    f"values but there are {len(self._members)} members"
+                )
+
+    def execute(self, ctx: Any) -> None:
+        """Run every member, and gather what they publish.
+
+        Raises:
+            KeyError: If a member leaves one of its provided keys unset,
+                which would make the gathered key ragged.
+        """
+        self._check(ctx, self._reads)
+        columns: dict[str, list[Any]] = {
+            key: [] for key in self._member_provides
+        }
+        for index, member in enumerate(self._members):
+            view = _MemberView(ctx, self._scatter, index)
+            try:
+                member.execute(view)
+            except Exception as exc:
+                exc.add_note(f"{self._name}: raised by member [{index}]")
+                raise
+            for key in self._member_provides:
+                if key not in view.writes:
+                    raise KeyError(
+                        f"{self._name}: member [{index}] provides {key!r} "
+                        "but did not write it"
+                    )
+                columns[key].append(view.writes[key])
+        for key, values in columns.items():
+            ctx[self._prefix + key] = tuple(values)
+
+    def finalize_step(self, ctx: Mapping[str, Any]) -> None:
+        """Advance every member once."""
+        self._check(ctx, self._finalize_reads)
+        for index, member in enumerate(self._members):
+            view = _MemberView(ctx, self._scatter, index, writable=False)
+            try:
+                member.finalize_step(view)
+            except Exception as exc:
+                exc.add_note(f"{self._name}: raised by member [{index}]")
+                raise
+
+    def __repr__(self) -> str:
+        """Return a string representation of the component."""
+        return (
+            f"Mapped(name={self._name!r}, count={len(self._members)}, "
+            f"scatter={self._scatter!r}, "
+            f"provides={sorted(self.provides)!r})"
         )
 
 
