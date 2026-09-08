@@ -3,7 +3,16 @@
 A reporter is handed the context once per step, after the plan has converged
 and every component has finalized.  It archives, publishes or prints, and
 does not participate in the model.  A run normally has several;
-:class:`Reporters` makes them one object.
+:class:`Reporters` makes them one object, and :class:`Sampled` gives one of
+them its own cadence::
+
+    run(twin, source, [
+        Sampled(Hdf5Reporter("run.h5"), interval=60.0),   # a minute apart
+        display,                                          # every step
+    ])
+
+A twin stepping at 20 Hz makes 1.7 million steps a day, and an archive
+rarely wants all of them.
 """
 
 from __future__ import annotations
@@ -13,11 +22,14 @@ from copy import deepcopy
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
+from dt_tools.core.rates import Ran, Rate
+
 __all__ = [
     "CallbackReporter",
     "MemoryReporter",
     "Reporter",
     "Reporters",
+    "Sampled",
     "SocketReporter",
 ]
 
@@ -283,3 +295,113 @@ class SocketReporter(Reporter):
     ) -> None:  # pragma: no cover - unreachable
         """Unreachable: construction always raises."""
         raise NotImplementedError
+
+
+class Sampled(Reporter):
+    """One reporter, on its own cadence.
+
+    Wraps any reporter, including a :class:`Reporters` group, so an archive
+    can be written every minute while a display sees every step.  ``every``
+    and ``interval`` mean what they mean for a component; see
+    :class:`~dt_tools.core.rates.Rate`.
+
+    The first step is always kept -- an archive that begins one interval in
+    has lost its initial condition -- and so is the last, at :meth:`close`,
+    unless *final* says otherwise.
+
+    It samples rather than averages: a peak between two samples is not in
+    the archive.
+
+    Args:
+        reporter: Where the kept steps go.
+        every: Keep every *n*-th step.
+        interval: Keep a step once this much model time has passed.
+        final: Report the last step at close, if it was not already.  The
+            state is held by reference rather than copied, so what is
+            reported is that step as it stands at close.  Nothing runs
+            between the last step and the close of a
+            :func:`~dt_tools.io.runner.run`; copying every skipped step
+            instead would cost exactly what the sampling saves.
+
+    Raises:
+        ValueError: If the cadence is malformed -- see
+            :class:`~dt_tools.core.rates.Rate`.
+    """
+
+    def __init__(
+        self,
+        reporter: Reporter,
+        *,
+        every: int | None = None,
+        interval: float | None = None,
+        final: bool = True,
+    ) -> None:
+        self.reporter = reporter
+        self.rate = Rate(every=every, interval=interval)
+        self.final = bool(final)
+        self._steps = 0
+        self._kept = 0
+        self._clock = 0.0
+        self._last_kept: Ran | None = None
+        self._pending: Mapping[str, Any] | None = None
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Keep this step, or let it pass.
+
+        Args:
+            state: The converged context.
+
+        Raises:
+            KeyError: If this samples on an interval and the state carries
+                no ``dt`` to accumulate model time from.
+        """
+        self._steps += 1
+        self._clock += self._step_time(state)
+        if not self.rate.due(self._steps, self._clock, self._last_kept):
+            self._pending = state
+            return
+        self._last_kept = self.rate.ran(
+            self._steps, self._clock, self._last_kept
+        )
+        self._pending = None
+        self._kept += 1
+        self.reporter.report(state)
+
+    def _step_time(self, state: Mapping[str, Any]) -> float:
+        """This step's dt, or zero when the cadence does not need one.
+
+        Args:
+            state: The converged context.
+
+        Returns:
+            The timestep.
+
+        Raises:
+            KeyError: If an interval was asked for and there is no ``dt``.
+        """
+        if self.rate.interval is None:
+            return 0.0
+        if "dt" not in state:
+            raise KeyError(
+                "Sampled(interval=...) accumulates model time from 'dt', "
+                "which this state does not carry. Report on every= instead, "
+                "or put a dt in the context"
+            )
+        return float(state["dt"])
+
+    def close(self) -> None:
+        """Report the final step if it was missed, then close the reporter."""
+        pending, self._pending = self._pending, None
+        try:
+            if pending is not None and self.final:
+                self._kept += 1
+                self.reporter.report(pending)
+        finally:
+            self.reporter.close()
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        return (
+            f"Sampled({self.reporter!r}, {self.rate}, "
+            f"kept {self._kept} of {self._steps})"
+        )
