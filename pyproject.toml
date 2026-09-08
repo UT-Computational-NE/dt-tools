@@ -91,8 +91,7 @@ max-locals = 25
 max-branches = 15
 max-args = 7
 max-positional-arguments = 7
-# Twin is a settings object: components, data, three tolerances, iteration
-# limit, filters, sweep, workers, three acceleration knobs and the
-# convergence criterion. Thirteen is the argument for grouping the solve
-# settings into one object, not for raising this again.
-max-attributes = 13
+# Raised once, for the resolver. Twin exceeds it and says so locally: its
+# settings want grouping into one object, and moving this cap again would
+# hide that from every other class too.
+max-attributes = 10
