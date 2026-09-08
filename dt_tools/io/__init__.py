@@ -32,6 +32,7 @@ from dt_tools.io.reporters import (
     MemoryReporter,
     Reporter,
     Reporters,
+    Sampled,
     SocketReporter,
 )
 from dt_tools.io.runner import run
@@ -43,6 +44,7 @@ __all__ = [
     "MemoryReporter",
     "Reporter",
     "Reporters",
+    "Sampled",
     "SocketReporter",
     "SocketSource",
     "Source",

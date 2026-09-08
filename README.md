@@ -263,6 +263,48 @@ The resolver still checks those keys are produced somewhere in the step, so
 an unsatisfiable finalize read fails at resolve time rather than quietly
 reading a stale value.
 
+## Running at different rates
+
+A twin marches at one timestep; its physics does not. The reactor ROM this
+was written against runs kinetics at 20 Hz, fuel temperature at 2 Hz, xenon
+every six minutes and a critical-position search every hour:
+
+```python
+twin.add(kinetics)
+twin.add(thermal,   interval=0.5,    dt_key="dt_thermal")
+twin.add(xenon,     interval=360.0,  dt_key="dt_xenon")
+twin.add(critical,  interval=3600.0)
+twin.add(time_to_activity, every=20)    # steps, for a forecast
+```
+
+The last one is the case `every` is for: a forecast that integrates forward
+until a target is reached iterates thousands of times, and it answers a
+question an operator asks once a minute, not fifty times a second.
+
+Over an hour at 20 Hz that is 115,211 solves instead of 360,000, and xenon
+runs 10 times rather than 72,000 for a quantity that has not measurably
+moved.
+
+`interval` is model seconds, `every` counts steps, and both measure from the
+last time the component ran. An interval that does not divide the timestep is
+served late — a run can only land on a step boundary — but the next deadline
+is measured from the last *deadline*, so the periods come back on average
+rather than settling one step slow forever.
+
+`dt_key` is where the twin publishes that component's *elapsed* time: one
+running every 360 s must integrate 360 s, not the twin's 0.05. Every
+time-integrating component here already takes a `dt_key`, and one that names
+a key the component does not read, or the twin's own `dt`, or a key another
+component already claims, is refused.
+
+A component that is not due keeps the values it last published and does not
+finalize. The plan is resolved over every component whatever is due, so the
+graph never changes shape. Rates apply to `step` only.
+
+This is **operator splitting**, not a performance knob: the error grows with
+the interval, and a held key inside a coupled group cannot move, so the
+residual test does not see it.
+
 ## Filtering a noisy signal
 
 A measured rod position is noisy, and so is a power reconstructed by a
@@ -387,6 +429,22 @@ leaves every completed step readable and a key may change shape between steps:
 /STATE_0001/xsset/XSTR  (2,)      a mapping value becomes a subgroup
 /STATE_0002/...
 ```
+
+A reporter can have its own cadence:
+
+```python
+run(twin, source, [
+    Sampled(Hdf5Reporter("run.h5"), interval=60.0),   # a minute apart
+    display,                                          # every step
+])
+```
+
+`every` and `interval` mean what they mean for a component. The first step is
+always kept, and so is the last, at `close`. Sixty seconds of a 20 Hz run
+archived at `interval=10.0` is 7 rows instead of 1200.
+
+It samples rather than averages: a peak between two samples is not in the
+archive.
 
 The trade is on reading — one key's time series means walking every group,
 which `read_series(path, key)` does. It needs `pip install dt_tools[hdf5]`.
