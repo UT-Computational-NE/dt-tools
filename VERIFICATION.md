@@ -1,0 +1,77 @@
+# Verification benchmarks
+
+One analytic benchmark per component. Where a discretisation stands between
+the code and the closed form, the benchmark measures the **order of
+convergence** rather than a single tolerance — a scheme can pass a loose
+tolerance while being wrong, but it cannot fake its convergence rate.
+
+`tests/test_verification.py` holds the ones written for this purpose;
+the rest were already embedded in the unit tests and are cross-referenced
+rather than duplicated.
+
+## Physics components
+
+| component | closed form | where |
+|---|---|---|
+| `PointKinetics` | `initialise` puts precursors at `C_i = β_i n / (λ_i Λ)` | `test_verification.py` |
+| `PointKinetics` | exact transient `x(t) = e^{At}(x₀ + A⁻¹S) − A⁻¹S`, all 7 modes | `test_verification.py` |
+| `PointKinetics` | implicit Euler is **1st order in dt** (4 reactivities) | `test_verification.py` |
+| `PointKinetics` | inhour equation `ρ = ωΛ + Σ β_i ω/(ω+λ_i)` | `test_kinetics.py` |
+| `PointKinetics` | prompt jump `P/P₀ = β/(β−ρ)` in its valid window | `test_kinetics.py` |
+| `PointKinetics` | source-driven equilibrium `A x = −S` | both |
+| `FuelPin` | solid cylinder `T(r) = T_∞ + qR/2h + q(R²−r²)/4k`, **2nd order in mesh** | `test_thermal.py` |
+| `FuelPin` | implicit Euler **1st order in dt** | `test_thermal.py` |
+| `DecayChain` | single nuclide `N = N₀e^{−λt}`, **1st order in dt** | `test_bateman.py` |
+| `DecayChain` | saturation `N = N_eq(1 − e^{−(λ+σφ)t})` | `test_bateman.py` |
+| `DecayChain` | equilibrium `N_eq = γΣ_f φ/(λ+σφ)` | `test_bateman.py`, `test_xs.py` |
+| `MultigroupBalance` | one-group `k = νΣ_f/Σ_a`; two-group closed form | `test_multigroup.py` |
+| `MultigroupBalance` | critical buckling `B² = (νΣ_f − Σ_a)/D` | `test_multigroup.py` |
+| `RodBank`, `ReactivityFeedback` | direct evaluation of the fitted forms | `test_reactivity.py` |
+
+## Numerics and glue
+
+| component | closed form | where |
+|---|---|---|
+| coupled group | `x* = (c + a d)/(1 − a b)` for two affine legs | `test_verification.py` |
+| Gauss-Seidel | contracts by **exactly `a b`** per sweep | `test_verification.py` |
+| `Anderson` | Picard contracts at `ρ(M)`; Anderson terminates finitely in `depth+2` | `test_verification.py` |
+| `Anderson` | the ridge biases the terminating step **in proportion to it** | `test_verification.py` |
+| `Progress` | on `e_k = e₀rᵏ`: rate `= r`, estimate `= e_k r/(1−r)` | `test_verification.py` |
+| `ControlSearch` | known roots: `√2`, a cubic, `ln 2` on a decreasing gauge | `test_verification.py`, `test_control.py` |
+| `Mapped` | per-member saturation at scattered fluxes | `test_verification.py` |
+| `Rate` | firing steps `k_n = 1 + ⌈nT/dt⌉`, exactly | `test_verification.py` |
+| `Rate` | an unaligned interval keeps its mean (0.3 s on a 0.2 s step) | `test_verification.py` |
+| `Sampled` | row count is the cadence, plus the final row | `test_verification.py` |
+| `Derived`, `Rename` | function composition | `test_adapters.py` |
+
+## System level
+
+| benchmark | closed form | where |
+|---|---|---|
+| kinetics + linear feedback | `P = P_ref − ρ_ext/α`, independent of Λ and β | `test_verification.py` |
+
+The feedback benchmark is the strongest of the set: the answer does not
+depend on the kinetics parameters at all, so it cannot be satisfied by a
+model that has been tuned to reproduce a transient.
+
+## Not yet covered
+
+| component | closed form to use | why not |
+|---|---|---|
+| `FuelPin` | lumped limit `k → ∞`: `T(t) = T_∞ + (T₀−T_∞)e^{−t/τ}`, `τ = ρc_p V/hA` | not written |
+| `FuelPin` | gap drop `ΔT = q''/h_gap`, exactly | not written |
+| `DecayChain` | two-nuclide Bateman `N₂(t) = N₁(0)λ₁/(λ₂−λ₁)(e^{−λ₁t} − e^{−λ₂t}) + N₂(0)e^{−λ₂t}` | not written |
+| `PredictionComponent` | none — a trained model has no closed form | verified by stub instead |
+
+## Rules for adding one
+
+1. **State the closed form in the docstring**, so the benchmark can be
+   checked by reading rather than by trusting the code.
+2. **Measure the order, not a tolerance**, wherever a step or a mesh is
+   involved. Refine by two and assert the error ratio.
+3. **Prefer a benchmark whose answer is independent of the parameters
+   being verified.** The feedback steady state does not involve Λ; the
+   scattered-flux ensemble cannot be satisfied by the mean flux.
+4. **Check the benchmark is reachable.** A closed form that predicts a
+   negative power is not a solution the model can converge to — assert
+   that before comparing.
