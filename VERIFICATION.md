@@ -5,8 +5,17 @@ the code and the closed form, the benchmark measures the **order of
 convergence** rather than a single tolerance — a scheme can pass a loose
 tolerance while being wrong, but it cannot fake its convergence rate.
 
-`tests/test_verification.py` holds the ones written for this purpose;
-the rest were already embedded in the unit tests and are cross-referenced
+Two suites, and they verify different things.
+`tests/test_verification.py` compares against exact solutions.
+`tests/test_transitions.py` uses exact solutions only at the *ends*: a
+model that is not being driven must not move, and one driven from one
+steady state to another must start at the first, finish at the second, and
+never leave the interval between. That needs no closed form for the
+transient, and it catches what endpoint comparisons cannot -- an
+overshoot, a conductance with the wrong sign, a round trip that comes back
+short. `tests/reference.py` holds the closed forms both import.
+
+The rest were already embedded in the unit tests and are cross-referenced
 rather than duplicated.
 
 ## Physics components
@@ -43,6 +52,52 @@ rather than duplicated.
 | `Rate` | an unaligned interval keeps its mean (0.3 s on a 0.2 s step) | `test_verification.py` |
 | `Sampled` | row count is the cadence, plus the final row | `test_verification.py` |
 | `Derived`, `Rename` | function composition | `test_adapters.py` |
+
+## Null transients
+
+A model that is not being driven must not move. The sharp form is that it
+must not move *at any step size*: implicit Euler at a state where
+`A x + S = 0` returns `x` identically, so a null transient that decays away
+for large steps is a balance bug rather than discretisation error.
+
+| component | benchmark | where |
+|---|---|---|
+| `PointKinetics` | critical equilibrium fixed, dt from 1e-3 to 1e4 | `test_transitions.py` |
+| `PointKinetics` | source equilibrium `n = −SΛ/ρ`, same dt range | `test_transitions.py` |
+| `PointKinetics` | precursors in balance, `C_i = β_i n/(λ_i Λ)` | `test_transitions.py` |
+| `FuelPin` | steady profile is a fixed point | `test_thermal.py` |
+| `MultigroupBalance` | `k` invariant to normalisation and to self-scatter | `test_transitions.py` |
+| `DecayChain` | equilibrium under constant flux | `test_bateman.py` |
+
+The kinetics tolerance is written against `cond(I − dt·A)` rather than
+picked. `A` carries `1/Λ ≈ 2×10⁴` on its diagonal, so the conditioning
+grows linearly in dt — about 2.7×10⁶ at dt = 10⁴ s — and the observed drift
+tracks it. A flat tolerance would either fail at large dt or be vacuous at
+small.
+
+## Transitions between steady states
+
+| component | benchmark | where |
+|---|---|---|
+| `PointKinetics` | step ρ₁→ρ₂, lands on `−SΛ/ρ₂`, bounded and monotone | `test_transitions.py` |
+| `PointKinetics` | linear ramp out, hold, ramp back, hold — returns to SS(ρ₁) | `test_transitions.py` |
+| `FuelPin` | heated region bounded by the two steady profiles, cell by cell | `test_transitions.py` |
+| `FuelPin` | round trip P₁→P₂→P₁ closes on `solve(P₁)` | `test_transitions.py` |
+| `MultigroupBalance` | `k` monotone and bracketed while σ_a, νΣ_f, B² are swept | `test_transitions.py` |
+
+The ramp is the strongest of these: the precursors lag both ramps, so the
+holds are what the state needs to catch up — and having caught up it must
+be the state it left, not merely close to it.
+
+### One place the envelope is genuinely violated
+
+Stepping the pin's power up makes the **cladding cool**, by up to 0.23 K,
+briefly dipping below its own cold steady profile. `triga_surface_htc` is a
+function of total core power, so the film coefficient improves the instant
+the power is applied — 800 to 957 W/m²/K — while the extra heat has not yet
+crossed the gap. The fuel is bounded and monotone to machine precision; the
+clad is not, and asserting the dip is the only way a regression to a
+constant film coefficient would be caught.
 
 ## System level
 

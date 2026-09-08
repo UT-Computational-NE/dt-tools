@@ -24,91 +24,18 @@ from dt_tools.components import (
 from dt_tools.core.accelerate import Anderson
 from dt_tools.core.converge import Progress
 from dt_tools.io import MemoryReporter
-
-try:  # Lands with the multi-rate and sampled-reporter work.
-    from dt_tools.core.rates import Rate
-    from dt_tools.io import Sampled
-
-    CADENCE = True
-except ImportError:  # pragma: no cover - depends on what is merged
-    CADENCE = False
+from tests.reference import (
+    BETA,
+    CADENCE,
+    GENERATION,
+    critical_state,
+    kinetics_exact,
+)
 
 needs_cadence = pytest.mark.skipif(
     not CADENCE, reason="component cadences are not merged yet"
 )
 
-BETA = 0.0070
-GENERATION = 46e-6
-FRACTIONS = np.asarray(U235_THERMAL_6GROUP.fractions, dtype=float)
-DECAY = np.asarray(U235_THERMAL_6GROUP.decay_constants, dtype=float)
-
-
-def kinetics_matrix(reactivity: float) -> np.ndarray:
-    """The point kinetics generator ``A`` in ``dx/dt = A x + S``.
-
-    Row 0 is the neutron balance, ``((rho - beta)/Lambda) n + sum_i
-    lambda_i C_i``; row *i+1* is the precursor balance ``(beta_i/Lambda) n -
-    lambda_i C_i``.
-
-    Args:
-        reactivity: Delta-k/k, absolute.
-
-    Returns:
-        A ``(7, 7)`` array.
-    """
-    groups = len(FRACTIONS)
-    matrix = np.zeros((groups + 1, groups + 1))
-    matrix[0, 0] = (reactivity - BETA) / GENERATION
-    matrix[0, 1:] = DECAY
-    matrix[1:, 0] = FRACTIONS * BETA / GENERATION
-    matrix[1:, 1:] = -np.diag(DECAY)
-    return matrix
-
-
-def kinetics_exact(reactivity: float, start: np.ndarray, seconds: float,
-                   source: float = 0.0) -> np.ndarray:
-    """The exact solution of the point kinetics equations at constant rho.
-
-    With ``A`` constant the system is linear, so
-
-        x(t) = exp(A t) (x0 + A^-1 S) - A^-1 S
-
-    and ``exp(A t)`` follows from the eigendecomposition.  This is the
-    analytic solution, evaluated to machine precision -- not another
-    integrator.
-
-    Args:
-        reactivity: Delta-k/k, held constant.
-        start: Initial state, power then precursors.
-        seconds: How far to propagate.
-        source: Neutron source, in the power's units.
-
-    Returns:
-        The state at *seconds*.
-    """
-    matrix = kinetics_matrix(reactivity)
-    forcing = np.zeros(len(start))
-    forcing[0] = source
-    offset = np.linalg.solve(matrix, forcing)
-    values, vectors = np.linalg.eig(matrix)
-    weights = np.linalg.solve(vectors, start + offset)
-    return np.real(vectors @ (np.exp(values * seconds) * weights)) - offset
-
-
-def critical_state(power: float) -> np.ndarray:
-    """Power and precursors in balance at zero reactivity.
-
-    ``dC_i/dt = 0`` gives ``C_i = beta_i n / (lambda_i Lambda)``.
-
-    Args:
-        power: Neutron population.
-
-    Returns:
-        The state vector.
-    """
-    return np.concatenate(
-        [[power], FRACTIONS * BETA * power / (DECAY * GENERATION)]
-    )
 
 
 def run_kinetics(reactivity: float, power: float, dt: float, steps: int,
@@ -583,6 +510,8 @@ class TestRateDeadlinesAreExactArithmetic:
     @staticmethod
     def run_steps(interval: float, dt: float, steps: int) -> list:
         """Which steps a rate fires on."""
+        from dt_tools.core.rates import Rate
+
         rate = Rate(interval=interval)
         last, fired = None, []
         for step in range(1, steps + 1):
@@ -638,6 +567,8 @@ class TestSampledReporterCount:  # pylint: disable=too-few-public-methods
                                                    (0.3, 0.2, 300)])
     def test_row_count_matches_the_cadence(self, interval, dt, steps) -> None:
         """One row per firing, and one for the end."""
+        from dt_tools.io import Sampled
+
         held = MemoryReporter()
         sampled = Sampled(held, interval=interval)
         for step in range(1, steps + 1):
