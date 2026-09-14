@@ -428,17 +428,22 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         power: float,
         previous: np.ndarray | None,
         dt: float | None,
+        htc_power: float,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Build the tridiagonal system for one Picard sweep.
 
         The steady and transient forms differ only by a capacitance on the
         diagonal and the old profile on the right-hand side, so they share
         this assembly.
+
+        *power* drives the fission source and *htc_power* the coolant
+        correlation.  They are the same number for a pin standing for the
+        whole core, and are not for one pin of an ensemble.
         """
         n = self.cells
         k = self.conductivity(temperature)
         face = self._face_conductance(k) * self._face_radius
-        outer = self._outer_conductance(k, power) * self.outer_radius
+        outer = self._outer_conductance(k, htc_power) * self.outer_radius
 
         lower = np.zeros(n)
         upper = np.zeros(n)
@@ -472,6 +477,7 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         dt: float | None = None,
         *,
         guess: np.ndarray | None = None,
+        htc_power: float | None = None,
     ) -> np.ndarray:
         """Solve for the radial temperature profile.
 
@@ -486,6 +492,12 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
             guess: Starting profile for the iteration.  Defaults to
                 *previous* if given, else a uniform coolant temperature.
                 A good guess mostly determines the sweep count.
+            htc_power: Power the surface correlation is evaluated at, W.
+                Defaults to *power*, which is right whenever this pin
+                stands for the whole core.  An ensemble of pins passes the
+                core total here and each pin's own power as *power*: the
+                pins share a coolant channel, so natural circulation is set
+                by the core, not by the pin.
 
         Returns:
             The profile, K, one entry per cell.
@@ -527,7 +539,8 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         residual = np.inf
         for _ in range(self.max_iterations):
             lower, diag, upper, rhs = self._assemble(
-                temperature, power, previous, dt
+                temperature, power, previous, dt,
+                power if htc_power is None else htc_power,
             )
             updated = _solve_tridiagonal(lower, diag, upper, rhs)
             change = np.abs(updated - temperature)

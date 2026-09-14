@@ -627,6 +627,95 @@ class TestSolveArguments:
         assert cold == pytest.approx(hot, rel=1e-8)
 
 
+class TestSurfacePower:
+    """The power the surface correlation is evaluated at.
+
+    A pin standing for the whole core is heated by, and cooled according to,
+    the same number.  One pin of an ensemble is not: it makes its own power,
+    but it shares a coolant channel with every other element, so natural
+    circulation is set by the core total.
+    """
+
+    def test_defaults_to_the_heating_power(self) -> None:
+        """Omitted, the argument cannot change any existing answer."""
+        pin = triga_pin()
+        assert pin.solve(1.0e5) == pytest.approx(
+            pin.solve(1.0e5, htc_power=1.0e5), rel=1e-12
+        )
+
+    def test_changes_the_answer_when_it_differs(self) -> None:
+        """A pin cooled at core power runs cooler than one cooled at its own."""
+        pin = triga_pin(pin_count=1)
+        alone = pin.solve(9.0e5 / 114)
+        in_core = pin.solve(9.0e5 / 114, htc_power=9.0e5)
+        assert in_core.max() < alone.max()
+
+    def test_an_ensemble_member_matches_the_averaged_pin(self) -> None:
+        """The identity that pins the split.
+
+        Fed a flat power distribution, 114 single-pin solves at core-total
+        HTC and one 114-pin solve are the same problem, and must agree to
+        the last bit rather than approximately.
+        """
+        count, power = 114, 9.0e5
+        shared = triga_pin().solve(power)
+        member = triga_pin(pin_count=1).solve(power / count, htc_power=power)
+        assert member == pytest.approx(shared, rel=1e-12)
+
+    def test_transient_member_matches_too(self) -> None:
+        """Not just the steady state: the marched profiles agree as well."""
+        count, power, dt = 114, 9.0e5, 0.5
+        shared = triga_pin().solve(power)
+        member = triga_pin(pin_count=1).solve(power / count, htc_power=power)
+        for _ in range(5):
+            shared = triga_pin().solve(power, shared, dt)
+            member = triga_pin(pin_count=1).solve(
+                power / count, member, dt, htc_power=power
+            )
+        assert member == pytest.approx(shared, rel=1e-12)
+
+
+class TestSurfacePowerComponent:
+    """``htc_power_key`` on the component."""
+
+    def test_absent_key_leaves_requires_alone(self) -> None:
+        """The default is the heating power, which is already declared."""
+        component = FuelTemperature(triga_pin())
+        assert component.requires == {"power", "dt"}
+        assert component.htc_power_key == "power"
+
+    def test_declared_key_is_required(self) -> None:
+        """It is read in execute, so it belongs in requires."""
+        component = FuelTemperature(
+            triga_pin(pin_count=1), power_key="pin_power",
+            htc_power_key="core_power",
+        )
+        assert component.requires == {"pin_power", "core_power", "dt"}
+
+    def test_memo_distinguishes_the_two_powers(self) -> None:
+        """A sweep that changes only the HTC power must re-solve."""
+        component = FuelTemperature(
+            triga_pin(pin_count=1), power_key="pin_power",
+            htc_power_key="core_power", steady_state=True,
+        )
+        first: dict = {"pin_power": 8.0e3, "core_power": 9.0e5}
+        second: dict = {"pin_power": 8.0e3, "core_power": 1.0e5}
+        component.execute(first)
+        component.execute(second)
+        assert second["fuel_temp"] != first["fuel_temp"]
+
+    def test_initialise_takes_the_surface_power(self) -> None:
+        """Otherwise a member starts at the wrong temperature and the
+        transient has to walk it back."""
+        count, power = 114, 9.0e5
+        shared = FuelTemperature(triga_pin()).initialise(power)
+        member = FuelTemperature(
+            triga_pin(pin_count=1), power_key="pin_power",
+            htc_power_key="power",
+        ).initialise(power / count, power)
+        assert member.profile == pytest.approx(shared.profile, rel=1e-12)
+
+
 class TestPropertyRangeGuards:
     """A correlation evaluated outside its range must be caught."""
 

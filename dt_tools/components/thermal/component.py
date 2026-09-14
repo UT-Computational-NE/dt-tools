@@ -52,7 +52,12 @@ class FuelTemperature(Component):
         pin: The meshed pin to solve.
         steady_state: Solve the steady problem each step instead of
             marching in time.
-        power_key: Context key holding the total power, W.
+        power_key: Context key holding the power heating this pin, W.
+        htc_power_key: Context key holding the power the surface
+            correlation is evaluated at.  Defaults to *power_key*, which
+            is right whenever the pin stands for the whole core.  An
+            ensemble scattered over per-pin powers points this at the core
+            total, since the pins share a coolant channel.
         dt_key: Context key holding the step size, s.  Unused when
             *steady_state*.
         prefix: Prepended to every published key, to disambiguate more than
@@ -65,12 +70,13 @@ class FuelTemperature(Component):
             fuel temperature to report.
     """
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         pin: FuelPin,
         *,
         steady_state: bool = False,
         power_key: str = "power",
+        htc_power_key: str | None = None,
         dt_key: str = "dt",
         prefix: str = "",
         profile_key: str | None = None,
@@ -78,6 +84,7 @@ class FuelTemperature(Component):
         self.pin = pin
         self.steady_state = bool(steady_state)
         self.power_key = power_key
+        self.htc_power_key = htc_power_key or power_key
         self.dt_key = dt_key
         self.prefix = prefix
         self.profile_key = profile_key
@@ -101,7 +108,7 @@ class FuelTemperature(Component):
     @property
     def requires(self) -> set[str]:
         """The power, and the step size unless solving steady state."""
-        keys = {self.power_key}
+        keys = {self.power_key, self.htc_power_key}
         if not self.steady_state:
             keys.add(self.dt_key)
         return keys
@@ -145,13 +152,16 @@ class FuelTemperature(Component):
     def _solve(self, ctx: Mapping[str, Any]) -> np.ndarray:
         """Solve, reusing the last identical call within this step."""
         power = float(ctx[self.power_key])
+        htc_power = float(ctx[self.htc_power_key])
         dt = None if self.steady_state else float(ctx[self.dt_key])
-        key = (power, dt)
+        key = (power, htc_power, dt)
         if self._memo_key != key or self._memo is None:
             if self.steady_state:
-                result = self.pin.solve(power, guess=self._temperature)
+                result = self.pin.solve(power, guess=self._temperature,
+                                        htc_power=htc_power)
             else:
-                result = self.pin.solve(power, self._temperature, dt)
+                result = self.pin.solve(power, self._temperature, dt,
+                                        htc_power=htc_power)
             self._memo_key = key
             self._memo = result
         return self._memo
@@ -183,7 +193,9 @@ class FuelTemperature(Component):
         """A copy of the committed radial profile, K."""
         return self._temperature.copy()
 
-    def initialise(self, power: float) -> "FuelTemperature":
+    def initialise(
+        self, power: float, htc_power: float | None = None
+    ) -> "FuelTemperature":
         """Commit the steady-state profile at *power*.
 
         A twin started from a uniform coolant temperature spends its first
@@ -193,11 +205,18 @@ class FuelTemperature(Component):
 
         Args:
             power: Total power to equilibrate against, W.
+            htc_power: Power the surface correlation is evaluated at.
+                Defaults to *power*; a member of an ensemble passes the
+                core total, matching its ``htc_power_key``.  Getting this
+                wrong starts the pin at the wrong temperature and the
+                transient then has to walk it back.
 
         Returns:
             Self, for chaining.
         """
-        self._temperature = self.pin.solve(power, guess=self._temperature)
+        self._temperature = self.pin.solve(
+            power, guess=self._temperature, htc_power=htc_power
+        )
         self._memo_key = None
         self._memo = None
         return self
