@@ -20,6 +20,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from dt_tools.core.rates import Ran, Rate
@@ -27,9 +29,13 @@ from dt_tools.core.rates import Ran, Rate
 __all__ = [
     "CallbackReporter",
     "MemoryReporter",
+    "PanelSpec",
+    "PlotReporter",
+    "PlotSpec",
     "Reporter",
     "Reporters",
     "Sampled",
+    "SeriesSpec",
     "SocketReporter",
 ]
 
@@ -223,6 +229,155 @@ class MemoryReporter(Reporter):
         return f"MemoryReporter({len(self.history)} steps)"
 
 
+@dataclass(frozen=True)
+class SeriesSpec:
+    """One plotted series in one panel.
+
+    Args:
+        key: Context key containing the value to draw.
+        label: Legend label.
+        transform: Optional per-value conversion, such as ``lambda p: p / 1e3``.
+        scale: Scale factor applied after the transform.
+        axis: ``"left"`` or ``"right"`` for a secondary axis.
+        color: Matplotlib color override.
+        linestyle: Matplotlib line style.
+        marker: Matplotlib marker style.
+        valid_if: Optional predicate used to keep only valid points.
+    """
+
+    key: str
+    label: str
+    transform: Callable[[Any], float] | None = None
+    scale: float = 1.0
+    axis: str = "left"
+    color: str | None = None
+    linestyle: str = "-"
+    marker: str | None = None
+    alpha: float | None = None
+    valid_if: Callable[[Any], bool] | None = None
+
+
+@dataclass
+class PanelSpec:
+    """One subplot with a shared x-axis and several series."""
+
+    title: str
+    ylabel: str
+    x_key: str = "time_min"
+    series: list[SeriesSpec] = field(default_factory=list)
+    xlabel: str | None = None
+
+
+@dataclass
+class PlotSpec:
+    """A small, reusable plotting specification."""
+
+    file: str | Path
+    panels: list[PanelSpec] = field(default_factory=list)
+    figsize: tuple[float, float] = (10, 7)
+    show: bool = False
+
+
+def _render_plot(history: list[dict[str, Any]], spec: PlotSpec) -> None:
+    """Render a simple, multi-panel plot from recorded history.
+
+    The renderer keeps the interface intentionally compact: it handles the
+    common case of a cumulative-time x-axis, multiple panels, several series
+    per panel, and optional right-hand axes.
+    """
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return
+
+    import numpy as np
+
+    if not history:
+        return
+
+    if spec.panels:
+        rows = len(spec.panels)
+    else:
+        return
+
+    fig, axes = plt.subplots(rows, 1, figsize=spec.figsize, sharex=True)
+    if rows == 1:
+        axes = [axes]
+
+    time_values = np.cumsum([float(step.get("dt", 0.0)) for step in history]) / 60.0
+
+    for ax, panel in zip(axes, spec.panels):
+        ax.set_title(panel.title)
+        ax.set_ylabel(panel.ylabel)
+        ax.grid(True, alpha=0.3)
+
+        for series in panel.series:
+            x_values: list[float] = []
+            y_values: list[float] = []
+            for step, dt in zip(history, time_values):
+                raw = step.get(series.key)
+                if raw is None:
+                    continue
+                if series.valid_if is not None and not series.valid_if(raw):
+                    raw = float("nan")
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError):
+                    continue
+                if series.transform is not None:
+                    value = float(series.transform(value))
+                value *= float(series.scale)
+                x_values.append(float(dt))
+                y_values.append(value)
+
+            if panel.x_key == "time_min":
+                x_used = time_values
+            else:
+                x_used = [float(step.get(panel.x_key, np.nan)) for step in history]
+
+            if series.axis == "right":
+                ax2 = ax.twinx()
+                ax2.plot(
+                    x_used,
+                    y_values,
+                    label=series.label,
+                    color=series.color,
+                    linestyle=series.linestyle,
+                    marker=series.marker,
+                    alpha=series.alpha,
+                )
+                if panel.xlabel is not None:
+                    ax2.set_xlabel(panel.xlabel)
+            else:
+                ax.plot(
+                    x_used,
+                    y_values,
+                    label=series.label,
+                    color=series.color,
+                    linestyle=series.linestyle,
+                    marker=series.marker,
+                    alpha=series.alpha,
+                )
+
+        ax.legend()
+        if panel.xlabel is not None:
+            ax.set_xlabel(panel.xlabel)
+
+    if spec.panels and spec.panels[-1].xlabel is not None:
+        axes[-1].set_xlabel(spec.panels[-1].xlabel)
+
+    fig.tight_layout()
+    output_path = Path(spec.file)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=150)
+    if spec.show:
+        plt.show()
+    plt.close(fig)
+
+
 class CallbackReporter(Reporter):
     """Hands each step to a function.
 
@@ -264,6 +419,28 @@ class CallbackReporter(Reporter):
     def __repr__(self) -> str:
         """Return a string representation."""
         return f"CallbackReporter({getattr(self.callback, '__name__', '...')})"
+
+
+class PlotReporter(Reporter):
+    """Collects the run in memory and renders a plot on close.
+
+    The reporter is self-contained: it creates its own ``MemoryReporter`` and
+    uses it to keep the history that is rendered.  This keeps reporting simple
+    in the normal case while still allowing a caller to inspect the stored
+    history afterwards.
+    """
+
+    def __init__(self, spec: PlotSpec) -> None:
+        self.spec = spec
+        self.history = MemoryReporter()
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Record the step for later rendering."""
+        self.history.report(state)
+
+    def close(self) -> None:
+        """Render the collected history to the configured output file."""
+        _render_plot(self.history.history, self.spec)
 
 
 class SocketReporter(Reporter):
