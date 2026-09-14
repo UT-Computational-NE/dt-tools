@@ -278,111 +278,6 @@ class PlotSpec:
     show: bool = False
 
 
-def _plot_time_series(history: list[dict[str, Any]], panel: PanelSpec, series: SeriesSpec):
-    """Return the x/y points for one series in one panel."""
-    x_axis = _panel_x_axis(history, panel)
-    points: list[tuple[float, float]] = []
-    for step, x_value in zip(history, x_axis):
-        raw = step.get(series.key)
-        if raw is None:
-            continue
-        if series.valid_if is not None and not series.valid_if(raw):
-            raw = float("nan")
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if series.transform is not None:
-            value = float(series.transform(value))
-        value *= float(series.scale)
-        points.append((float(x_value), value))
-    return [x for x, _ in points], [y for _, y in points]
-
-
-def _panel_x_axis(history: list[dict[str, Any]], panel: PanelSpec) -> list[float]:
-    """Return the x coordinate at each history step for one panel."""
-    if panel.x_key == "time_min":
-        values: list[float] = []
-        elapsed = 0.0
-        for step in history:
-            elapsed += float(step.get("dt", 0.0))
-            values.append(elapsed / 60.0)
-        return values
-    return [float(step.get(panel.x_key, float("nan"))) for step in history]
-
-
-def _draw_series(
-    ax,
-    history: list[dict[str, Any]],
-    panel: PanelSpec,
-    series: SeriesSpec,
-) -> None:
-    """Plot one series on the requested axis."""
-    xs, ys = _plot_time_series(history, panel, series)
-    if not xs:
-        return
-    axis = ax if series.axis == "left" else ax.twinx()
-    axis.plot(
-        xs,
-        ys,
-        label=series.label,
-        color=series.color,
-        linestyle=series.linestyle,
-        marker=series.marker,
-        alpha=series.alpha,
-    )
-
-
-def _draw_panel(ax, history: list[dict[str, Any]], panel: PanelSpec) -> None:
-    """Render all series for one panel."""
-    ax.set_title(panel.title)
-    ax.set_ylabel(panel.ylabel)
-    ax.grid(True, alpha=0.3)
-    for series in panel.series:
-        _draw_series(ax, history, panel, series)
-    ax.legend()
-    if panel.xlabel is not None:
-        ax.set_xlabel(panel.xlabel)
-
-
-def _render_plot(history: list[dict[str, Any]], spec: PlotSpec) -> None:
-    """Legacy renderer used by PlotReporter.close.
-
-    The public API lives on the reporter object, but the static rendering
-    routine remains available for tests and callers that need the pure
-    function form.
-    """
-    try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError:
-        return
-
-    if not history or not spec.panels:
-        return
-
-    rows = len(spec.panels)
-    fig, axes = plt.subplots(rows, 1, figsize=spec.figsize, sharex=True)
-    if rows == 1:
-        axes = [axes]
-
-    for ax, panel in zip(axes, spec.panels):
-        _draw_panel(ax, history, panel)
-
-    if spec.panels and spec.panels[-1].xlabel is not None:
-        axes[-1].set_xlabel(spec.panels[-1].xlabel)
-
-    fig.tight_layout()
-    output_path = Path(spec.file)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=150)
-    if spec.show:
-        plt.show()
-    plt.close(fig)
-
-
 class CallbackReporter(Reporter):
     """Hands each step to a function.
 
@@ -443,9 +338,98 @@ class PlotReporter(Reporter):
         """Record the step for later rendering."""
         self.history.report(state)
 
+    def _plot_time_series(self, panel: PanelSpec, series: SeriesSpec):
+        """Return the x/y points for one series in one panel."""
+        x_axis = self._panel_x_axis(panel)
+        points: list[tuple[float, float]] = []
+        for step, x_value in zip(self.history.history, x_axis):
+            raw = step.get(series.key)
+            if raw is None:
+                continue
+            if series.valid_if is not None and not series.valid_if(raw):
+                raw = float("nan")
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if series.transform is not None:
+                value = float(series.transform(value))
+            value *= float(series.scale)
+            points.append((float(x_value), value))
+        return [x for x, _ in points], [y for _, y in points]
+
+    def _panel_x_axis(self, panel: PanelSpec) -> list[float]:
+        """Return the x coordinate at each history step for one panel."""
+        if panel.x_key == "time_min":
+            values: list[float] = []
+            elapsed = 0.0
+            for step in self.history.history:
+                elapsed += float(step.get("dt", 0.0))
+                values.append(elapsed / 60.0)
+            return values
+        return [
+            float(step.get(panel.x_key, float("nan")))
+            for step in self.history.history
+        ]
+
+    def _draw_series(self, ax, panel: PanelSpec, series: SeriesSpec) -> None:
+        """Plot one series on the requested axis."""
+        xs, ys = self._plot_time_series(panel, series)
+        if not xs:
+            return
+        axis = ax if series.axis == "left" else ax.twinx()
+        axis.plot(
+            xs,
+            ys,
+            label=series.label,
+            color=series.color,
+            linestyle=series.linestyle,
+            marker=series.marker,
+            alpha=series.alpha,
+        )
+
+    def _draw_panel(self, ax, panel: PanelSpec) -> None:
+        """Render all series for one panel."""
+        ax.set_title(panel.title)
+        ax.set_ylabel(panel.ylabel)
+        ax.grid(True, alpha=0.3)
+        for series in panel.series:
+            self._draw_series(ax, panel, series)
+        ax.legend()
+        if panel.xlabel is not None:
+            ax.set_xlabel(panel.xlabel)
+
     def _render(self) -> None:
         """Render the stored history to the configured output file."""
-        _render_plot(self.history.history, self.spec)
+        try:
+            import matplotlib
+
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+        except ImportError:
+            return
+
+        if not self.history.history or not self.spec.panels:
+            return
+
+        rows = len(self.spec.panels)
+        fig, axes = plt.subplots(rows, 1, figsize=self.spec.figsize, sharex=True)
+        if rows == 1:
+            axes = [axes]
+
+        for ax, panel in zip(axes, self.spec.panels):
+            self._draw_panel(ax, panel)
+
+        if self.spec.panels and self.spec.panels[-1].xlabel is not None:
+            axes[-1].set_xlabel(self.spec.panels[-1].xlabel)
+
+        fig.tight_layout()
+        output_path = Path(self.spec.file)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(output_path, dpi=150)
+        if self.spec.show:
+            plt.show()
+        plt.close(fig)
 
     def close(self) -> None:
         """Render the collected history to the configured output file."""
