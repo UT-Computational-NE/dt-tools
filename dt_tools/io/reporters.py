@@ -278,6 +278,73 @@ class PlotSpec:
     show: bool = False
 
 
+def _plot_time_series(history: list[dict[str, Any]], panel: PanelSpec, series: SeriesSpec):
+    """Return the x/y points for one series in one panel."""
+    x_axis = _panel_x_axis(history, panel)
+    points: list[tuple[float, float]] = []
+    for step, x_value in zip(history, x_axis):
+        raw = step.get(series.key)
+        if raw is None:
+            continue
+        if series.valid_if is not None and not series.valid_if(raw):
+            raw = float("nan")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if series.transform is not None:
+            value = float(series.transform(value))
+        value *= float(series.scale)
+        points.append((float(x_value), value))
+    return [x for x, _ in points], [y for _, y in points]
+
+
+def _panel_x_axis(history: list[dict[str, Any]], panel: PanelSpec) -> list[float]:
+    """Return the x coordinate at each history step for one panel."""
+    if panel.x_key == "time_min":
+        values: list[float] = []
+        elapsed = 0.0
+        for step in history:
+            elapsed += float(step.get("dt", 0.0))
+            values.append(elapsed / 60.0)
+        return values
+    return [float(step.get(panel.x_key, float("nan"))) for step in history]
+
+
+def _draw_series(
+    ax,
+    history: list[dict[str, Any]],
+    panel: PanelSpec,
+    series: SeriesSpec,
+) -> None:
+    """Plot one series on the requested axis."""
+    xs, ys = _plot_time_series(history, panel, series)
+    if not xs:
+        return
+    axis = ax if series.axis == "left" else ax.twinx()
+    axis.plot(
+        xs,
+        ys,
+        label=series.label,
+        color=series.color,
+        linestyle=series.linestyle,
+        marker=series.marker,
+        alpha=series.alpha,
+    )
+
+
+def _draw_panel(ax, history: list[dict[str, Any]], panel: PanelSpec) -> None:
+    """Render all series for one panel."""
+    ax.set_title(panel.title)
+    ax.set_ylabel(panel.ylabel)
+    ax.grid(True, alpha=0.3)
+    for series in panel.series:
+        _draw_series(ax, history, panel, series)
+    ax.legend()
+    if panel.xlabel is not None:
+        ax.set_xlabel(panel.xlabel)
+
+
 def _render_plot(history: list[dict[str, Any]], spec: PlotSpec) -> None:
     """Render a simple, multi-panel plot from recorded history.
 
@@ -293,78 +360,16 @@ def _render_plot(history: list[dict[str, Any]], spec: PlotSpec) -> None:
     except ImportError:
         return
 
-    import numpy as np
-
-    if not history:
+    if not history or not spec.panels:
         return
 
-    if spec.panels:
-        rows = len(spec.panels)
-    else:
-        return
-
+    rows = len(spec.panels)
     fig, axes = plt.subplots(rows, 1, figsize=spec.figsize, sharex=True)
     if rows == 1:
         axes = [axes]
 
-    time_values = np.cumsum([float(step.get("dt", 0.0)) for step in history]) / 60.0
-
     for ax, panel in zip(axes, spec.panels):
-        ax.set_title(panel.title)
-        ax.set_ylabel(panel.ylabel)
-        ax.grid(True, alpha=0.3)
-
-        for series in panel.series:
-            x_values: list[float] = []
-            y_values: list[float] = []
-            for step, dt in zip(history, time_values):
-                raw = step.get(series.key)
-                if raw is None:
-                    continue
-                if series.valid_if is not None and not series.valid_if(raw):
-                    raw = float("nan")
-                try:
-                    value = float(raw)
-                except (TypeError, ValueError):
-                    continue
-                if series.transform is not None:
-                    value = float(series.transform(value))
-                value *= float(series.scale)
-                x_values.append(float(dt))
-                y_values.append(value)
-
-            if panel.x_key == "time_min":
-                x_used = time_values
-            else:
-                x_used = [float(step.get(panel.x_key, np.nan)) for step in history]
-
-            if series.axis == "right":
-                ax2 = ax.twinx()
-                ax2.plot(
-                    x_used,
-                    y_values,
-                    label=series.label,
-                    color=series.color,
-                    linestyle=series.linestyle,
-                    marker=series.marker,
-                    alpha=series.alpha,
-                )
-                if panel.xlabel is not None:
-                    ax2.set_xlabel(panel.xlabel)
-            else:
-                ax.plot(
-                    x_used,
-                    y_values,
-                    label=series.label,
-                    color=series.color,
-                    linestyle=series.linestyle,
-                    marker=series.marker,
-                    alpha=series.alpha,
-                )
-
-        ax.legend()
-        if panel.xlabel is not None:
-            ax.set_xlabel(panel.xlabel)
+        _draw_panel(ax, history, panel)
 
     if spec.panels and spec.panels[-1].xlabel is not None:
         axes[-1].set_xlabel(spec.panels[-1].xlabel)
