@@ -205,13 +205,13 @@ class TestPlotReporter:
         assert plotter.history.series("power") == [1.0e3, 2.0e3]
 
     def test_it_renders_from_its_own_history(self, monkeypatch) -> None:
-        """The close hook should ask the renderer to draw the stored history."""
+        """The close hook should ask the reporter-owned renderer to draw it."""
         calls = []
 
-        def fake_render(history, spec):
-            calls.append((len(history), spec.file))
+        def fake_render(self):
+            calls.append((len(self.history.history), self.spec.file))
 
-        monkeypatch.setattr("dt_tools.io.reporters._render_plot", fake_render)
+        monkeypatch.setattr(PlotReporter, "_render", fake_render)
 
         panel = PanelSpec(
             title="Power",

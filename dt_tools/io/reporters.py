@@ -346,11 +346,11 @@ def _draw_panel(ax, history: list[dict[str, Any]], panel: PanelSpec) -> None:
 
 
 def _render_plot(history: list[dict[str, Any]], spec: PlotSpec) -> None:
-    """Render a simple, multi-panel plot from recorded history.
+    """Legacy renderer used by PlotReporter.close.
 
-    The renderer keeps the interface intentionally compact: it handles the
-    common case of a cumulative-time x-axis, multiple panels, several series
-    per panel, and optional right-hand axes.
+    The public API lives on the reporter object, but the static rendering
+    routine remains available for tests and callers that need the pure
+    function form.
     """
     try:
         import matplotlib
@@ -443,9 +443,13 @@ class PlotReporter(Reporter):
         """Record the step for later rendering."""
         self.history.report(state)
 
+    def _render(self) -> None:
+        """Render the stored history to the configured output file."""
+        _render_plot(self.history.history, self.spec)
+
     def close(self) -> None:
         """Render the collected history to the configured output file."""
-        _render_plot(self.history.history, self.spec)
+        self._render()
 
 
 class SocketReporter(Reporter):
