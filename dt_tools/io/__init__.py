@@ -30,9 +30,13 @@ Example:
 from dt_tools.io.reporters import (
     CallbackReporter,
     MemoryReporter,
+    PanelSpec,
+    PlotReporter,
+    PlotSpec,
     Reporter,
     Reporters,
     Sampled,
+    SeriesSpec,
     SocketReporter,
 )
 from dt_tools.io.runner import run
@@ -42,9 +46,13 @@ __all__ = [
     "CallbackReporter",
     "CsvSource",
     "MemoryReporter",
+    "PanelSpec",
+    "PlotReporter",
+    "PlotSpec",
     "Reporter",
     "Reporters",
     "Sampled",
+    "SeriesSpec",
     "SocketReporter",
     "SocketSource",
     "Source",
