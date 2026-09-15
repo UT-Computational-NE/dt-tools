@@ -23,6 +23,7 @@ from dt_tools.core.resolve import (
     MissingFinalizeKeysError,
     MissingInitialGuessError,
     MissingKeysError,
+    NonFiniteError,
     ResolutionError,
 )
 from dt_tools.core.twin import Twin
@@ -47,6 +48,7 @@ __all__ = [
     "MissingFinalizeKeysError",
     "MissingInitialGuessError",
     "MissingKeysError",
+    "NonFiniteError",
     "Rename",
     "ResolutionError",
     "ScalarKalman",

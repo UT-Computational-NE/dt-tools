@@ -9,6 +9,7 @@ from dt_tools.core.resolve import (
     CoupledGroup,
     MissingInitialGuessError,
     MissingKeysError,
+    NonFiniteError,
 )
 from dt_tools.core.twin import Twin, _convergence_metric, _flatten
 
@@ -1613,3 +1614,124 @@ class TestArrayFeedbackKeys:
             {"k": np.array(["a", "b"])}, {"k": np.array(["a", "c"])}, 1e-9, 1e-8
         )
         assert error > 1.0
+
+
+class Spoiler(Component):
+    """Half a cycle that writes whatever it is told, however unphysical."""
+
+    def __init__(self, value):
+        self.value = value
+
+    name = "spoiler"
+    requires = {"q"}
+    provides = {"p"}
+
+    def execute(self, ctx):
+        """Publish the planted value."""
+        ctx["p"] = self.value
+
+
+class Leg(Component):
+    """The other half, so the two form a cycle."""
+
+    name = "leg"
+    requires = {"p"}
+    provides = {"q"}
+
+    def execute(self, ctx):
+        """An ordinary affine step, over a scalar or a profile."""
+        value = ctx["p"]
+        try:
+            magnitude = float(value)
+        except TypeError:
+            magnitude = sum(float(item) for item in value)
+        ctx["q"] = 0.5 * magnitude + 1.0
+
+
+class TestNonFiniteValues:
+    """A NaN or an infinity fails the solve rather than settling it."""
+
+    def coupled(self, value, **settings):
+        """A two-component cycle whose first leg plants *value*."""
+        settings.setdefault("max_iterations", 50)
+        return Twin(**settings).add(Spoiler(value)).add(Leg())
+
+    def test_a_nan_fails_on_the_first_judged_sweep(self) -> None:
+        """Not after burning the whole iteration budget."""
+        twin = self.coupled(float("nan"))
+        with pytest.raises(NonFiniteError) as caught:
+            twin.run({"p": 1.0, "q": 1.0})
+        assert caught.value.iterations == 1
+
+    def test_the_message_names_the_key_and_the_reason(self) -> None:
+        """Both, because a bare 'did not converge' sends you hunting."""
+        twin = self.coupled(float("nan"))
+        with pytest.raises(NonFiniteError, match="non-finite"):
+            twin.run({"p": 1.0, "q": 1.0})
+        try:
+            twin.run({"p": 1.0, "q": 1.0})
+        except NonFiniteError as error:
+            assert "'p'" in str(error)
+
+    def test_an_infinity_fails_the_same_way(self) -> None:
+        """An overflow is as unjudgeable as a NaN."""
+        with pytest.raises(NonFiniteError):
+            self.coupled(float("inf")).run({"p": 1.0, "q": 1.0})
+
+    def test_it_is_still_a_convergence_error(self) -> None:
+        """So existing handling keeps working."""
+        with pytest.raises(ConvergenceError):
+            self.coupled(float("nan")).run({"p": 1.0, "q": 1.0})
+
+    def test_a_nan_inside_a_sequence_is_caught(self) -> None:
+        """The element decides, and max() would have hidden it."""
+        with pytest.raises(NonFiniteError):
+            self.coupled([1.0, float("nan"), 3.0]).run(
+                {"p": [1.0, 2.0, 3.0], "q": 1.0}
+            )
+
+    def test_a_nan_after_a_finite_element_is_caught(self) -> None:
+        """max() returns the finite one when the NaN is not first."""
+        old = {"k": [1.0, 1.0]}
+        new = {"k": [1.0, float("nan")]}
+        error, key, delta, _ = _convergence_metric(old, new, 1e-9, 1e-8)
+        assert key == "k"
+        assert error == float("inf")
+        assert delta == float("inf")
+
+    def test_the_verdict_does_not_depend_on_key_order(self) -> None:
+        """A NaN compares false either way, so order used to decide it."""
+        finite = ("a", 1.0, 1.0)
+        spoilt = ("b", 1.0, float("nan"))
+        forwards = _convergence_metric(
+            {finite[0]: finite[1], spoilt[0]: spoilt[1]},
+            {finite[0]: finite[2], spoilt[0]: spoilt[2]},
+            1e-9,
+            1e-8,
+        )
+        backwards = _convergence_metric(
+            {spoilt[0]: spoilt[1], finite[0]: finite[1]},
+            {spoilt[0]: spoilt[2], finite[0]: finite[2]},
+            1e-9,
+            1e-8,
+        )
+        # The tuples hold a NaN, which is never equal to itself, so the
+        # verdict is compared rather than the whole payload.
+        assert forwards[0] == backwards[0] == float("inf")
+        assert forwards[1] == backwards[1] == "b"
+        assert forwards[2] == backwards[2] == float("inf")
+
+    def test_two_non_finite_keys_report_the_first_by_name(self) -> None:
+        """So the message is the same whatever order they were visited in."""
+        nan = float("nan")
+        error, key, _, _ = _convergence_metric(
+            {"zulu": 1.0, "alpha": 1.0}, {"zulu": nan, "alpha": nan}, 1e-9, 1e-8
+        )
+        assert error == float("inf")
+        assert key == "alpha"
+
+    def test_a_finite_solve_is_untouched(self) -> None:
+        """The guard costs the ordinary path nothing."""
+        result = self.coupled(2.0).run({"p": 0.0, "q": 0.0})
+        assert result["p"] == 2.0
+        assert result["q"] == pytest.approx(2.0)

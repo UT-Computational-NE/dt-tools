@@ -6,6 +6,11 @@ graph contains cycles (coupled components), the runner iterates the coupled
 group using a Gauss-Seidel scheme until convergence.
 """
 
+# Past the 1000-line cap. The convergence numerics (_flatten, _equal,
+# _convergence_metric) and the filter plumbing each want their own module;
+# that is a move, not a change, and not this module's to make here.
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 import math
@@ -41,6 +46,7 @@ from dt_tools.core.resolve import (
     CoupledGroup,
     DependencyResolver,
     ExecutionStep,
+    NonFiniteError,
 )
 
 
@@ -126,6 +132,11 @@ def _flatten_mapping(value: Any) -> tuple[float, ...] | None:
     return flattened
 
 
+def _all_finite(values: tuple[float, ...]) -> bool:
+    """Whether every element is a real number rather than a NaN or infinity."""
+    return all(map(math.isfinite, values))
+
+
 def _equal(left: Any, right: Any) -> bool:
     """Compare two values, treating an ambiguous comparison as unequal.
 
@@ -167,6 +178,13 @@ def _convergence_metric(
     Non-numeric values contribute 0 when unchanged and 1 otherwise, so a
     flipped flag counts as not-yet-converged.
 
+    A key holding a non-finite value scores infinity and reports an
+    *infinite* change, which is how the caller tells it apart from a merely
+    large one.  It cannot be scored: NaN compares false against everything,
+    so both ``max`` and the worst-key test below would otherwise settle it
+    by the order the keys are visited in.  The alphabetically first such key
+    is reported, so the failure does not move with the iteration order.
+
     Args:
         old: Feedback-key values before the sweep.
         new: Feedback-key values after the sweep.
@@ -181,6 +199,7 @@ def _convergence_metric(
     worst_key: str | None = None
     worst_delta = 0.0
     worst_value = 0.0
+    nonfinite: dict[str, float] = {}
 
     for key in old:
         o, n = old[key], new[key]
@@ -189,6 +208,9 @@ def _convergence_metric(
             delta = 0.0 if _equal(o, n) else 1.0
             value = 0.0
         else:
+            if not _all_finite(before) or not _all_finite(after):
+                nonfinite[key] = max((abs(b) for b in after), default=0.0)
+                continue
             # Worst element decides, so one unconverged entry of a profile
             # holds the whole key back.  An empty array is trivially
             # converged.
@@ -197,6 +219,10 @@ def _convergence_metric(
         error = delta / (atol + rtol * value)
         if worst_key is None or error > worst:
             worst, worst_key, worst_delta, worst_value = error, key, delta, value
+
+    if nonfinite:
+        key = min(nonfinite)
+        return math.inf, key, math.inf, nonfinite[key]
 
     return worst, worst_key, worst_delta, worst_value
 
@@ -863,6 +889,7 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         Raises:
             DivergenceError: If the residual grows sweep after sweep, which
                 more sweeps cannot fix.
+            NonFiniteError: If a watched key holds a NaN or an infinity.
         """
         error = math.inf
         worst_key: str | None = None
@@ -896,6 +923,21 @@ class Twin:  # pylint: disable=too-many-instance-attributes
             error, worst_key, worst_delta, worst_value = _convergence_metric(
                 old_values, new_values, atol, rtol
             )
+
+            # Before Progress sees it: a non-finite residual has no rate to
+            # measure, and no number of further sweeps recovers from one.
+            if not math.isfinite(worst_delta):
+                raise NonFiniteError(
+                    group_names=group.names,
+                    iterations=iteration,
+                    residual=error,
+                    worst_key=worst_key,
+                    worst_delta=worst_delta,
+                    worst_value=worst_value,
+                    atol=atol,
+                    rtol=rtol,
+                )
+
             progress.observe(error, worst_delta)
             judged = (
                 progress.estimate if self.criterion == ESTIMATE else error
