@@ -11,6 +11,7 @@ from dt_tools.core.resolve import (
     MissingKeysError,
     NonFiniteError,
 )
+from dt_tools.core.adapters import Derived, Mapped
 from dt_tools.core.twin import Twin, _convergence_metric, _flatten
 
 
@@ -1614,6 +1615,72 @@ class TestArrayFeedbackKeys:
             {"k": np.array(["a", "b"])}, {"k": np.array(["a", "c"])}, 1e-9, 1e-8
         )
         assert error > 1.0
+
+    def test_a_sequence_of_sequences_is_flattened_through(self) -> None:
+        """A Mapped gather of one profile per member."""
+        assert _flatten(([1.0, 2.0], [3.0])) == (1.0, 2.0, 3.0)
+        assert _flatten(((1.0, 2.0), (3.0, 4.0))) == (1.0, 2.0, 3.0, 4.0)
+
+    def test_a_non_numeric_leaf_still_refuses(self) -> None:
+        """One level down or ten, a leaf has to be a number."""
+        assert _flatten(([1.0], "x")) is None
+        assert _flatten(([1.0], [None])) is None
+
+    def test_a_string_item_is_not_followed(self) -> None:
+        """Iterating a one-character string yields that string again."""
+        assert _flatten("abc") is None
+        assert _flatten(["a"]) is None
+
+    def test_gathered_arrays_converge_inside_a_cycle(self) -> None:
+        """A Mapped gather of one array per member, as a feedback key.
+
+        ``==`` on two tuples of arrays has no truth value, so the group
+        could not tell whether the key had moved and every sweep scored a
+        change of 1.0 until the iteration limit.
+        """
+        import numpy as np
+
+        class Profile(Component):
+            """A member publishing a profile rather than a number."""
+
+            name = "profile"
+            requires = {"x", "level"}
+            provides = {"shape"}
+
+            def execute(self, ctx):
+                """Publish three points scaled by the shared level."""
+                ctx["shape"] = (
+                    np.array([1.0, 2.0, 3.0]) * ctx["x"] * ctx["level"]
+                )
+
+        twin = (
+            Twin(max_iterations=50)
+            .add(Mapped(lambda index: Profile(), 2,
+                        scatter={"x": "xs"}, prefix="pin_"))
+            .add(Derived(
+                "level",
+                lambda ctx: 1.0 + 0.01 * sum(
+                    float(profile.sum()) for profile in ctx["pin_shape"]
+                ),
+                requires={"pin_shape"},
+            ))
+        )
+        context = twin.run({"xs": (1.0, 2.0), "level": 1.0, "pin_shape": ()})
+        # level = 1 + 0.01 * 6 * level * (1 + 2), so level = 1 / 0.82.
+        assert context["level"] == pytest.approx(1.0 / 0.82)
+
+    def test_a_gathered_profile_is_scored_elementwise(self) -> None:
+        """It used to report a change of 1.0 whatever the values did."""
+        old = {"k": ([1.0, 2.0], [3.0])}
+        error, _, delta, _ = _convergence_metric(
+            old, {"k": ([1.0, 2.0], [3.0])}, 1e-9, 1e-8
+        )
+        assert error == 0.0
+        assert delta == 0.0
+        _, _, delta, _ = _convergence_metric(
+            old, {"k": ([1.0, 2.0], [3.5])}, 1e-9, 1e-8
+        )
+        assert delta == pytest.approx(0.5)
 
 
 class Spoiler(Component):

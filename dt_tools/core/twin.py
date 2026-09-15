@@ -58,20 +58,26 @@ def _provided(components: list[Component]) -> set[str]:
 def _flatten(value: Any) -> tuple[float, ...] | None:
     """Return *value* as a flat tuple of floats, or None if it is not numeric.
 
-    Handles a scalar, an array of any shape, and a flat sequence, without
+    Handles a scalar, an array of any shape, and a sequence, without
     importing numpy -- core ``dt_tools`` has no third-party dependencies.
     Anything exposing a no-argument ``ravel`` is taken through it, so an
     n-dimensional array is flattened rather than iterated a row at a time.
 
-    Mappings are rejected rather than iterated: iterating one yields its
-    keys, so a dict keyed by numbers would report those keys as its value
-    and appear converged however much the values moved.
+    A mapping is read by *value* in sorted key order rather than iterated,
+    since iterating one yields its keys: a dict keyed by numbers would
+    otherwise report those keys as its value and appear converged however
+    much the values moved.
+
+    A sequence whose items are themselves numeric -- a ``Mapped`` gather of
+    one profile per member -- is flattened through them.  Only a leaf that
+    is not a number refuses.
 
     Args:
-        value: The value to reduce.
+        value: The value to reduce.  Iterated more than once, so a one-shot
+            iterator is not a valid argument.
 
     Returns:
-        Its elements as floats, or None if any of them is not a number.
+        Its elements as floats, or None if any leaf is not a number.
     """
     try:
         return (float(value),)
@@ -103,7 +109,39 @@ def _flatten(value: Any) -> tuple[float, ...] | None:
     try:
         return tuple(float(item) for item in value)
     except (TypeError, ValueError, LookupError):
+        pass
+
+    # One element at a time, for a sequence of sequences. Kept off the path
+    # above because that one converts a whole array in a single pass.
+    return _flatten_items(value)
+
+
+def _flatten_items(value: Any) -> tuple[float, ...] | None:
+    """Flatten a sequence whose items need flattening themselves.
+
+    Args:
+        value: A sequence none of whose items converted directly.
+
+    Returns:
+        Every leaf as a float, or None if one of them is not a number.
+    """
+    try:
+        items = list(value)
+    except (TypeError, LookupError):
         return None
+
+    flattened: list[float] = []
+    for item in items:
+        # Iterating a one-character string yields that string again, so
+        # following one would recurse forever. A numeric string has already
+        # been converted by the caller's first attempt.
+        if isinstance(item, (str, bytes, bytearray)):
+            return None
+        part = _flatten(item)
+        if part is None:
+            return None
+        flattened.extend(part)
+    return tuple(flattened)
 
 
 def _flatten_mapping(value: Any) -> tuple[float, ...] | None:
