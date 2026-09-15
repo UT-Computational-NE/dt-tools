@@ -1683,6 +1683,64 @@ class TestArrayFeedbackKeys:
         assert delta == pytest.approx(0.5)
 
 
+class TestDuplicateNames:
+    """A name already in the twin is refused when it is added."""
+
+    def named(self, name, key):
+        """A component with the given name providing the given key."""
+
+        class Named(Component):
+            """A one-key component."""
+
+            def __init__(self):
+                self._name, self._key = name, key
+
+            name = property(lambda self: self._name)
+            requires = property(lambda self: set())
+            provides = property(lambda self: {self._key})
+
+            def execute(self, ctx):
+                """Publish the key."""
+                ctx[self._key] = 1.0
+
+        return Named()
+
+    def test_add_refuses_a_name_already_present(self) -> None:
+        """Rather than dropping the first component at resolve time."""
+        twin = Twin().add(self.named("dup", "a"))
+        with pytest.raises(ValueError, match="dup"):
+            twin.add(self.named("dup", "b"))
+
+    def test_add_all_refuses_one_too(self) -> None:
+        """Both within the batch and against what is already there."""
+        with pytest.raises(ValueError, match="dup"):
+            Twin().add_all([self.named("dup", "a"), self.named("dup", "b")])
+        twin = Twin().add(self.named("dup", "a"))
+        with pytest.raises(ValueError, match="dup"):
+            twin.add_all([self.named("dup", "b")])
+
+    def test_the_message_says_what_to_do(self) -> None:
+        """Two instances of one class is how this happens."""
+        twin = Twin().add(self.named("dup", "a"))
+        try:
+            twin.add(self.named("dup", "b"))
+        except ValueError as error:
+            assert "unique" in str(error)
+
+    def test_the_component_is_not_added(self) -> None:
+        """A refused add leaves the twin as it was."""
+        twin = Twin().add(self.named("dup", "a"))
+        with pytest.raises(ValueError):
+            twin.add(self.named("dup", "b"))
+        assert len(twin.components) == 1
+
+    def test_distinct_names_are_unaffected(self) -> None:
+        """The ordinary path still chains."""
+        twin = Twin().add(self.named("one", "a")).add(self.named("two", "b"))
+        assert twin.run()["a"] == 1.0
+        assert len(twin.components) == 2
+
+
 class Spoiler(Component):
     """Half a cycle that writes whatever it is told, however unphysical."""
 

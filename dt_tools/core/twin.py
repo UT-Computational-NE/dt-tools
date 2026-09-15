@@ -432,10 +432,12 @@ class Twin:  # pylint: disable=too-many-instance-attributes
             Self for method chaining.
 
         Raises:
-            ValueError: If the cadence is malformed, or if *dt_key* names a
+            ValueError: If the cadence is malformed, if *dt_key* names a
                 key the component does not read -- which would look like it
-                worked while the component kept using the twin's ``dt``.
+                worked while the component kept using the twin's ``dt`` --
+                or if another component already has this one's name.
         """
+        self._check_name(component)
         self.components.append(component)
         if every is not None or interval is not None or dt_key is not None:
             self.schedule.add(component, every, interval, dt_key)
@@ -449,9 +451,40 @@ class Twin:  # pylint: disable=too-many-instance-attributes
 
         Returns:
             Self for method chaining.
+
+        Raises:
+            ValueError: If two of them share a name, or one takes the name
+                of a component already added.
         """
-        self.components.extend(components)
+        for component in components:
+            self._check_name(component)
+            self.components.append(component)
         return self
+
+    def _check_name(self, component: Component) -> None:
+        """Refuse a component whose name is already taken.
+
+        The resolver keys components, their dependencies and their rates by
+        name, so a second component answering to one already present
+        replaces the first in the plan while its keys still look provided.
+        The run then fails on a missing key that nothing appears to be
+        missing.
+
+        Args:
+            component: The component about to be added.
+
+        Raises:
+            ValueError: If the name is already in use.
+        """
+        name = component.name
+        if any(existing.name == name for existing in self.components):
+            raise ValueError(
+                f"a component named {name!r} is already in this twin. "
+                "Names identify components to the resolver, the schedule "
+                "and the graph, so they have to be unique -- give one of "
+                "them its own name, which for two instances of the same "
+                "class usually means making the name a constructor argument"
+            )
 
     def add_filter(self, filter_: Filter) -> "Twin":
         """Register a signal conditioner.

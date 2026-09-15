@@ -11,6 +11,7 @@ from dt_tools.core.resolve import (
     MissingFinalizeKeysError,
     MissingInitialGuessError,
     MissingKeysError,
+    ResolutionError,
 )
 
 
@@ -372,6 +373,53 @@ class TestCollisions:
         resolver = DependencyResolver()
         result = resolver.resolve([ComponentA(), ComponentIndependent1()])
         assert len(result) == 2
+
+
+class Twin1(Component):
+    """A component whose name is deliberately shared with the next."""
+
+    name = "twin"
+    requires = set()
+    provides = {"one"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["one"] = 1
+
+
+class Twin2(Component):
+    """The same name, a different key."""
+
+    name = "twin"
+    requires = set()
+    provides = {"two"}
+
+    def execute(self, ctx: Context) -> None:
+        ctx["two"] = 2
+
+
+class TestDuplicateNames:
+    """Names identify components, so two of one name is not resolvable."""
+
+    def test_a_duplicate_name_is_refused(self) -> None:
+        """It used to drop the first component from the plan."""
+        with pytest.raises(ResolutionError, match="twin"):
+            DependencyResolver().resolve([Twin1(), Twin2()])
+
+    def test_the_message_names_every_repeated_name(self) -> None:
+        """So a twin built from a loop says which ones clashed."""
+        with pytest.raises(ResolutionError) as caught:
+            DependencyResolver().resolve(
+                [Twin1(), Twin2(), ComponentA(), ComponentA()]
+            )
+        message = str(caught.value)
+        assert "'twin'" in message
+        assert "'comp_a'" in message
+
+    def test_distinct_names_still_resolve(self) -> None:
+        """The check costs the ordinary case nothing."""
+        assert len(DependencyResolver().resolve(
+            [ComponentA(), ComponentIndependent1()]
+        )) == 2
 
 
 class TestCycles:
@@ -938,8 +986,6 @@ class TestFinalizeKeys:
 
     def test_error_is_a_resolution_error(self) -> None:
         """It joins the existing resolution error hierarchy."""
-        from dt_tools.core.resolve import ResolutionError
-
         assert issubclass(MissingFinalizeKeysError, ResolutionError)
 
     def test_exported_from_both_packages(self) -> None:
