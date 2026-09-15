@@ -18,15 +18,25 @@ rarely wants all of them.
 from __future__ import annotations
 
 import csv
+import time
 from abc import ABC, abstractmethod
 from copy import deepcopy
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from dt_tools.core.rates import Ran, Rate
+
+try:
+    import msgpack
+except ImportError:
+    msgpack = None
+try:
+    import zmq
+except ImportError:
+    zmq = None
 
 __all__ = [
     "AtClose",
@@ -42,6 +52,7 @@ __all__ = [
     "SeriesSpec",
     "SocketReporter",
     "Translated",
+    "ZmqReporter",
 ]
 
 
@@ -826,3 +837,149 @@ class AtClose(Reporter):
     def __repr__(self) -> str:
         """Return a string representation."""
         return f"AtClose({self.reporter!r})"
+
+def _pack_default(obj: Any) -> Any:
+    """Encode values MessagePack does not handle natively."""
+    if getattr(obj, "ndim", None) == 0 and hasattr(obj, "item"):
+        return obj.item()
+    if hasattr(obj, "tolist"):
+        return obj.tolist()
+    return f"<unserializable {type(obj).__name__}>"
+
+
+class ZmqReporter(Reporter):
+    """Publish each converged step on a ZeroMQ PUB socket.
+
+    Every step is sent as a single frame: ``topic`` followed immediately by
+    a MessagePack-encoded envelope of the form::
+
+        {
+            "seq": 41,
+            "timestamp_ns": 1789234567123456789,
+            "data": {"TR": 300.0, ...},
+        }
+
+    ``seq`` counts published steps from zero. ``timestamp_ns`` is Unix epoch
+    time in nanoseconds.
+
+    Args:
+        host: Interface to bind (``"*"`` for all) or address to connect to.
+        port: TCP port. Pass 0 when binding to let the OS choose, then read
+            :attr:`endpoint`.
+        bind: Bind the socket instead of connecting.
+        topic: Prefix subscribers match on. ``b""`` is received by every
+            subscriber. Avoid topics that are prefixes of one another --
+            ``b"twin"`` also matches a subscriber filtering ``b"twin_debug"``.
+        keys: Context keys to publish. ``None`` publishes the whole context,
+            which raises on any value the packer cannot encode.
+        hwm: Outbound queue depth per subscriber before messages are dropped.
+        linger: Seconds :meth:`close` waits for queued messages to flush.
+            Zero discards them, so the tail of a run can go missing.
+        warmup: Seconds to sleep after binding, to let already-running
+            subscribers finish their handshake before step zero is sent.
+
+    Raises:
+        ImportError: If the ZeroMQ dependencies are not installed.
+        ValueError: If ``linger`` or ``warmup`` is negative, or ``hwm`` is
+            not positive.
+    """
+
+    def __init__(
+        self,
+        host: str = "*",
+        port: int = 5555,
+        *,
+        bind: bool = True,
+        topic: bytes = b"",
+        keys: Sequence[str] | None = None,
+        hwm: int = 50,
+        linger: float = 0.0,
+        warmup: float = 0.0,
+    ) -> None:
+        if zmq is None or msgpack is None:
+            raise ImportError(
+                "ZmqReporter requires pyzmq and msgpack. "
+            )
+
+        if hwm <= 0:
+            raise ValueError(f"hwm must be > 0, got {hwm}")
+
+        if linger < 0.0:
+            raise ValueError(f"linger must be >= 0, got {linger}")
+
+        if warmup < 0.0:
+            raise ValueError(f"warmup must be >= 0, got {warmup}")
+
+        self._topic = topic
+        self._keys = None if keys is None else tuple(keys)
+        self._seq = 0
+        self._errors = 0
+        self._closed = False
+
+        self._context = zmq.Context.instance()
+        self._socket = self._context.socket(zmq.PUB)
+        # SNDHWM: outbound queue depth per subscriber. Past it, PUB drops new
+        # messages for that subscriber rather than blocking the publisher.
+        self._socket.setsockopt(zmq.SNDHWM, hwm)
+        # LINGER: milliseconds close() waits for queued messages to flush.
+        # 0 discards them immediately; -1 would block forever.
+        self._socket.setsockopt(zmq.LINGER, round(linger * 1000))
+
+        endpoint = f"tcp://{host}:{port}"
+        if bind:
+            self._socket.bind(endpoint)
+        else:
+            self._socket.connect(endpoint)
+
+        if warmup > 0.0:
+            time.sleep(warmup)
+
+    @property
+    def endpoint(self) -> str:
+        """The endpoint actually in use, with any OS-assigned port resolved."""
+        return self._socket.getsockopt_string(zmq.LAST_ENDPOINT)
+
+    @property
+    def published(self) -> int:
+        """Steps handed to the socket. Not a delivery count -- see the class
+        docstring on dropping."""
+        return self._seq
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Publish one converged step.
+
+        Args:
+            state: The context, read-only.
+        """
+        try:
+            if self._keys is None:
+                data = dict(state)
+            else:
+                data = {k: state[k] for k in self._keys if k in state}
+            payload = msgpack.packb(
+                {
+                    "seq": self._seq,
+                    "timestamp_ns": time.time_ns(),
+                    "data": data,
+                },
+                default=_pack_default,
+                use_bin_type=True,
+            )
+            self._socket.send(self._topic + payload)
+        except Exception:
+            self._errors += 1
+        finally:
+            self._seq += 1
+
+    @property
+    def errors(self) -> int:
+        """Steps that failed to publish."""
+        return self._errors
+
+    def close(self) -> None:
+        """Close the ZeroMQ socket. Safe to call more than once."""
+        if not self._closed:
+            self._socket.close()
+            self._closed = True
+
+

@@ -8,7 +8,7 @@ size.  It is deliberately not a component -- see the module docstring of
 
 from __future__ import annotations
 
-import csv
+import csv, time
 import math
 import warnings
 from abc import ABC, abstractmethod
@@ -18,6 +18,15 @@ from numbers import Real
 from pathlib import Path
 from typing import Any
 
+try:
+    import msgpack
+except ImportError:
+    msgpack = None
+try:
+    import zmq
+except ImportError:
+    zmq = None
+
 __all__ = [
     "Averaged",
     "CsvSource",
@@ -26,7 +35,7 @@ __all__ = [
     "SocketSource",
     "Source",
     "as_seconds",
-]
+, "ZmqSource"]
 
 #: Fields past the end of the header. DictReader's default restkey is None,
 #: which would enter the context as a key; a sentinel makes the row detectable.
@@ -737,3 +746,112 @@ class SocketSource(Source):
     def read(self) -> dict[str, Any] | None:  # pragma: no cover - unreachable
         """Unreachable: construction always raises."""
         raise NotImplementedError
+
+class StaleSampleError(RuntimeError):
+    """Raised when a received sample is older than allowed."""
+
+class ZmqSource(Source):
+    """Read step inputs from a ZeroMQ PULL socket.
+
+    Each message must contain a MessagePack-encoded envelope of the form::
+
+        {
+            "timestamp_ns": 1789234567123456789,
+            "data": {
+                "dt": 0.05,
+                "TR": 300.0,
+                ...
+            },
+        }
+
+    ``timestamp_ns`` is Unix epoch time in nanoseconds and is used to detect
+    stale samples. Only ``data`` is returned from :meth:`read`.
+
+    Args:
+        host: Address of the sender.
+        port: TCP port of the sender.
+        timeout: Maximum seconds to wait for a sample. ``None`` blocks
+            indefinitely.
+        max_age: Maximum allowed sample age in seconds. ``None`` disables
+            staleness checking.
+
+    Raises:
+        ImportError: If the ZeroMQ dependencies are not installed.
+        TimeoutError: If no sample arrives before the configured timeout.
+        StaleSampleError: If a sample is older than ``max_age``.
+    """
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        timeout: float | None = None,
+        max_age: float | None = None,
+    ) -> None:
+        if zmq is None or msgpack is None:
+            raise ImportError(
+                "ZmqSource requires pyzmq and msgpack. "
+            )
+
+        if timeout is not None and timeout <= 0.0:
+            raise ValueError(
+                f"timeout must be > 0 or None, got {timeout}"
+            )
+
+        if max_age is not None and max_age <= 0.0:
+            raise ValueError(
+                f"max_age must be > 0 or None, got {max_age}"
+            )
+
+        self._max_age = max_age
+
+        self._context = zmq.Context.instance()
+        self._socket = self._context.socket(zmq.SUB)
+
+        self._socket.setsockopt_string(zmq.SUBSCRIBE, "")
+
+        if timeout is not None:
+            self._socket.setsockopt(
+                zmq.RCVTIMEO,
+                round(timeout * 1000),
+            )
+
+        self._socket.connect(f"tcp://{host}:{port}")
+
+    def read(self) -> dict[str, Any] | None:
+        """Return the next non-stale input sample."""
+        try:
+            payload = self._socket.recv()
+        except zmq.Again as exc:
+            raise TimeoutError(
+                "Timed out waiting for ZMQ input"
+            ) from exc
+        message = msgpack.unpackb(payload, raw=False)
+        if not isinstance(message, dict):
+            raise TypeError(
+                "ZmqSource expected a MessagePack mapping, "
+                f"got {type(message).__name__}"
+            )
+        timestamp_ns = message.get("timestamp_ns")
+        if not isinstance(timestamp_ns, int):
+            raise TypeError(
+                "ZmqSource message requires integer 'timestamp_ns'"
+            )
+        data = message.get("data")
+        if not isinstance(data, dict):
+            raise TypeError(
+                "ZmqSource message requires mapping 'data'"
+            )
+        if self._max_age is not None:
+            age = (time.time_ns() - timestamp_ns) / 1e9
+            if age > self._max_age:
+                raise StaleSampleError(
+                    f"ZMQ sample is {age:.3f} s old; "
+                    f"maximum allowed age is {self._max_age:.3f} s"
+                )
+        return data
+
+    def close(self) -> None:
+        """Close the ZeroMQ socket."""
+        self._socket.close()

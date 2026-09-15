@@ -51,6 +51,7 @@ from dt_tools.io.reporters import (
     Sampled,
     SeriesSpec,
     SocketReporter,
+    ZmqReporter,
     Translated,
 )
 from dt_tools.io.netl_fetch import (
@@ -68,7 +69,7 @@ from dt_tools.io.sources import (
     SocketSource,
     Source,
     as_seconds,
-)
+), ZmqSource
 
 __all__ = [
     "AtClose",
@@ -97,5 +98,7 @@ __all__ = [
     "as_seconds",
     "available_dates",
     "pipe",
+    "ZmqReporter",
+    "ZmqSource",
     "run",
 ]
