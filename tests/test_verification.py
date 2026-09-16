@@ -73,9 +73,9 @@ def run_kinetics(reactivity: float, power: float, dt: float, steps: int,
     return float(march_kinetics(component, reactivity, dt, steps)[-1])
 
 
-def scientific(value: float) -> str:
+def scientific(value: float, digits: int = 0) -> str:
     """A number as LaTeX scientific notation, for a table label."""
-    mantissa, exponent = f"{value:.0e}".split("e")
+    mantissa, exponent = f"{value:.{digits}e}".split("e")
     return rf"{mantissa}\times 10^{{{int(exponent)}}}"
 
 
@@ -434,8 +434,9 @@ class TestDecayChainsAgainstBateman:
             computed=float(component.inventory_of("x")), tolerance=1e-3,
             note=r"At $\phi = 2\times10^{13}$ the capture removal "
                  r"$\sigma\phi$ is two and a half times the decay constant "
-                 rf"$\lambda = {X_DECAY}\,$s$^{{-1}}$, so the equilibrium "
-                 r"is set by the flux rather than by the half-life.",
+                 rf"$\lambda = {scientific(X_DECAY, 1)}\,$s$^{{-1}}$, so the "
+                 r"equilibrium is set by the flux rather than by the "
+                 r"half-life.",
         ))
 
 

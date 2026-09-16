@@ -90,13 +90,18 @@ def escape(text: str) -> str:
 
 
 def maths(value: float, digits: int = 6) -> str:
-    """Format a number as LaTeX maths, without the delimiters."""
+    """Format a number as LaTeX maths, without the delimiters.
+
+    Fixed notation where *digits* significant figures fit in it, and
+    scientific notation otherwise -- rather than leaving it to ``%g``,
+    which switches to a bare ``e+04`` of its own accord.
+    """
     if value == 0.0:
         return "0"
-    if abs(value) < 1e-3 or abs(value) >= 1e5:
-        mantissa, exponent = f"{value:.{digits}e}".split("e")
-        return rf"{mantissa} \times 10^{{{int(exponent)}}}"
-    return f"{value:.{digits}g}"
+    if 1e-3 <= abs(value) < 10.0 ** digits:
+        return f"{value:.{digits}g}"
+    mantissa, exponent = f"{value:.{digits}e}".split("e")
+    return rf"{mantissa} \times 10^{{{int(exponent)}}}"
 
 
 def number(value: float | None, digits: int = 6) -> str:

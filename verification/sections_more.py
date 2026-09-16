@@ -15,8 +15,8 @@ from tests.reference import (
     LAMBDA_B,
     PIN_COND,
     PIN_COOLANT,
-    PIN_HEAT_RATE,
     PIN_HTC,
+    PIN_POWER,
     PIN_RADIUS,
     X_FISSION,
     X_YIELD,
@@ -92,7 +92,7 @@ def _thermal_steady() -> Test:
     slope = recorded("pin/steady/slope")[0].computed
 
     pin = solid_pin(40)
-    profile = pin.solve(PIN_HEAT_RATE * np.pi * PIN_RADIUS**2)
+    profile = pin.solve(PIN_POWER)
     radius = cell_centres(pin)
 
     _, axes = plt.subplots(1, 2, figsize=(6.2, 2.7), constrained_layout=True)
@@ -128,7 +128,7 @@ def _thermal_steady() -> Test:
         checks=checks,
         figure=figure,
         caption=r"""\emph{Left}: the computed profile against the closed
-        form on a 40-cell mesh. \emph{Right}: spatial convergence. The "
+        form on a 40-cell mesh. \emph{Right}: spatial convergence. The
         observed order is """ + f"{slope:.3f}" + r""" against a design
         order of two.""",
     )
