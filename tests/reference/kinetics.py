@@ -1,20 +1,19 @@
-"""Closed-form reference solutions shared by the verification suites.
+"""Point kinetics: the closed forms, the component and the march.
 
-Not a test module: the exact solutions live here so that
-``test_verification.py`` and ``test_transitions.py`` check the same
-reference rather than two hand-copies of it.
+The exact solutions live here so that ``test_verification.py``,
+``test_transitions.py`` and the report all check the same reference rather
+than three hand-copies of it.
 """
+
+from __future__ import annotations
 
 import numpy as np
 
-from dt_tools.components import U235_THERMAL_6GROUP
-
-try:  # Lands with the multi-rate and sampled-reporter work.
-    from dt_tools.core.rates import Rate as _Rate  # noqa: F401
-
-    CADENCE = True
-except ImportError:  # pragma: no cover - depends on what is merged
-    CADENCE = False
+from dt_tools.components import (
+    KineticsParameters,
+    PointKinetics,
+    U235_THERMAL_6GROUP,
+)
 
 #: The TRIGA parameters the benchmarks are written against.
 BETA = 0.0070
@@ -93,6 +92,11 @@ def critical_state(power: float) -> np.ndarray:
     )
 
 
+def precursor_balance(power: float) -> np.ndarray:
+    """``C_i = beta_i n / (lambda_i Lambda)`` at a given power."""
+    return FRACTIONS * BETA * power / (DECAY * GENERATION)
+
+
 def source_equilibrium(reactivity: float) -> float:
     """``n = -S Lambda / rho``, the source-driven steady power.
 
@@ -110,3 +114,68 @@ def source_equilibrium(reactivity: float) -> float:
         The steady power.
     """
     return -SOURCE * GENERATION / reactivity
+
+
+def inhour(reactivity: float) -> float:
+    """The asymptotic rate ``omega`` solving the inhour equation.
+
+    Taken as the largest real eigenvalue of the generator, which is what
+    the inhour equation's dominant root is.
+
+    Args:
+        reactivity: Delta-k/k.
+
+    Returns:
+        The rate, 1/s.
+    """
+    return float(np.max(np.real(np.linalg.eigvals(kinetics_matrix(reactivity)))))
+
+
+def point_kinetics(source: float = 0.0) -> PointKinetics:
+    """A bare point-kinetics component at the TRIGA parameters.
+
+    Args:
+        source: External neutron source, in the power's units.
+
+    Returns:
+        The component, uncommitted.
+    """
+    return PointKinetics(
+        KineticsParameters(
+            U235_THERMAL_6GROUP, beta_eff=BETA,
+            generation_time=GENERATION, source=source,
+        ),
+        guard_prompt_critical=False,
+    )
+
+
+def source_kinetics(reactivity: float) -> PointKinetics:
+    """A subcritical reactor held up by its source, at equilibrium."""
+    return point_kinetics(SOURCE).equilibrium(reactivity)
+
+
+def march_kinetics(component, reactivity, dt: float,
+                   steps: int | None = None) -> np.ndarray:
+    """Integrate at a fixed step, returning the power after every step.
+
+    Args:
+        component: The kinetics component, already committed to a state.
+        reactivity: One value held for *steps* steps, or a schedule.
+        dt: Step size, s.
+        steps: How many steps, when *reactivity* is a single value.
+
+    Returns:
+        The power trace, one entry per step.
+    """
+    if np.ndim(reactivity) == 0:
+        schedule = np.full(int(steps), float(reactivity))
+    else:
+        schedule = np.asarray(reactivity, dtype=float)
+    trace = np.empty(len(schedule))
+    ctx: dict = {"dt": dt}
+    for index, rho in enumerate(schedule):
+        ctx["rho_total"] = float(rho)
+        component.execute(ctx)
+        component.finalize_step(ctx)
+        trace[index] = ctx["power"]
+    return trace
