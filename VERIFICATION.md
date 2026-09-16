@@ -8,9 +8,13 @@
 > python verification/report.py     # writes verification/report.pdf
 > ```
 >
-> 21 pages, 11 figures, every number computed at build time from the same
-> closed forms the test suite imports. This file is the index; the report
-> is the evidence.
+> The generator runs the two suites first, with every comparison recorded
+> through a `verify` fixture that asserts its tolerance, and builds the
+> tables from those records: 28 pages, 12 figures, and not one number that
+> a test did not assert. It exits nonzero if any recorded check failed, if
+> a chapter has no checks, or if no PDF came out. `--no-pdf` stops after
+> writing `report.tex`, for a run without TeX. This file is the index; the
+> report is the evidence.
 
 One analytic benchmark per component. Where a discretisation stands between
 the code and the closed form, the benchmark measures the **order of
@@ -25,7 +29,9 @@ steady state to another must start at the first, finish at the second, and
 never leave the interval between. That needs no closed form for the
 transient, and it catches what endpoint comparisons cannot -- an
 overshoot, a conductance with the wrong sign, a round trip that comes back
-short. `tests/reference.py` holds the closed forms both import.
+short. The `tests/reference/` package holds what they share: the closed
+forms, the component builders, the marching helpers and the `Check`
+record.
 
 The rest were already embedded in the unit tests and are cross-referenced
 rather than duplicated.
@@ -37,15 +43,18 @@ rather than duplicated.
 | `PointKinetics` | `initialise` puts precursors at `C_i = β_i n / (λ_i Λ)` | `test_verification.py` |
 | `PointKinetics` | exact transient `x(t) = e^{At}(x₀ + A⁻¹S) − A⁻¹S`, all 7 modes | `test_verification.py` |
 | `PointKinetics` | implicit Euler is **1st order in dt** (4 reactivities) | `test_verification.py` |
-| `PointKinetics` | inhour equation `ρ = ωΛ + Σ β_i ω/(ω+λ_i)` | `test_kinetics.py` |
+| `PointKinetics` | inhour equation `ρ = ωΛ + Σ β_i ω/(ω+λ_i)` | `test_verification.py`, `test_kinetics.py` |
 | `PointKinetics` | prompt jump `P/P₀ = β/(β−ρ)` in its valid window | `test_kinetics.py` |
 | `PointKinetics` | source-driven equilibrium `A x = −S` | both |
-| `FuelPin` | solid cylinder `T(r) = T_∞ + qR/2h + q(R²−r²)/4k`, **2nd order in mesh** | `test_thermal.py` |
+| `FuelPin` | solid cylinder `T(r) = T_∞ + qR/2h + q(R²−r²)/4k`, **2nd order in mesh** | both |
+| `FuelPin` | surface drop `T_w − T_∞ = qR/2h`, exact at any mesh | `test_verification.py`, `test_thermal.py` |
 | `FuelPin` | implicit Euler **1st order in dt** | `test_thermal.py` |
-| `DecayChain` | single nuclide `N = N₀e^{−λt}`, **1st order in dt** | `test_bateman.py` |
+| `DecayChain` | single nuclide `N = N₀e^{−λt}`, **1st order in dt** | both |
+| `DecayChain` | two-nuclide Bateman `N_b = N_a(0)λ_a/(λ_b−λ_a)(e^{−λ_a t} − e^{−λ_b t})`, **1st order in dt** | `test_verification.py`, `test_bateman.py` |
 | `DecayChain` | saturation `N = N_eq(1 − e^{−(λ+σφ)t})` | `test_bateman.py` |
 | `DecayChain` | equilibrium `N_eq = γΣ_f φ/(λ+σφ)` | `test_bateman.py`, `test_xs.py` |
-| `MultigroupBalance` | one-group `k = νΣ_f/Σ_a`; two-group closed form | `test_multigroup.py` |
+| `MultigroupBalance` | one-group `k = νΣ_f/(Σ_a + DB²)`; two-group closed form | both |
+| `MultigroupKinetics` | prompt time constant `τ_p = 1/[v(Σ_a + DB² − (1−β)νΣ_f)]` | `test_transitions.py` |
 | `MultigroupBalance` | critical buckling `B² = (νΣ_f − Σ_a)/D` | `test_multigroup.py` |
 | `RodBank`, `ReactivityFeedback` | direct evaluation of the fitted forms | `test_reactivity.py` |
 
@@ -103,6 +112,7 @@ is conditioning, not physics.
 |---|---|---|
 | `PointKinetics` | step ρ₁→ρ₂, lands on `−SΛ/ρ₂`, bounded and monotone | `test_transitions.py` |
 | `PointKinetics` | linear ramp out, hold, ramp back, hold — returns to SS(ρ₁) | `test_transitions.py` |
+| `PointKinetics` | the tail decays at `1/min|Re λ|` of `A(ρ₂)` | `test_transitions.py` |
 | `FuelPin` | heated region bounded by the two steady profiles, cell by cell | `test_transitions.py` |
 | `FuelPin` | round trip P₁→P₂→P₁ closes on `solve(P₁)` | `test_transitions.py` |
 | `MultigroupBalance` | `k` monotone and bracketed while σ_a, νΣ_f, B² are swept | `test_transitions.py` |
@@ -110,10 +120,18 @@ is conditioning, not physics.
 | `MultigroupKinetics` | round trip in σ_a closes on the original flux | `test_transitions.py` |
 | `MultigroupKinetics` | linear σ_a ramp out and back returns | `test_transitions.py` |
 | `MultigroupKinetics` | arrives from a cold start: zero flux filled by the source alone | `test_transitions.py` |
+| `MultigroupKinetics` | prompt stage decays at `v(Σ_a + DB² − (1−β)νΣ_f)`, tail at `λ₁` | `test_transitions.py` |
 
 The ramp is the strongest of these: the precursors lag both ramps, so the
 holds are what the state needs to catch up — and having caught up it must
 be the state it left, not merely close to it.
+
+Both multigroup time constants are measured on one staged march — 1 µs for
+the prompt collapse, then 1 ms, then 1 s — because they are six decades
+apart (48 µs and 79 s) and no single step size shows both. Each is asserted
+twice: against the continuum value, and against `ln(1 + dt/τ)/dt`, the rate
+implicit Euler reproduces at the step used. The second is the tighter, and
+it is what says the remaining gap is the scheme's rather than the model's.
 
 ### One place the envelope is genuinely violated
 
@@ -140,19 +158,40 @@ model that has been tuned to reproduce a transient.
 | component | closed form to use | why not |
 |---|---|---|
 | `FuelPin` | lumped limit `k → ∞`: `T(t) = T_∞ + (T₀−T_∞)e^{−t/τ}`, `τ = ρc_p V/hA` | not written |
-| `FuelPin` | gap drop `ΔT = q''/h_gap`, exactly | not written |
-| `DecayChain` | two-nuclide Bateman `N₂(t) = N₁(0)λ₁/(λ₂−λ₁)(e^{−λ₁t} − e^{−λ₂t}) + N₂(0)e^{−λ₂t}` | not written |
 | `PredictionComponent` | none — a trained model has no closed form | verified by stub instead |
+
+Two entries that used to be here are covered after all, in the unit tests
+rather than in the verification suites: the gap drop `ΔT = q''/h_gap`
+(`test_thermal.py::test_gap_adds_the_expected_temperature_drop`) and the
+two-nuclide Bateman solution
+(`test_bateman.py::test_two_nuclide_chain_matches_bateman`). The Bateman
+chain is now in the verification suite too, with its order in time.
 
 ## Rules for adding one
 
 1. **State the closed form in the docstring**, so the benchmark can be
    checked by reading rather than by trusting the code.
-2. **Measure the order, not a tolerance**, wherever a step or a mesh is
-   involved. Refine by two and assert the error ratio.
-3. **Prefer a benchmark whose answer is independent of the parameters
+2. **Record it as a `Check`.** Take the `verify` fixture, build a
+   `Check(key=..., quantity=..., reference=..., computed=...,
+   tolerance=...)` and pass it: `verify` asserts the tolerance and keeps
+   the record the report is built from. `Check.holds(...)` is the
+   qualitative form — monotone, bounded, exactly equal — and
+   `Check.reported(...)` records a measurement with no closed form to
+   compare against, which is shown but never asserted. The key is
+   `chapter/test/quantity`, and the report fetches rows by prefix with
+   `recorded("chapter/test/")`.
+3. **Put the closed form in `tests/reference/`**, not in the test and not
+   in the report, so that the suites and the report figures use the same
+   one. That package imports neither pytest nor matplotlib.
+4. **Measure the order, not a tolerance**, wherever a step or a mesh is
+   involved. Refine by two and assert *both* the error ratio and the
+   least-squares slope from `observed_order`.
+5. **Prefer a benchmark whose answer is independent of the parameters
    being verified.** The feedback steady state does not involve Λ; the
    scattered-flux ensemble cannot be satisfied by the mean flux.
-4. **Check the benchmark is reachable.** A closed form that predicts a
+6. **Check the benchmark is reachable.** A closed form that predicts a
    negative power is not a solution the model can converge to — assert
    that before comparing.
+7. **Add the chapter to the report** if it is a new component: a module
+   in `verification/` returning a `Section` whose `Test.checks` come from
+   `recorded(...)`, and one line in `report.py`'s `build_sections()`.
