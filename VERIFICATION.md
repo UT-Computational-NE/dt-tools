@@ -8,9 +8,9 @@
 > python verification/report.py     # writes verification/report.pdf
 > ```
 >
-> The generator runs the two suites first, with every comparison recorded
+> The generator runs the five suites first, with every comparison recorded
 > through a `verify` fixture that asserts its tolerance, and builds the
-> tables from those records: 28 pages, 12 figures, and not one number that
+> tables from those records: 46 pages, 21 figures, and not one number that
 > a test did not assert. It exits nonzero if any recorded check failed, if
 > a chapter has no checks, or if no PDF came out. `--no-pdf` stops after
 > writing `report.tex`, for a run without TeX. This file is the index; the
@@ -23,15 +23,18 @@ tolerance while being wrong, but it cannot fake its convergence rate.
 
 Two suites, and they verify different things.
 `tests/test_verification.py` compares against exact solutions.
-`tests/test_transitions.py` uses exact solutions only at the *ends*: a
-model that is not being driven must not move, and one driven from one
-steady state to another must start at the first, finish at the second, and
-never leave the interval between. That needs no closed form for the
-transient, and it catches what endpoint comparisons cannot -- an
-overshoot, a conductance with the wrong sign, a round trip that comes back
-short. The `tests/reference/` package holds what they share: the closed
-forms, the component builders, the marching helpers and the `Check`
-record.
+`tests/test_transitions.py` starts from the *ends*: a model that is not
+being driven must not move, and one driven from one steady state to
+another must start at the first, finish at the second, and never leave the
+interval between. That needs no closed form for the transient, and it
+catches what endpoint comparisons cannot -- an overshoot, a conductance
+with the wrong sign, a round trip that comes back short. Where the system
+between the two states is *linear* -- point kinetics at constant
+reactivity, multigroup kinetics at constant cross sections -- the whole
+path is closed-form as well, `x(t) = e^{At}(x₀ + A⁻¹s) − A⁻¹s`, and the
+envelope checks are joined by a pointwise comparison against it. The
+`tests/reference/` package holds what they share: the closed forms, the
+component builders, the marching helpers and the `Check` record.
 
 The rest were already embedded in the unit tests and are cross-referenced
 rather than duplicated.
@@ -46,15 +49,22 @@ rather than duplicated.
 | `PointKinetics` | inhour equation `ρ = ωΛ + Σ β_i ω/(ω+λ_i)` | `test_verification.py`, `test_kinetics.py` |
 | `PointKinetics` | prompt jump `P/P₀ = β/(β−ρ)` in its valid window | `test_kinetics.py` |
 | `PointKinetics` | source-driven equilibrium `A x = −S` | both |
+| `PointKinetics` | exact path between two source-driven equilibria, pointwise | `test_transitions.py` |
 | `FuelPin` | solid cylinder `T(r) = T_∞ + qR/2h + q(R²−r²)/4k`, **2nd order in mesh** | both |
 | `FuelPin` | surface drop `T_w − T_∞ = qR/2h`, exact at any mesh | `test_verification.py`, `test_thermal.py` |
 | `FuelPin` | implicit Euler **1st order in dt** | `test_thermal.py` |
+| `FuelPin` | lumped-capacitance limit (`hR/k ~ 1e-4`): cooling `T_∞+(T₀−T_∞)e^{−t/τ}` and a heat step `T_ss−(T_ss−T₀)e^{−t/τ}`, `τ=ρc_pR/2h`, **1st order in dt** | `test_thermal_verification.py` |
+| `FuelPin` | composite fuel/gap/clad steady closed form (three series resistances at once), **2nd order in mesh** | `test_thermal_verification.py` |
+| `FuelPin` | Richardson-extrapolated reference for the TRIGA transient (no closed form): two extrapolations from three step sizes agree to `O(dt²)`, and the raw traces are **1st order in dt** against the finest extrapolation | `test_thermal_verification.py` |
 | `DecayChain` | single nuclide `N = N₀e^{−λt}`, **1st order in dt** | both |
 | `DecayChain` | two-nuclide Bateman `N_b = N_a(0)λ_a/(λ_b−λ_a)(e^{−λ_a t} − e^{−λ_b t})`, **1st order in dt** | `test_verification.py`, `test_bateman.py` |
 | `DecayChain` | saturation `N = N_eq(1 − e^{−(λ+σφ)t})` | `test_bateman.py` |
 | `DecayChain` | equilibrium `N_eq = γΣ_f φ/(λ+σφ)` | `test_bateman.py`, `test_xs.py` |
 | `MultigroupBalance` | one-group `k = νΣ_f/(Σ_a + DB²)`; two-group closed form | both |
+| `MultigroupBalance` | two-group `k = (νΣ_f1 + νΣ_f2 Σ_{1→2}/Σ_r2)/Σ_r1`, spectrum `φ₂/φ₁ = Σ_{1→2}/Σ_r2` | both |
 | `MultigroupKinetics` | prompt time constant `τ_p = 1/[v(Σ_a + DB² − (1−β)νΣ_f)]` | `test_transitions.py` |
+| `MultigroupKinetics` | two-group fixed source `(L − F)φ = S`: `φ₁ = S/[Σ_r1(1−k)]`, `φ₂ = SΣ_{1→2}/[Σ_r1Σ_r2(1−k)]` | `test_transitions.py` |
+| `MultigroupKinetics` | exact transient of the `(G+N)` generator, `G = 1` and `G = 2` | `test_transitions.py` |
 | `MultigroupBalance` | critical buckling `B² = (νΣ_f − Σ_a)/D` | `test_multigroup.py` |
 | `RodBank`, `ReactivityFeedback` | direct evaluation of the fitted forms | `test_reactivity.py` |
 
@@ -66,11 +76,14 @@ rather than duplicated.
 | Gauss-Seidel | contracts by **exactly `a b`** per sweep | `test_verification.py` |
 | `Anderson` | Picard contracts at `ρ(M)`; Anderson terminates finitely in `depth+2` | `test_verification.py` |
 | `Anderson` | the ridge biases the terminating step **in proportion to it** | `test_verification.py` |
+| `Anderson`, run inside a `Twin` | same two-leg loop; terminates in **`depth+4`** sweeps (the twin's seed and confirming sweeps), against Gauss-Seidel's `log(tol)/log(\|ab\|)` | `test_system_verification.py` |
 | `Progress` | on `e_k = e₀rᵏ`: rate `= r`, estimate `= e_k r/(1−r)` | `test_verification.py` |
+| `Progress`, observed by a `Twin` | rate `= ab` and `remaining()` on the twin's own Gauss-Seidel sweeps, not a synthetic sequence | `test_system_verification.py` |
 | `ControlSearch` | known roots: `√2`, a cubic, `ln 2` on a decreasing gauge | `test_verification.py`, `test_control.py` |
 | `Mapped` | per-member saturation at scattered fluxes | `test_verification.py` |
 | `Rate` | firing steps `k_n = 1 + ⌈nT/dt⌉`, exactly | `test_verification.py` |
 | `Rate` | an unaligned interval keeps its mean (0.3 s on a 0.2 s step) | `test_verification.py` |
+| `Rate`, one leg of a coupled group | multi-rate loop reaches the same `x*` as single-rate; slow leg fires on exactly `k_n` | `test_system_verification.py` |
 | `Sampled` | row count is the cadence, plus the final row | `test_verification.py` |
 | `Derived`, `Rename` | function composition | `test_adapters.py` |
 
@@ -90,6 +103,8 @@ for large steps is a balance bug rather than discretisation error.
 | `MultigroupBalance` | `k` invariant to normalisation and to self-scatter | `test_transitions.py` |
 | `MultigroupKinetics` | fixed-source equilibrium `φ = S/(σ_a + DB² − νΣ_f)`, dt 1e-4 to 1e4 | `test_transitions.py` |
 | `MultigroupKinetics` | precursor inventory holds too | `test_transitions.py` |
+| `MultigroupKinetics` | two-group equilibrium fixed, flux and precursors, dt 1e-4 to 1e4 | `test_transitions.py` |
+| `MultigroupKinetics` | the reference generator annihilates the committed state, `Ax + s = 0` | `test_transitions.py` |
 | `MultigroupKinetics` | critical set does not drift, any group count | `test_multigroup.py` |
 | `MultigroupKinetics` | zero flux stays zero with no source | `test_multigroup.py` |
 | `DecayChain` | equilibrium under constant flux | `test_bateman.py` |
@@ -121,10 +136,29 @@ is conditioning, not physics.
 | `MultigroupKinetics` | linear σ_a ramp out and back returns | `test_transitions.py` |
 | `MultigroupKinetics` | arrives from a cold start: zero flux filled by the source alone | `test_transitions.py` |
 | `MultigroupKinetics` | prompt stage decays at `v(Σ_a + DB² − (1−β)νΣ_f)`, tail at `λ₁` | `test_transitions.py` |
+| `PointKinetics` | the whole path against `e^{At}`, staged 10 µs / 1 ms / 50 ms | `test_transitions.py` |
+| `PointKinetics` | the `1−1/e` time against the exact solution's own root | `test_transitions.py` |
+| `MultigroupKinetics` | the whole path against `e^{At}`, one group, over eight decades | `test_transitions.py` |
+| `MultigroupKinetics` | two groups: both fluxes pointwise, plus `1−1/e` time and tail rate from `A`'s eigenvalues | `test_transitions.py` |
 
 The ramp is the strongest of these: the precursors lag both ramps, so the
 holds are what the state needs to catch up — and having caught up it must
 be the state it left, not merely close to it.
+
+Where the path itself is asserted the tolerance is derived rather than
+chosen: implicit Euler is first order, so its error on a mode of time
+constant `τ` is `O(dt/τ)`, and the bound is `dt/τ` for the fastest mode
+present at the step that resolves it — 0.6 to 1.5% for the point kinetics
+prompt jump at 10 µs, 2% for the one-group prompt collapse at 1 µs, 3% for
+the two-group one at 100 ns. The `1−1/e` times carry looser bounds because the
+level is crossed where the path is steepest, so the trace's `O(dt)` error
+in the value becomes an `O(dt)` error in the time.
+
+The reference generator is the one thing in the multigroup chapters that
+could be built wrong without anything failing, so it is asserted directly:
+`A x + s` must vanish at the equilibrium the component committed to, which
+pins the delayed spectrum, the velocity on the flux rows and on the source
+but not on the precursor rows, and the precursors being per unit volume.
 
 Both multigroup time constants are measured on one staged march — 1 µs for
 the prompt collapse, then 1 ms, then 1 s — because they are six decades
@@ -148,22 +182,45 @@ constant film coefficient would be caught.
 | benchmark | closed form | where |
 |---|---|---|
 | kinetics + linear feedback | `P = P_ref − ρ_ext/α`, independent of Λ and β | `test_verification.py` |
+| kinetics + fuel-pin feedback | steady power is the root of `α(T_fuel(P) − T_ref) = −ρ_ext`, `T_fuel(P)` from the pin's own nonlinear steady solve, found by bisection | `test_system_verification.py` |
+| kinetics + fuel-pin feedback | small-signal: response to `±δ` antisymmetric to second order, same settling rate both signs | `test_system_verification.py` |
 
 The feedback benchmark is the strongest of the set: the answer does not
 depend on the kinetics parameters at all, so it cannot be satisfied by a
-model that has been tuned to reproduce a transient.
+model that has been tuned to reproduce a transient. The fuel-pin version
+has no closed form in `P` at all -- the root is found by bisecting the
+pin's own solve -- so it verifies the coupled loop against a nonlinear
+component rather than a linear stand-in for one.
+
+## Estimation and surrogate components
+
+None of these three discretises anything, so none gets an order-of-
+convergence study — the checks are exact arithmetic (a fixed-point
+recursion, a name conversion in front of the one-group balance, or a known
+stub function) rather than a differential equation.
+
+| component | closed form | where |
+|---|---|---|
+| `ScalarKalman` | posterior fixed point `P* = (−Q+√(Q²+4QR))/2`, steady gain `K* = (P*+Q)/(P*+Q+R)` | `test_component_verification.py` |
+| `ScalarKalman` | variance sequence `P_k` and a 5-sample estimate march, against the recursion iterated by hand | `test_component_verification.py` |
+| `ScalarKalman` | noiseless constant signal reproduced exactly (innovation is exactly zero) | `test_component_verification.py` |
+| `ScalarKalman` | step response at steady state, `x_k = 1−(1−K*)^k` | `test_component_verification.py` |
+| `Estimator` | inside a `Twin`, matches the standalone filter's `k`-th estimate after `k+1` steps | `test_component_verification.py` |
+| `XsSetCrossSections` | reproduces `one_group_set`'s `k = νΣ_f/(Σ_a+DB²)` through `MultigroupBalance`, plus invariance to self-scatter and normalisation | `test_component_verification.py` |
+| `PredictionComponent` | identity map and a fixed affine map `y = Wx+b`, exact with a stub predictor | `test_component_verification.py` |
+| `PredictionComponent` | no lag inside a `Twin`: output at step `k` is the map of step `k`'s own inputs | `test_component_verification.py` |
+| `XsSetComponent` | a stub-predicted set, through `MultigroupBalance`, to the one-group closed-form `k` | `test_component_verification.py` |
 
 ## Not yet covered
 
-| component | closed form to use | why not |
-|---|---|---|
-| `FuelPin` | lumped limit `k → ∞`: `T(t) = T_∞ + (T₀−T_∞)e^{−t/τ}`, `τ = ρc_p V/hA` | not written |
-| `PredictionComponent` | none — a trained model has no closed form | verified by stub instead |
+Nothing is currently listed here. The lumped-capacitance limit, the last
+entry in this table, is now verified (see `FuelPin` above).
 
 Two entries that used to be here are covered after all, in the unit tests
 rather than in the verification suites: the gap drop `ΔT = q''/h_gap`
-(`test_thermal.py::test_gap_adds_the_expected_temperature_drop`) and the
-two-nuclide Bateman solution
+(`test_thermal.py::test_gap_adds_the_expected_temperature_drop`, also now
+composed into the full fuel/gap/clad closed form in
+`test_thermal_verification.py`) and the two-nuclide Bateman solution
 (`test_bateman.py::test_two_nuclide_chain_matches_bateman`). The Bateman
 chain is now in the verification suite too, with its order in time.
 

@@ -26,7 +26,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from sections_mg import balance_section, kinetics_section  # noqa: E402
+from sections_components import (  # noqa: E402
+    kalman_section,
+    surrogate_section,
+    xsset_section,
+)
+from sections_mg import (  # noqa: E402
+    balance_section,
+    kinetics_section,
+    two_group_section,
+)
 from sections_more import (  # noqa: E402
     chain_section,
     numerics_section,
@@ -56,13 +65,27 @@ from tests.reference import (  # noqa: E402
     kinetics_matrix,
     march_kinetics,
     point_kinetics,
+    precursor_balance,
     relaxation_time,
     source_equilibrium,
     source_kinetics,
+    staged_march,
+)
+from tests.reference.system import (  # noqa: E402
+    THERMAL_POWER_REF,
+    THERMAL_REFERENCE_TEMP,
+    thermal_loop_twin,
+    thermal_steady_power,
 )
 
 #: The suites whose recorded checks the report is built from.
-SUITES = ("tests/test_verification.py", "tests/test_transitions.py")
+SUITES = (
+    "tests/test_verification.py",
+    "tests/test_transitions.py",
+    "tests/test_component_verification.py",
+    "tests/test_thermal_verification.py",
+    "tests/test_system_verification.py",
+)
 
 
 def step_sizes(prefix: str) -> list[float]:
@@ -345,73 +368,114 @@ def _pke_asymptotic() -> Test:
 
 
 def _pke_transition() -> Test:
-    """Between two source-driven steady states."""
+    """Between two source-driven steady states, against the exact path."""
     first, second = -1.0 * BETA, -3.0 * BETA
-    dt, steps = 0.05, 40_000
-    trace = march_kinetics(source_kinetics(first), second, dt, steps)
-    times = np.arange(1, steps + 1) * dt
+    stages = ((1e-5, 1_000), (1e-3, 1_000), (0.05, 40_000))
+    component = source_kinetics(first)
+    times, trace = staged_march(
+        lambda dt, count: march_kinetics(component, second, dt, count),
+        stages,
+    )
     start, end = source_equilibrium(first), source_equilibrium(second)
+    initial = np.concatenate([[start], precursor_balance(start)])
     tau = relaxation_time(kinetics_matrix(second))
     residual = np.abs(trace - end)
+
+    sampled = np.logspace(np.log10(times[0]), np.log10(times[-1]), 18)
+    exact = np.array([
+        kinetics_exact(second, initial, float(t), source=SOURCE)[0]
+        for t in sampled
+    ])
 
     case = "pke/transition/-1.0$:-3.0$/"
     measured_rate = recorded(case + "tail-rate")[0].computed
     transition = recorded(case + "crossing")[0].computed
+    prompt = GENERATION / (BETA - second)
 
-    _, axes = plt.subplots(2, 1, figsize=(6.2, 4.4), sharex=True,
-                           height_ratios=[1, 1])
-    axes[0].plot(times, trace, label="computed")
+    _, axes = plt.subplots(2, 1, figsize=(6.2, 4.6), sharex=True,
+                           height_ratios=[1, 1], constrained_layout=True)
+    axes[0].semilogx(times, trace, label="computed")
+    axes[0].semilogx(sampled, exact, "o", ms=3.5, mfc="none",
+                     color="tab:red", label=r"exact, $e^{At}$")
     axes[0].axhline(start, color="0.4", ls=":",
                     label=r"$n_{\mathrm{eq}}(\rho_1)$")
     axes[0].axhline(end, color="k", ls="--",
                     label=r"$n_{\mathrm{eq}}(\rho_2)$")
+    axes[0].axvline(prompt, color="tab:green", lw=0.9, ls="-.")
+    axes[0].annotate(
+        rf"prompt jump, $\Lambda/(\beta-\rho_2) = {prompt * 1e3:.2f}\,$ms",
+        xy=(prompt, 0.55), xycoords=("data", "axes fraction"),
+        fontsize=7, xytext=(5, 0), textcoords="offset points",
+        color="tab:green", va="center",
+        bbox={"fc": "white", "ec": "none", "alpha": 0.85, "pad": 1.0},
+    )
     level = trace[0] + (end - trace[0]) * (1.0 - 1.0 / np.e)
-    axes[0].plot([transition], [level], "ro", ms=5,
-                 label=rf"$1-1/e$ at {transition:.1f} s")
+    axes[0].plot([transition], [level], "s", color="tab:blue", ms=5,
+                 label=rf"$1-1/e$ at {transition * 1e3:.2f} ms")
     axes[0].set_ylabel("power (W)")
-    axes[0].legend(fontsize=7, ncol=2)
+    axes[0].legend(fontsize=7, ncol=2, loc="lower left")
 
-    axes[1].semilogy(times, residual, label=r"$|n(t)-n_\infty|$")
+    axes[1].loglog(times, residual, label=r"$|n(t)-n_\infty|$")
     anchor = int(np.argmax(times > 3.0 * tau))
-    axes[1].semilogy(
-        times, residual[anchor] * np.exp(-(times - times[anchor]) / tau),
+    # Only over the window it is fitted on: on a logarithmic time axis an
+    # exponential drawn from t = 0 is a flat line across four decades and
+    # says nothing.
+    tail = times >= 0.25 * tau
+    axes[1].loglog(
+        times[tail],
+        residual[anchor] * np.exp(-(times[tail] - times[anchor]) / tau),
         "k--", label=rf"$e^{{-t/\tau}}$, $\tau={tau:.1f}$ s",
     )
     axes[1].set_ylim(1e-9 * end, 2.0 * residual.max())
     axes[1].set_ylabel("residual (W)")
-    axes[1].set_xlabel("time (s)")
+    axes[1].set_xlabel("time (s), logarithmic")
     axes[1].legend(fontsize=7)
     for axis in axes:
         axis.grid(alpha=0.3)
-    axes[0].set_xlim(0, 400)
     figure = save("pke_transition")
 
     return Test(
         "Transition between steady states",
         r"""The reactivity is stepped between two source-driven states,
         three ways: $-1\,\$ \to -3\,\$$, back again, and
-        $-0.5\,\$ \to -9\,\$$. Both ends of each have the closed form
-        $-S\Lambda/\rho$, so the transient needs no exact solution of its
-        own to be checked: it must begin at the first, end at the second,
-        and stay inside them.""",
+        $-0.5\,\$ \to -9\,\$$. Both ends have the closed form
+        $-S\Lambda/\rho$, so the path is bounded by them --- it must begin
+        at the first, end at the second, and stay inside.
+
+        After the step the reactivity is constant, so the system is linear
+        and the \emph{whole} path is closed-form as well. The marched trace
+        is compared to $e^{At}(x_0 + A^{-1}s) - A^{-1}s$ pointwise at five
+        elapsed times per case, from inside the prompt jump to the delayed
+        approach. The transient is marched in three stages ---
+        $10\,\mu$s, $1\,$ms, $50\,$ms --- on one time axis, because the
+        prompt jump is milliseconds and the approach is hundreds of
+        seconds.""",
         expectation=r"""The approach is a sum of the seven modes of
-        $A(\rho_2)$. The bulk of the excursion is carried by the fast ones,
-        so the $1-1/e$ time is short; the \emph{final} approach is governed
-        by the slowest, giving
+        $A(\rho_2)$. The pointwise bound is
+        $\Delta t/\tau_p$ with $\tau_p = \Lambda/(\beta-\rho_2)$ the
+        fastest mode present and $\Delta t$ the step that resolves it,
+        which is the first-order error on that mode rather than a
+        tolerance chosen to pass. The bulk of the excursion is carried by
+        the fast modes, so the $1-1/e$ time is milliseconds, and it is
+        asserted against the root of
+        $[n(t)-n_1]/(n_2-n_1) = 1-1/e$ on the exact solution. The
+        \emph{final} approach is governed by the slowest mode,
         \begin{equation}
           |n(t) - n_\infty| \sim e^{-t/\tau},
           \qquad \tau = 1 \big/ \min|\operatorname{Re}\lambda| ,
         \end{equation}
-        and it is that rate which is asserted.""",
+        and that rate is asserted too.""",
         checks=recorded("pke/transition/"),
         figure=figure,
         caption=r"""Transition between two source-driven equilibria,
-        $-1\,\$ \to -3\,\$$. \emph{Top}: the power, bounded by both steady
-        states, with the $1-1/e$ crossing at $%0.1f\,$s. \emph{Bottom}: the
-        residual on a log axis, against the slowest eigenvalue's
-        exponential. The measured tail rate is $%0.5f\,$s$^{-1}$ against an
-        analytic $%0.5f\,$s$^{-1}$.""" % (transition, measured_rate,
-                                          1.0 / tau),
+        $-1\,\$ \to -3\,\$$, on a logarithmic time axis so that the
+        $%.2f\,$ms prompt jump and the $%.0f\,$s delayed approach are both
+        visible. \emph{Top}: the power with the exact solution overlaid as
+        open circles, bounded by both steady states, and the $1-1/e$
+        crossing at $%.2f\,$ms. \emph{Bottom}: the residual, against the
+        slowest eigenvalue's exponential. The measured tail rate is
+        $%0.5f\,$s$^{-1}$ against an analytic $%0.5f\,$s$^{-1}$.""" % (
+            prompt * 1e3, tau, transition * 1e3, measured_rate, 1.0 / tau),
     )
 
 
@@ -459,6 +523,81 @@ def _pke_ramp() -> Test:
     )
 
 
+def _system_anderson_progress() -> Test:
+    """Anderson and Progress as the twin actually runs them."""
+    return Test(
+        "Anderson acceleration and Progress, run through a twin",
+        r"""Everywhere else Anderson and \texttt{Progress} are checked
+        standalone --- called directly on an affine map, or fed a residual
+        sequence built by hand. Here the same two-leg loop is instead built
+        as a twin and iterated for real. The coupled group exchanges both
+        $x$ and $y$, but a Gauss-Seidel sweep leaves $y$ an exact affine
+        function of the $x$ it just produced, so the pair is a rank-one
+        problem in a two-dimensional coat: depth 1 already spans it, and
+        termination inside the twin's own sweep count --- seed, first
+        comparable sweep, the exact fit, one confirming sweep --- is
+        $\mathrm{depth} + 4$ rather than the $\mathrm{depth}+2$ of a bare
+        \texttt{Anderson.next} loop, the two extra being bookkeeping the
+        twin always spends. \texttt{Progress.rate} and
+        \texttt{Progress.remaining()}, read from the twin's own plain
+        Gauss-Seidel sweeps rather than a synthetic sequence, are checked
+        against the loop's known contraction $ab$ and against how many more
+        sweeps convergence actually takes.""",
+        checks=(recorded("system/anderson_loop/")
+                + recorded("system/multirate/")),
+    )
+
+
+def _system_thermal_loop() -> Test:
+    """Kinetics closed through a real fuel pin's nonlinear conduction."""
+    plt.figure()
+    for dollars, style, label in ((0.005, "-", r"$+\delta$"),
+                                  (-0.005, "--", r"$-\delta$")):
+        rho_ext = dollars * BETA
+        twin = thermal_loop_twin()
+        twin.set_initial_data(
+            {"rho_fb": 0.0, "fuel_temp": THERMAL_REFERENCE_TEMP}
+        )
+        times, powers = [], []
+        clock = 0.0
+        for _ in range(300):
+            ctx = twin.step({"rho_ext": rho_ext, "dt": 5.0})
+            clock += 5.0
+            times.append(clock)
+            powers.append(ctx["power"])
+        target = thermal_steady_power(rho_ext)
+        plt.plot(times, powers, style, label=label)
+        plt.axhline(target, color="k", linewidth=0.6, linestyle=":")
+    plt.axhline(THERMAL_POWER_REF, color="k", linewidth=0.8)
+    plt.xlabel("time (s)")
+    plt.ylabel("power (W)")
+    plt.legend()
+    figure = save("system_thermal")
+
+    return Test(
+        "Thermal feedback loop: steady state and small signal",
+        r"""The feedback in \texttt{TestClosedLoopSteadyStateIsAnalytic}
+        acts directly on power, so it is linear by construction. Here it
+        acts on the fuel pin's own average temperature, computed by the
+        same nonlinear steady conduction solve the pin chapter verifies ---
+        temperature-dependent conductivity and a power-dependent film
+        coefficient included --- so the steady power is the root of
+        $\alpha\,(T_{\mathrm{fuel}}(P) - T_{\mathrm{ref}}) = -\rho_{
+        \mathrm{ext}}$, found by bisection on \texttt{pin.solve} without
+        running the twin at all. Small-signal behaviour is checked the
+        minimal way when a full linearisation is not attempted: the
+        response to $+\delta$ and $-\delta$ must be antisymmetric to second
+        order and must settle at the same rate.""",
+        checks=(recorded("system/thermal_loop/steady/")
+                + recorded("system/thermal_loop/linear/")),
+        figure=figure,
+        caption=r"""Power after a small reactivity step, $\delta = 0.005\,
+        \$$, through the coupled kinetics/fuel-temperature loop. Dotted
+        lines are the bisected steady powers; the two transients settle at
+        the same rate on either side of the reference power (solid).""",
+    )
+
+
 def system_section() -> Section:
     """Kinetics closed by a feedback, whose steady state is analytic."""
     equations = r"""
@@ -480,6 +619,11 @@ Parameters: $\alpha = -10^{-9}\,$/W, $P_{\mathrm{ref}} = 100\,$kW, and
 $\rho_{\mathrm{ext}}$ as tabulated. Three components in one loop ---
 kinetics, feedback, and the sum that closes it --- solved as a coupled
 group at each step.
+
+Three more benchmarks below run a twin rather than a direct component call:
+Anderson acceleration and \texttt{Progress} on the two-leg affine loop
+(including one leg on a slower schedule), and the kinetics closed through
+an actual fuel pin instead of a linear stand-in.
 """
     discretisation = r"""
 Implicit Euler on the kinetics, with the loop converged by Gauss--Seidel
@@ -502,14 +646,17 @@ power takes proportionally longer to get there.
         merely stopped moving.""",
         checks=recorded("system/feedback/"),
     ))
+    section.tests.append(_system_anderson_progress())
+    section.tests.append(_system_thermal_loop())
     return section
 
 
 def build_sections() -> list[Section]:
     """Every chapter of the report, in order."""
     return [point_kinetics_section(), balance_section(), kinetics_section(),
-            thermal_section(), chain_section(), numerics_section(),
-            system_section()]
+            two_group_section(), thermal_section(), chain_section(),
+            numerics_section(), system_section(), kalman_section(),
+            xsset_section(), surrogate_section()]
 
 
 def _parse(argv) -> argparse.Namespace:
