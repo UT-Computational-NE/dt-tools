@@ -3,6 +3,11 @@
 The report is generated rather than written, so that every number in it
 comes from a run of the code it describes.  A hand-copied table is wrong
 the first time the tolerance moves.
+
+The numbers themselves are not computed here.  They are recorded by the
+verification suites through the ``verify`` fixture, written to JSON, and
+fetched by prefix with :func:`recorded` -- so a row can only appear in the
+report if a test asserted it.
 """
 
 # matplotlib.use() has to run before pyplot is imported, so the imports
@@ -17,7 +22,9 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
+
+# pylint: disable-next=import-error
+from tests.reference import Check, read_checks  # noqa: E402
 
 BUILD = Path(__file__).parent / "build"
 #: One consistent look for every figure in the report.
@@ -32,6 +39,45 @@ plt.rcParams.update({
     "savefig.bbox": "tight",
 })
 
+#: Every check the suites recorded, in the order they recorded them.
+_RECORDED: list[Check] = []
+
+
+def load_checks(path) -> list[Check]:
+    """Load the checks the verification suites recorded.
+
+    Args:
+        path: The JSON file written by the ``verify`` fixture.
+
+    Returns:
+        The checks.
+    """
+    _RECORDED.clear()
+    _RECORDED.extend(read_checks(path))
+    return list(_RECORDED)
+
+
+def recorded(prefix: str) -> list[Check]:
+    """The recorded checks whose key starts with *prefix*, in order.
+
+    Args:
+        prefix: A key prefix, ``chapter/test`` or ``chapter/test/quantity``.
+
+    Returns:
+        The matching checks.
+
+    Raises:
+        LookupError: If no recorded check matches, which means the report
+            is asking for a number no test produced.
+    """
+    found = [check for check in _RECORDED if check.key.startswith(prefix)]
+    if not found:
+        raise LookupError(
+            f"no recorded check matches {prefix!r}; the report cannot show "
+            f"a number the test suite did not assert"
+        )
+    return found
+
 
 def escape(text: str) -> str:
     """Make a plain string safe to drop into LaTeX."""
@@ -43,44 +89,43 @@ def escape(text: str) -> str:
     return text
 
 
-def number(value: float | None, digits: int = 6) -> str:
-    """Format a number for a results table, or an em dash for None."""
-    if value is None:
-        return "---"
+def maths(value: float, digits: int = 6) -> str:
+    """Format a number as LaTeX maths, without the delimiters."""
     if value == 0.0:
         return "0"
     if abs(value) < 1e-3 or abs(value) >= 1e5:
         mantissa, exponent = f"{value:.{digits}e}".split("e")
-        return rf"\({mantissa} \times 10^{{{int(exponent)}}}\)"
+        return rf"{mantissa} \times 10^{{{int(exponent)}}}"
     return f"{value:.{digits}g}"
 
 
-@dataclass
-class Check:
-    """One verified quantity, with its reference and what was computed.
+def number(value: float | None, digits: int = 6) -> str:
+    """Format a number for a results table, or an em dash for None."""
+    if value is None:
+        return "---"
+    return rf"\({maths(value, digits)}\)"
 
-    Attributes:
-        quantity: What is being compared, as LaTeX maths.
-        reference: The analytic value.
-        computed: What the code produced.
-        tolerance: The bound asserted in the test suite.
-        note: Anything the number alone does not say.
+
+def bound(check: Check) -> str:
+    """The asserted bound, as a table entry.
+
+    An absolute bound is written with the inequality, a relative one bare,
+    which is how the two are told apart in the tables.
     """
+    if check.tolerance is None:
+        return "---"
+    if check.qualitative:
+        return "required"
+    if check.absolute:
+        return rf"\(\le {maths(check.tolerance, 2)}\)"
+    return rf"\({maths(check.tolerance, 2)}\)"
 
-    quantity: str
-    reference: float | None
-    computed: float | None
-    tolerance: str = ""
-    note: str = ""
 
-    @property
-    def error(self) -> float | None:
-        """Relative error, or absolute when the reference is zero."""
-        if self.reference is None or self.computed is None:
-            return None
-        if self.reference == 0.0:
-            return abs(self.computed)
-        return abs(self.computed / self.reference - 1.0)
+def verdict(check: Check) -> str:
+    """Pass, fail, or nothing asserted."""
+    if check.passed is None:
+        return "---"
+    return "pass" if check.passed else r"\textbf{FAIL}"
 
 
 @dataclass
@@ -91,7 +136,7 @@ class Test:
         title: Short name.
         method: What the test does, in prose.
         expectation: The analytic statement being checked, as LaTeX.
-        checks: The measured comparisons.
+        checks: The recorded comparisons, from :func:`recorded`.
         figure: Basename of a figure to include, if any.
         caption: Figure caption.
     """
@@ -120,6 +165,11 @@ class Section:
     discretisation: str
     tests: list[Test] = field(default_factory=list)
 
+    @property
+    def checks(self) -> list[Check]:
+        """Every check shown in this chapter."""
+        return [check for test in self.tests for check in test.checks]
+
 
 def save(name: str) -> str:
     """Write the current figure into the build directory.
@@ -138,92 +188,8 @@ def save(name: str) -> str:
     return name
 
 
-def order_of_accuracy(sizes, errors) -> float:
-    """Observed convergence order, from a least-squares fit on log-log.
-
-    Args:
-        sizes: Step sizes or cell counts.
-        errors: The matching errors.
-
-    Returns:
-        The slope, which is the order.
-    """
-    return float(
-        np.polyfit(np.log(np.asarray(sizes, dtype=float)),
-                   np.log(np.asarray(errors, dtype=float)), 1)[0]
-    )
-
-
-def relaxation_time(generator: np.ndarray) -> float:
-    """The slowest relaxation time of a linear system, analytically.
-
-    A transition between two steady states of ``dx/dt = A x + S`` decays at
-    the eigenvalues of ``A``; the approach is governed by the slowest of
-    them, so ``1 / min |Re lambda|`` over the decaying modes is the time
-    constant the transient must be seen to have.
-
-    Args:
-        generator: The system matrix.
-
-    Returns:
-        The time constant, seconds.
-    """
-    real = np.real(np.linalg.eigvals(generator))
-    decaying = -real[real < -1e-30]
-    return float(1.0 / decaying.min())
-
-
-def crossing_time(times, values, fraction: float = 1.0 - 1.0 / np.e) -> float:
-    """When a trace first covers *fraction* of its total excursion.
-
-    Args:
-        times: Sample times.
-        values: The trace.
-        fraction: How much of the way, 1 - 1/e by default.
-
-    Returns:
-        The time, by linear interpolation between samples.
-    """
-    values = np.asarray(values, dtype=float)
-    start, end = values[0], values[-1]
-    if end == start:
-        return float("nan")
-    covered = (values - start) / (end - start)
-    index = int(np.argmax(covered >= fraction))
-    if index == 0:
-        return float(times[0])
-    span = covered[index] - covered[index - 1]
-    weight = 0.0 if span == 0 else (fraction - covered[index - 1]) / span
-    return float(times[index - 1] + weight * (times[index] - times[index - 1]))
-
-
-def staged_march(step, stages):
-    """March a component over several step sizes, on one time axis.
-
-    A transient with widely separated timescales cannot be plotted from a
-    single step size: too coarse and the fast stage has already finished
-    before the first sample, too fine and the slow stage is unreachable.
-    So the same transient is marched in stages, coarsening as it settles,
-    and the times are accumulated.
-
-    Args:
-        step: ``step(dt, count) -> array`` of the quantity per step.
-        stages: ``(dt, count)`` pairs, in order.
-
-    Returns:
-        ``(times, values)``.
-    """
-    times, values, clock = [], [], 0.0
-    for dt, count in stages:
-        block = np.asarray(step(dt, count), dtype=float)
-        times.append(clock + np.arange(1, len(block) + 1) * dt)
-        values.append(block)
-        clock = times[-1][-1]
-    return np.concatenate(times), np.concatenate(values)
-
-
-def build(sections: list[Section], title: str, path: Path) -> Path:
-    """Write the report and compile it.
+def write(sections: list[Section], title: str, path: Path) -> Path:
+    """Write the LaTeX source.
 
     Args:
         sections: The chapters.
@@ -231,9 +197,21 @@ def build(sections: list[Section], title: str, path: Path) -> Path:
         path: Where to write the ``.tex``.
 
     Returns:
-        The path to the PDF.
+        *path*.
     """
     path.write_text(_document(sections, title), encoding="utf-8")
+    return path
+
+
+def compile_pdf(path: Path) -> Path:
+    """Run pdflatex twice, for the table of contents.
+
+    Args:
+        path: The ``.tex`` file.
+
+    Returns:
+        The path the PDF should be at, whether or not it was produced.
+    """
     for _ in range(2):
         subprocess.run(
             ["pdflatex", "-interaction=nonstopmode", "-halt-on-error",
@@ -249,22 +227,25 @@ def _checks_table(checks: list[Check]) -> str:
         return ""
     rows = []
     for check in checks:
+        qualitative = check.qualitative
         rows.append(
             " & ".join([
                 check.quantity,
-                number(check.reference),
-                number(check.computed),
-                number(check.error, 3),
-                check.tolerance or "---",
+                "---" if qualitative else number(check.reference, 4),
+                ("holds" if check.passed else "fails") if qualitative
+                else number(check.computed, 4),
+                "---" if qualitative else number(check.error, 2),
+                bound(check),
+                verdict(check),
             ]) + r" \\"
         )
     notes = [c.note for c in checks if c.note]
     table = "\n".join([
         r"\begin{center}",
-        r"\small",
-        r"\begin{tabular}{@{}lrrrl@{}}",
+        r"\footnotesize",
+        r"\begin{tabular}{@{}lrrrll@{}}",
         r"\toprule",
-        r"Quantity & Analytic & Computed & Rel.\ error & Asserted \\",
+        r"Quantity & Analytic & Computed & Error & Asserted & Result \\",
         r"\midrule",
         *rows,
         r"\bottomrule",
@@ -323,31 +304,66 @@ def _document(sections: list[Section], title: str) -> str:
     return "\n\n".join(parts)
 
 
+def failures(sections: list[Section]) -> list[Check]:
+    """Every check in the report that failed its own tolerance."""
+    return [check for section in sections for check in section.checks
+            if check.passed is False]
+
+
 def _summary(sections: list[Section]) -> str:
-    """A one-page table of every chapter's worst error."""
-    rows = []
+    """A one-page table of what each chapter asserted, and how it went."""
+    rows, total, asserted, failed = [], 0, 0, 0
     for section in sections:
-        errors = [c.error for test in section.tests for c in test.checks
-                  if c.error is not None]
+        checks = section.checks
+        bounded = [c for c in checks if c.asserted]
+        lost = [c for c in bounded if not c.passed]
+        errors = [c.error for c in bounded
+                  if c.error is not None and not c.qualitative]
+        total += len(checks)
+        asserted += len(bounded)
+        failed += len(lost)
         rows.append(" & ".join([
             section.title,
             str(len(section.tests)),
-            str(sum(len(t.checks) for t in section.tests)),
+            str(len(checks)),
+            str(len(bounded)),
+            str(len(bounded) - len(lost)),
+            str(len(lost)),
             number(max(errors), 3) if errors else "---",
         ]) + r" \\")
+
+    lost = failures(sections)
+    if lost:
+        keys = ", ".join(escape(check.key) for check in lost)
+        plural = "check" if len(lost) == 1 else "checks"
+        prose = (rf"\textbf{{{len(lost)} asserted {plural} failed}}: "
+                 rf"{keys}. The generator exits nonzero when this "
+                 r"happens.")
+    else:
+        prose = (rf"Every one of the {asserted} asserted checks passed. The "
+                 rf"remaining {total - asserted} rows are informational: a "
+                 r"measurement with no closed form to compare against, "
+                 r"recorded and shown but not asserted.")
+
     return "\n".join([
         r"\section*{Summary}",
-        r"Worst relative error over every comparison in each chapter. A "
-        r"value near $10^{-16}$ means the discretisation is not the "
-        r"limiting factor; the larger ones are annotated in place, and are "
-        r"in every case a step size or a mesh chosen for speed rather than "
-        r"a defect.",
+        r"Each chapter's checks, and the worst relative error over the ones "
+        r"that carry a bound. Qualitative checks --- monotone, bounded, "
+        r"exactly equal --- are counted and asserted but have no magnitude, "
+        r"so they are left out of the error column. In the chapter tables "
+        r"an asserted bound is written $\le \varepsilon$ when it is "
+        r"absolute and $\varepsilon$ when it is relative.",
+        prose,
         r"\begin{center}",
-        r"\begin{tabular}{@{}lrrr@{}}",
+        r"\begin{tabular}{@{}lrrrrrr@{}}",
         r"\toprule",
-        r"Chapter & Tests & Comparisons & Worst rel.\ error \\",
+        r"Chapter & Tests & Checks & Asserted & Passed & Failed "
+        r"& Worst error \\",
         r"\midrule",
         *rows,
+        r"\midrule",
+        " & ".join(["Total", "", str(total), str(asserted),
+                    str(asserted - failed), str(failed), ""]) + r" \\",
         r"\bottomrule",
         r"\end{tabular}",
         r"\end{center}",
@@ -360,9 +376,19 @@ def _preamble() -> str:
 \section*{What this report is}
 
 Every number here is produced by running the code it describes; nothing is
-transcribed. The generator is \texttt{verification/report.py}, and the
-closed forms it compares against are the same ones the test suite imports,
-in \texttt{tests/reference.py}, so the report and the tests cannot disagree.
+transcribed, and nothing is recomputed for the report either. The generator
+\texttt{verification/report.py} first runs the two verification suites,
+\texttt{tests/test\_verification.py} and \texttt{tests/test\_transitions.py},
+with each comparison recorded through a \texttt{verify} fixture that
+asserts its tolerance and keeps the record. The tables below are those
+records. A row can therefore only appear here if a test asserted it, and
+the tolerance in the \emph{Asserted} column is the one the suite enforced
+rather than a label. The closed forms, the component builders and the
+marching helpers all live in the \texttt{tests/reference} package, which
+both the suites and the figures import.
+
+A check with no bound is marked informational: it is a measurement worth
+reporting for which there is no closed form to compare against.
 
 Four kinds of evidence appear, in rough order of strength.
 
@@ -372,7 +398,10 @@ precision means the discretisation is not the limiting factor.
 
 \textbf{Order of accuracy.} Where a step or a mesh stands between the code
 and the exact answer, the error is measured as that step is refined and the
-observed order compared to the scheme's design order. This is the strongest
+observed order compared to the scheme's design order. Both forms of the
+statement are asserted: the pairwise error ratio, which is what one
+refinement gives, and the least-squares slope over the whole study, which
+two points that happen to line up cannot satisfy. This is the strongest
 evidence available for a discretisation: a scheme can pass a loose
 tolerance while being wrong, but it cannot fake its convergence rate.
 
@@ -387,8 +416,9 @@ transient exists, the exact solutions are used at the ends. The model must
 start at the first steady state, finish at the second, and never leave the
 interval between them --- which catches an overshoot or a sign error that a
 comparison of endpoints alone would not. The \emph{time} taken is checked
-against the slowest eigenvalue of the generator, which makes the asymptotic
+against the eigenvalues of the generator, which makes the asymptotic
 behaviour analytic too: a transition between steady states of
-$\dot x = Ax + S$ decays at the eigenvalues of $A$, so its time constant is
-$1/\min|\operatorname{Re}\lambda|$ over the decaying modes.
+$\dot x = Ax + s$ decays at the eigenvalues of $A$, so its final approach
+has the time constant $1/\min|\operatorname{Re}\lambda|$ over the decaying
+modes.
 """

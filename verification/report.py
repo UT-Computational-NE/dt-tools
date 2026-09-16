@@ -1,10 +1,11 @@
 """Generate the verification report.
 
-    python verification/report.py
+    python verification/report.py [--no-pdf] [--checks FILE]
 
-Writes ``verification/report.tex`` and ``verification/build/report.pdf``.
-Every table and figure is computed here, from the library, against the
-closed forms in :mod:`tests.reference`.
+Runs the two verification suites with every comparison recorded, writes
+``verification/report.tex`` from those records, and compiles
+``verification/report.pdf``.  Exits nonzero if any recorded check failed,
+if a chapter has no checks, or if pdflatex produced no PDF.
 """
 
 # The script adds the repository root to the path before importing from
@@ -12,10 +13,14 @@ closed forms in :mod:`tests.reference`.
 # pylint: disable=wrong-import-position
 from __future__ import annotations
 
+import argparse
+import os
+import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import matplotlib.pyplot as plt  # noqa: E402
@@ -29,72 +34,77 @@ from sections_more import (  # noqa: E402
 )
 
 from harness import (  # noqa: E402
-    Check,
+    BUILD,
     Section,
     Test,
-    build,
-    crossing_time,
-    order_of_accuracy,
-    relaxation_time,
+    compile_pdf,
+    failures,
+    load_checks,
+    recorded,
     save,
+    write,
 )
 
-from dt_tools.components import (  # noqa: E402
-    KineticsParameters,
-    PointKinetics,
-    U235_THERMAL_6GROUP,
-)
-# pylint: disable-next=import-error
+# pylint: disable=import-error
 from tests.reference import (  # noqa: E402
     BETA,
-    DECAY,
-    FRACTIONS,
     GENERATION,
     SOURCE,
     critical_state,
+    inhour,
     kinetics_exact,
     kinetics_matrix,
+    march_kinetics,
+    point_kinetics,
+    relaxation_time,
     source_equilibrium,
+    source_kinetics,
 )
 
-
-def kinetics(source: float = 0.0) -> PointKinetics:
-    """A bare point-kinetics component at the TRIGA parameters."""
-    return PointKinetics(
-        KineticsParameters(
-            U235_THERMAL_6GROUP, beta_eff=BETA,
-            generation_time=GENERATION, source=source,
-        ),
-        guard_prompt_critical=False,
-    )
+#: The suites whose recorded checks the report is built from.
+SUITES = ("tests/test_verification.py", "tests/test_transitions.py")
 
 
-def march(component, reactivity, dt: float, steps: int) -> np.ndarray:
-    """Integrate at fixed step, returning the power at every step."""
-    trace = np.empty(steps)
-    schedule = (reactivity if np.ndim(reactivity) else [reactivity] * steps)
-    ctx: dict = {"dt": dt}
-    for index, rho in enumerate(schedule):
-        ctx["rho_total"] = float(rho)
-        component.execute(ctx)
-        component.finalize_step(ctx)
-        trace[index] = ctx["power"]
-    return trace
-
-
-def inhour(reactivity: float) -> float:
-    """The asymptotic rate $\\omega$ solving the inhour equation.
-
-    Taken as the largest real eigenvalue of the generator, which is what
-    the inhour equation's dominant root is.
+def step_sizes(prefix: str) -> list[float]:
+    """The step sizes a recorded family of checks was taken at.
 
     Args:
-        reactivity: Delta-k/k.
+        prefix: Key prefix ending in ``dt=`` or ``cells=``.
 
     Returns:
-        The rate, 1/s.
+        One value per recorded check, in recorded order.
     """
-    return float(np.max(np.real(np.linalg.eigvals(kinetics_matrix(reactivity)))))
+    return [float(check.key.rsplit("=", 1)[1]) for check in recorded(prefix)]
+
+
+def computed(prefix: str) -> list[float]:
+    """What was computed for a recorded family of checks."""
+    return [check.computed for check in recorded(prefix)]
+
+
+def run_suites(destination: Path) -> None:
+    """Run the verification suites, recording every check.
+
+    Args:
+        destination: Where the suites write their JSON record.
+
+    Raises:
+        SystemExit: If the suites did not pass.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    environment = dict(os.environ, DT_TOOLS_CHECKS=str(destination))
+    print(f"running {' '.join(SUITES)}", flush=True)
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", *SUITES, "-q", "-p",
+         "no:cacheprovider"],
+        cwd=ROOT, env=environment, check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(
+            f"the verification suites failed (pytest exit "
+            f"{result.returncode}); the report is not built from a failing "
+            f"suite"
+        )
 
 
 def point_kinetics_section() -> Section:
@@ -158,34 +168,16 @@ $A x + s = 0$ makes the update return $x$ for any $\Delta t$ whatsoever.
 
 def _pke_null_transient() -> Test:
     """Null transient at both equilibria, across step sizes."""
-    steps, checks = 200, []
-    dts = [1e-3, 1e-1, 1.0, 1e2, 1e4]
-    drifts_critical, drifts_source, bounds = [], [], []
-    for dt in dts:
-        component = kinetics().initialise(power=1.0e5)
-        power = march(component, 0.0, dt, steps)[-1]
-        drifts_critical.append(abs(power / 1.0e5 - 1.0))
-
-        rho = -2.0 * BETA
-        component = kinetics(SOURCE).equilibrium(rho)
-        power = march(component, rho, dt, steps)[-1]
-        drifts_source.append(abs(power / source_equilibrium(rho) - 1.0))
-
-        conditioning = np.linalg.cond(
-            np.eye(len(FRACTIONS) + 1) - dt * kinetics_matrix(0.0)
-        )
-        bounds.append(100.0 * sys.float_info.epsilon * conditioning)
-
-    for dt, drift, bound in zip(dts, drifts_critical, bounds):
-        checks.append(Check(
-            rf"drift, \(\rho = 0\), \(\Delta t = {dt:g}\,\mathrm{{s}}\)",
-            0.0, drift, rf"\(< {bound:.1e}\)",
-        ))
+    checks = recorded("pke/null/")
+    dts = step_sizes("pke/null/critical/dt=")
+    critical = computed("pke/null/critical/dt=")
+    driven = computed("pke/null/source/dt=")
+    bounds = [check.tolerance for check in recorded("pke/null/critical/dt=")]
 
     plt.figure()
-    plt.loglog(dts, np.maximum(drifts_critical, 1e-17), "o-",
+    plt.loglog(dts, np.maximum(critical, 1e-17), "o-",
                label=r"measured, $\rho=0$")
-    plt.loglog(dts, np.maximum(drifts_source, 1e-17), "s-",
+    plt.loglog(dts, np.maximum(driven, 1e-17), "s-",
                label=r"measured, source-driven")
     plt.loglog(dts, bounds, "k--",
                label=r"$100\,\varepsilon\,\kappa(I-\Delta t A)$")
@@ -210,7 +202,8 @@ def _pke_null_transient() -> Test:
         is the conditioning of $I - \Delta t A$. Since $A$ carries
         $1/\Lambda \approx 2\times10^{4}$ on its diagonal, that grows
         linearly in $\Delta t$, so the tolerance is written against
-        $\kappa$ rather than chosen.""",
+        $\kappa$ rather than chosen --- which is why the bound in the
+        table differs from row to row.""",
         checks=checks,
         figure=figure,
         caption=r"""Null-transient drift against step size, for both
@@ -222,24 +215,6 @@ def _pke_null_transient() -> Test:
 
 def _pke_source_equilibrium() -> Test:
     """The source-driven equilibrium, which is independent of the group data."""
-    checks = []
-    for dollars in (-0.5, -2.0, -9.45):
-        rho = dollars * BETA
-        state = kinetics(SOURCE).equilibrium(rho).state
-        checks.append(Check(
-            rf"\(n_{{\mathrm{{eq}}}}\), \(\rho = {dollars}\,\$\)",
-            source_equilibrium(rho), float(state[0]), r"\(1\times10^{-12}\)",
-        ))
-    rho = -2.0 * BETA
-    state = kinetics(SOURCE).equilibrium(rho).state
-    balance = FRACTIONS * BETA * state[0] / (DECAY * GENERATION)
-    checks.append(Check(
-        r"\(\max_i |C_i/\hat{C_i} - 1|\)", 0.0,
-        float(np.abs(state[1:] / balance - 1.0).max()),
-        r"\(1\times10^{-12}\)",
-        note=r"$\hat{C_i} = \beta_i n / (\lambda_i \Lambda)$, the precursor "
-             r"balance at the same state.",
-    ))
     return Test(
         "Source-driven equilibrium",
         r"""A subcritical reactor with a source sits at a finite power.
@@ -255,26 +230,15 @@ def _pke_source_equilibrium() -> Test:
         power is independent of the entire delayed-group structure. That is
         what makes it worth testing against --- it cannot be satisfied by a
         model whose group data has been tuned.""",
-        checks=checks,
+        checks=recorded("pke/equilibrium/"),
     )
 
 
 def _pke_exact_transient() -> Test:
     """The full transient against the matrix exponential."""
-    rho = 0.25 * BETA
-    checks = []
-    for seconds in (0.1, 1.0, 10.0, 100.0):
-        exact = kinetics_exact(rho, critical_state(100.0), seconds)[0]
-        got = march(kinetics().initialise(power=100.0), rho, 1e-3,
-                    int(round(seconds / 1e-3)))[-1]
-        checks.append(Check(
-            rf"\(n({seconds:g}\,\mathrm{{s}})\)", exact, got,
-            r"\(2\times10^{-3}\)",
-        ))
-
-    dt, total = 1e-3, 20.0
-    trace = march(kinetics().initialise(power=100.0), rho, dt,
-                  int(total / dt))
+    rho, dt, total = 0.25 * BETA, 1e-3, 20.0
+    trace = march_kinetics(point_kinetics().initialise(power=100.0), rho, dt,
+                           int(total / dt))
     times = np.arange(1, len(trace) + 1) * dt
     exact = np.array([
         kinetics_exact(rho, critical_state(100.0), t)[0] for t in times[::200]
@@ -305,8 +269,9 @@ def _pke_exact_transient() -> Test:
         A step of $\rho = 0.25\,\$$ is applied to a critical reactor at
         $100\,\mathrm{W}$ and the power compared at four decades of
         elapsed time, so the prompt jump, the precursor turnover and the
-        asymptotic growth are each covered.""",
-        checks=checks,
+        asymptotic growth are each covered. The last row adds a source, for
+        which the closed form carries the $A^{-1}s$ terms.""",
+        checks=recorded("pke/exact/"),
         figure=figure,
         caption=r"""Computed power against the matrix exponential over
         $20\,\mathrm{s}$, with the asymptotic exponential from the dominant
@@ -318,26 +283,13 @@ def _pke_exact_transient() -> Test:
 
 def _pke_order() -> Test:
     """Order of accuracy in time."""
-    rho, total = 0.1 * BETA, 10.0
-    exact = kinetics_exact(rho, critical_state(100.0), total)[0]
-    dts = [0.05, 0.025, 0.0125, 0.00625, 0.003125]
-    errors = []
-    for dt in dts:
-        got = march(kinetics().initialise(power=100.0), rho, dt,
-                    int(round(total / dt)))[-1]
-        errors.append(abs(got / exact - 1.0))
-    observed = order_of_accuracy(dts, errors)
-
-    checks = [
-        Check(rf"error at \(\Delta t = {dt:g}\)", 0.0, err,
-              r"ratio \(\approx 2\)")
-        for dt, err in zip(dts, errors)
-    ]
-    checks.append(Check("observed order", 1.0, observed,
-                        r"\(2 \pm 10\%\) per halving"))
+    checks = recorded("pke/order/")
+    dts = step_sizes("pke/order/error/dt=")
+    errors = computed("pke/order/error/dt=")
+    slope = recorded("pke/order/slope/rho=0.1$")[0].computed
 
     plt.figure()
-    plt.loglog(dts, errors, "o-", label="measured")
+    plt.loglog(dts, errors, "o-", label=r"measured, $0.1\,\$$")
     reference = errors[0] * np.asarray(dts) / dts[0]
     plt.loglog(dts, reference, "k--", label=r"first order")
     plt.xlabel(r"$\Delta t$ (s)")
@@ -347,59 +299,26 @@ def _pke_order() -> Test:
 
     return Test(
         "Order of accuracy in time",
-        r"""The error at $t = 10\,\mathrm{s}$ after a $0.1\,\$$ step, as
-        the step is halved five times. Implicit Euler is first order, so
-        each halving must halve the error.""",
+        r"""The error at $t = 10\,\mathrm{s}$ after a reactivity step, as
+        the step is halved three times from $50\,\mathrm{ms}$, at four
+        reactivities between $-0.5\,\$$ and $0.5\,\$$. Implicit Euler is
+        first order, so each halving must halve the error.""",
         expectation=r"""$\|x_{\Delta t}(T) - x(T)\| = O(\Delta t)$, giving
-        a slope of one on log--log and an error ratio of two per
-        halving.""",
+        an error ratio of two per halving and a slope of one on log--log.
+        Both are asserted: the ratio furthest from two over the study, and
+        the least-squares slope, which two points that happen to line up
+        cannot satisfy. The per-step errors are listed for the
+        $0.1\,\$$ case, which is the one plotted.""",
         checks=checks,
         figure=figure,
         caption=r"Temporal convergence against the exact solution. The "
-                rf"observed order is {observed:.3f} against a design order "
+                rf"observed order is {slope:.3f} against a design order "
                 r"of one.",
     )
 
 
 def _pke_asymptotic() -> Test:
     """The inhour equation, and how long the asymptote takes to establish."""
-    checks = []
-    for dollars in (-0.5, 0.1, 0.5):
-        rho = dollars * BETA
-        omega = inhour(rho)
-        # Long enough for the asymptote to establish in every case: ten
-        # of the longest precursor lifetimes, or ten asymptotic e-folds,
-        # whichever is slower. A fixed window suits one reactivity only --
-        # at -0.5 dollars the rate is still 2% off after 400 s, because a
-        # negative insertion decays no faster than lambda_1.
-        total = max(10.0 / DECAY[0], 10.0 / abs(omega))
-        dt = min(0.01, 0.05 / max(abs(omega), 1e-3))
-        steps = int(round(total / dt))
-        trace = march(kinetics().initialise(power=100.0), rho, dt, steps)
-        times = np.arange(1, steps + 1) * dt
-        window = times > 0.75 * total
-        measured = float(
-            np.polyfit(times[window], np.log(trace[window]), 1)[0]
-        )
-        checks.append(Check(
-            rf"\(\omega\), \(\rho = {dollars}\,\$\)", omega, measured,
-            r"\(1\times10^{-3}\)",
-        ))
-        # Time for the local rate to come within 1% of the asymptote.
-        rate = np.gradient(np.log(trace), times)
-        close = np.flatnonzero(np.abs(rate / omega - 1.0) < 0.01)
-        settle = float(times[close[0]]) if close.size else float("nan")
-        checks.append(Check(
-            rf"time to \(\omega\) within 1\%, \({dollars}\,\$\)",
-            None, settle, rf"window \({total:.0f}\,\mathrm{{s}}\)",
-            note=rf"Asymptotic period $1/|\omega| = {1.0/abs(omega):.1f}\,$s. "
-                 rf"A negative insertion cannot decay faster than "
-                 rf"$\lambda_1 = {DECAY[0]:.4f}\,$s$^{{-1}}$, so its "
-                 rf"asymptote takes several precursor lifetimes to "
-                 rf"establish -- far longer than the prompt-dominated "
-                 rf"positive cases."
-                 if dollars < 0 else "",
-        ))
     return Test(
         "Asymptotic rate (inhour equation)",
         r"""At constant reactivity the power eventually grows or decays as
@@ -413,54 +332,34 @@ def _pke_asymptotic() -> Test:
         which is how it is evaluated here.
 
         The rate is measured by regression on $\log n$ over the last
-        quarter of a $400\,\mathrm{s}$ transient, once the short-lived
-        precursor groups have turned over. Also reported is how long the
-        local rate takes to come within one percent of the asymptote,
-        which is the time the asymptotic description becomes valid.""",
-        checks=checks,
+        quarter of the march, once the short-lived precursor groups have
+        turned over. The window is set by how long that takes --- several
+        precursor lifetimes for a negative insertion, a few seconds for a
+        large positive one --- and the step is then chosen so that the
+        scheme's own bias on the rate, $\omega\Delta t/2$, stays inside the
+        tolerance. Also reported is how long the local rate takes to come
+        within one percent of the asymptote, which is the time the
+        asymptotic description becomes valid at all.""",
+        checks=recorded("pke/inhour/"),
     )
 
 
 def _pke_transition() -> Test:
     """Between two source-driven steady states."""
     first, second = -1.0 * BETA, -3.0 * BETA
-    start, end = source_equilibrium(first), source_equilibrium(second)
     dt, steps = 0.05, 40_000
-    component = kinetics(SOURCE).equilibrium(first)
-    trace = march(component, second, dt, steps)
+    trace = march_kinetics(source_kinetics(first), second, dt, steps)
     times = np.arange(1, steps + 1) * dt
-
+    start, end = source_equilibrium(first), source_equilibrium(second)
     tau = relaxation_time(kinetics_matrix(second))
     residual = np.abs(trace - end)
-    tail = (times > 5.0 * tau) & (residual > 1e-14 * end)
-    measured_rate = -float(
-        np.polyfit(times[tail], np.log(residual[tail]), 1)[0]
-    )
-    transition = crossing_time(times, trace)
 
-    checks = [
-        Check(r"\(n\) before the step", start, start, "start state"),
-        Check(r"\(n(\infty)\)", end, float(trace[-1]),
-              r"\(1\times10^{-6}\)"),
-        Check(r"minimum over the path", end, float(trace.min()),
-              r"\(\ge n(\infty)\)",
-              note="Bounded and monotone: the path never leaves the "
-                   "interval between the two equilibria."),
-        Check(r"asymptotic decay rate (1/s)", 1.0 / tau, measured_rate,
-              r"\(1\times10^{-2}\)",
-              note=rf"The final approach decays at the slowest eigenvalue "
-                   rf"of $A(\rho_2)$, $\tau = {tau:.1f}\,$s, set by the "
-                   rf"longest-lived precursor group "
-                   rf"($\lambda_1 = {DECAY[0]:.4f}\,$s$^{{-1}}$)."),
-        Check(r"time to cover \(1-1/e\) (s)", None, transition, "---",
-              note="Reported, not asserted against the eigenvalue: most of "
-                   "the excursion is carried by the faster modes, so the "
-                   "bulk transition is quicker than the slowest time "
-                   "constant."),
-    ]
+    case = "pke/transition/-1.0$:-3.0$/"
+    measured_rate = recorded(case + "tail-rate")[0].computed
+    transition = recorded(case + "crossing")[0].computed
 
     _, axes = plt.subplots(2, 1, figsize=(6.2, 4.4), sharex=True,
-                                 height_ratios=[1, 1])
+                           height_ratios=[1, 1])
     axes[0].plot(times, trace, label="computed")
     axes[0].axhline(start, color="0.4", ls=":",
                     label=r"$n_{\mathrm{eq}}(\rho_1)$")
@@ -473,7 +372,7 @@ def _pke_transition() -> Test:
     axes[0].legend(fontsize=7, ncol=2)
 
     axes[1].semilogy(times, residual, label=r"$|n(t)-n_\infty|$")
-    anchor = np.argmax(times > 3.0 * tau)
+    anchor = int(np.argmax(times > 3.0 * tau))
     axes[1].semilogy(
         times, residual[anchor] * np.exp(-(times - times[anchor]) / tau),
         "k--", label=rf"$e^{{-t/\tau}}$, $\tau={tau:.1f}$ s",
@@ -489,10 +388,12 @@ def _pke_transition() -> Test:
 
     return Test(
         "Transition between steady states",
-        r"""The reactivity is stepped from $-1\,\$$ to $-3\,\$$ with the
-        source held. Both ends have the closed form $-S\Lambda/\rho$, so
-        the transient needs no exact solution of its own to be checked: it
-        must begin at the first, end at the second, and stay inside them.""",
+        r"""The reactivity is stepped between two source-driven states,
+        three ways: $-1\,\$ \to -3\,\$$, back again, and
+        $-0.5\,\$ \to -9\,\$$. Both ends of each have the closed form
+        $-S\Lambda/\rho$, so the transient needs no exact solution of its
+        own to be checked: it must begin at the first, end at the second,
+        and stay inside them.""",
         expectation=r"""The approach is a sum of the seven modes of
         $A(\rho_2)$. The bulk of the excursion is carried by the fast ones,
         so the $1-1/e$ time is short; the \emph{final} approach is governed
@@ -502,14 +403,15 @@ def _pke_transition() -> Test:
           \qquad \tau = 1 \big/ \min|\operatorname{Re}\lambda| ,
         \end{equation}
         and it is that rate which is asserted.""",
-        checks=checks,
+        checks=recorded("pke/transition/"),
         figure=figure,
-        caption=r"""Transition between two source-driven equilibria.
-        \emph{Top}: the power, bounded by both steady states, with the
-        $1-1/e$ crossing at $%0.1f\,$s. \emph{Bottom}: the residual on a
-        log axis, against the slowest eigenvalue's exponential. The
-        measured tail rate is $%0.5f\,$s$^{-1}$ against an analytic
-        $%0.5f\,$s$^{-1}$.""" % (transition, measured_rate, 1.0 / tau),
+        caption=r"""Transition between two source-driven equilibria,
+        $-1\,\$ \to -3\,\$$. \emph{Top}: the power, bounded by both steady
+        states, with the $1-1/e$ crossing at $%0.1f\,$s. \emph{Bottom}: the
+        residual on a log axis, against the slowest eigenvalue's
+        exponential. The measured tail rate is $%0.5f\,$s$^{-1}$ against an
+        analytic $%0.5f\,$s$^{-1}$.""" % (transition, measured_rate,
+                                          1.0 / tau),
     )
 
 
@@ -521,25 +423,11 @@ def _pke_ramp() -> Test:
         np.linspace(start, turn, ramp), np.full(hold, turn),
         np.linspace(turn, start, ramp), np.full(hold, start),
     ])
-    component = kinetics(SOURCE).equilibrium(start)
-    trace = march(component, schedule, dt, len(schedule))
+    trace = march_kinetics(source_kinetics(start), schedule, dt)
     times = np.arange(1, len(trace) + 1) * dt
     low, high = source_equilibrium(start), source_equilibrium(turn)
 
-    checks = [
-        Check(r"\(n\) after the outward hold", high,
-              float(trace[ramp + hold - 1]), r"\(1\times10^{-6}\)"),
-        Check(r"\(n\) after the return hold", low, float(trace[-1]),
-              r"\(1\times10^{-6}\)",
-              note="The round trip closes: having caught up, the state is "
-                   "the one it left, not merely near it."),
-        Check(r"maximum over the path", high, float(trace.max()),
-              r"\(\le n_{\mathrm{eq}}(\rho_2)\)"),
-    ]
-
-    plt.figure()
-    fig, axes = plt.subplots(2, 1, sharex=True,
-                             figsize=(6.2, 4.0),
+    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(6.2, 4.0),
                              height_ratios=[1, 2])
     axes[0].plot(times, schedule / BETA, color="0.3")
     axes[0].set_ylabel(r"$\rho$ (\$)")
@@ -563,7 +451,7 @@ def _pke_ramp() -> Test:
         from. Any accumulated error --- a hysteresis, a leak in the
         precursor inventory --- shows up as a round trip that does not
         close, which no single-direction test would reveal.""",
-        checks=checks,
+        checks=recorded("pke/ramp/"),
         figure=figure,
         caption=r"""Reactivity schedule and the power response. Both holds
         arrive at the closed-form equilibrium for their reactivity, and the
@@ -571,17 +459,115 @@ def _pke_ramp() -> Test:
     )
 
 
-def main() -> None:
-    """Build the report."""
-    sections = [point_kinetics_section(), balance_section(),
-                kinetics_section(), thermal_section(),
-                chain_section(), numerics_section()]
-    path = Path(__file__).parent / "report.tex"
-    pdf = build(sections, "dt\\_tools verification report", path)
+def system_section() -> Section:
+    """Kinetics closed by a feedback, whose steady state is analytic."""
+    equations = r"""
+Closing the kinetics with a linear feedback,
+\begin{equation}
+  \rho_{\mathrm{total}} = \rho_{\mathrm{ext}}
+    + \alpha\,(P - P_{\mathrm{ref}}) ,
+\end{equation}
+leaves the reactor steady only where $\rho_{\mathrm{total}} = 0$, so
+\begin{equation}
+  P_\infty = P_{\mathrm{ref}}
+    - \frac{\rho_{\mathrm{ext}}}{\alpha} ,
+\end{equation}
+which contains neither $\Lambda$ nor $\beta_i$ nor $\lambda_i$. The
+feedback picks the power; the kinetics only decide how long it takes to get
+there.
+
+Parameters: $\alpha = -10^{-9}\,$/W, $P_{\mathrm{ref}} = 100\,$kW, and
+$\rho_{\mathrm{ext}}$ as tabulated. Three components in one loop ---
+kinetics, feedback, and the sum that closes it --- solved as a coupled
+group at each step.
+"""
+    discretisation = r"""
+Implicit Euler on the kinetics, with the loop converged by Gauss--Seidel
+at every step. Taken at $\Delta t = 5\,$s, far too coarse to resolve the
+approach and costing nothing here, because the fixed point of implicit
+Euler is exactly the fixed point of the equations. The march runs until the
+power stops moving rather than for a fixed number of steps: the restoring
+force near the fixed point is $\alpha P$, so a case that lands at a lower
+power takes proportionally longer to get there.
+"""
+    section = Section("Closed loop (system level)", equations,
+                      discretisation)
+    section.tests.append(Test(
+        "Feedback-determined steady state",
+        r"""The strongest benchmark in the set, because the answer does not
+        depend on the kinetics parameters at all: a model tuned to
+        reproduce a transient cannot be tuned to satisfy this. Steady also
+        means critical, so $\rho_{\mathrm{total}}$ is checked at the same
+        state --- the two together say the loop found the root rather than
+        merely stopped moving.""",
+        checks=recorded("system/feedback/"),
+    ))
+    return section
+
+
+def build_sections() -> list[Section]:
+    """Every chapter of the report, in order."""
+    return [point_kinetics_section(), balance_section(), kinetics_section(),
+            thermal_section(), chain_section(), numerics_section(),
+            system_section()]
+
+
+def _parse(argv) -> argparse.Namespace:
+    """Command line."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--no-pdf", action="store_true",
+        help="stop after writing report.tex, for a run without TeX",
+    )
+    parser.add_argument(
+        "--checks", type=Path, default=None,
+        help="use an existing checks file instead of running the suites",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    """Build the report.
+
+    Args:
+        argv: Command line, or None for ``sys.argv``.
+
+    Returns:
+        The exit status: nonzero if a check failed, a chapter has no
+        checks, or no PDF was produced.
+    """
+    args = _parse(argv)
+    checks_file = args.checks or BUILD / "checks.json"
+    if args.checks is None:
+        run_suites(checks_file)
+    loaded = load_checks(checks_file)
+    print(f"loaded {len(loaded)} recorded checks from {checks_file}")
+
+    sections = build_sections()
+    path = write(sections, "dt\\_tools verification report",
+                 Path(__file__).parent / "report.tex")
     print(f"wrote {path}")
-    print(f"built {pdf} ({pdf.stat().st_size // 1024} kB)"
-          if pdf.exists() else "pdflatex did not produce a PDF")
+
+    status = 0
+    empty = [section.title for section in sections if not section.checks]
+    if empty:
+        print(f"chapters with no checks: {', '.join(empty)}")
+        status = 1
+    lost = failures(sections)
+    if lost:
+        for check in lost:
+            print(f"FAILED {check.summary}")
+        status = 1
+
+    if args.no_pdf:
+        return status
+    pdf = compile_pdf(path)
+    if not pdf.exists():
+        print("pdflatex did not produce a PDF")
+        return 1
+    print(f"built {pdf} ({pdf.stat().st_size // 1024} kB)")
+    return status
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
