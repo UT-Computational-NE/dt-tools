@@ -32,6 +32,16 @@ from tests.reference import (
     solid_pin,
     spectral_radius,
 )
+from tests.reference.thermal import (
+    composite_pin,
+    composite_power,
+    composite_profile,
+    lumped_cooling,
+    lumped_heating,
+    lumped_pin,
+    lumped_steady,
+    lumped_tau,
+)
 
 
 def thermal_section() -> Section:
@@ -80,7 +90,223 @@ mesh as well as on a fine one.
     section = Section("Radial conduction", equations, discretisation)
     section.tests.append(_thermal_steady())
     section.tests.append(_thermal_transition())
+    section.tests.append(_thermal_lumped())
+    section.tests.append(_thermal_richardson())
+    section.tests.append(_thermal_composite())
     return section
+
+
+def _thermal_lumped() -> Test:
+    """The lumped-capacitance limit, and its order in time."""
+    dts = [float(check.key.rsplit("=", 1)[1])
+           for check in recorded("thermal/order_time/error/dt=")]
+    errors = [check.computed for check in recorded("thermal/order_time/error/dt=")]
+    slope = recorded("thermal/order_time/slope")[0].computed
+
+    pin = lumped_pin()
+    tau = lumped_tau()
+    times = np.linspace(0.0, 80.0, 400)
+    cooling_closed = lumped_cooling(times, 600.0)
+    power = 5.0e4
+    t_ss = lumped_steady(power)
+    heating_closed = lumped_heating(times, 300.0, t_ss)
+
+    marks = np.array([5.0, 10.0, 20.0, 40.0, 80.0])
+    dt = 0.02
+
+    def march(power_value, start):
+        profile = np.full(pin.cells, start)
+        out = []
+        wanted = {int(round(m / dt)) for m in marks}
+        for index in range(1, int(round(marks[-1] / dt)) + 1):
+            profile = pin.solve(power_value, profile, dt)
+            if index in wanted:
+                out.append(pin.average(profile))
+        return np.array(out)
+
+    cooling_marks = march(0.0, 600.0)
+    heating_marks = march(power, pin.coolant_temperature)
+
+    _, axes = plt.subplots(1, 2, figsize=(6.2, 2.7), constrained_layout=True)
+    axes[0].plot(times, cooling_closed, "k-", lw=2, alpha=0.35,
+                 label="closed form")
+    axes[0].plot(marks, cooling_marks, "o", ms=4, label="computed")
+    axes[0].plot(times, heating_closed, "k-", lw=2, alpha=0.35)
+    axes[0].plot(marks, heating_marks, "s", ms=4, label="computed, heating")
+    axes[0].axhline(pin.coolant_temperature, color="0.6", ls=":", lw=1)
+    axes[0].set_xlabel("time (s)")
+    axes[0].set_ylabel(r"$\bar{T}$ (K)")
+    axes[0].legend(fontsize=7)
+    axes[1].loglog(dts, errors, "o-", label="measured")
+    axes[1].loglog(dts, errors[0] * np.asarray(dts) / dts[0], "k--",
+                   label="first order")
+    axes[1].set_xlabel(r"$\Delta t$ (s)")
+    axes[1].set_ylabel("relative error")
+    axes[1].legend(fontsize=7)
+    for axis in axes:
+        axis.grid(alpha=0.3)
+    figure = save("thermal_lumped")
+
+    return Test(
+        "Lumped-capacitance limit",
+        rf"""A solid cylinder with $hR/k \sim 10^{{-4}}$ -- so dilute in
+        conductivity relative to its surface conductance that it has no
+        internal gradient worth resolving -- run through \texttt{{FuelPin}}
+        exactly as any other pin, with $\tau = \rho c_p R / 2h = {tau:.1f}
+        \,$s here. Two cases: a step to no heat from a uniform
+        $T_0 = 600\,$K, and a heat step from the coolant temperature to a
+        new steady state.""",
+        expectation=r"""$T(t) = T_\infty + (T_0-T_\infty)e^{-t/\tau}$ and
+        $T(t) = T_{ss} - (T_{ss}-T_0)e^{-t/\tau}$, compared pointwise at
+        five times spanning a quarter of $\tau$ to four $\tau$; and
+        implicit Euler's own first-order bias, measured directly against
+        the closed form with no reference march needed.""",
+        checks=(recorded("thermal/lumped/") + recorded("thermal/order_time/")),
+        figure=figure,
+        caption=rf"""\emph{{Left}}: volume-average temperature against the
+        lumped closed form, cooling and heating. \emph{{Right}}: temporal
+        convergence against the closed form directly. The observed order is
+        {slope:.3f} against a design order of one.""",
+    )
+
+
+def _thermal_richardson() -> Test:
+    """Richardson extrapolation, where the TRIGA transient has no closed form."""
+    low, high = 1.0e5, 4.0e5
+    dt, window = 0.5, 40.0
+    pin = triga_pin()
+    cold = pin.solve(low)
+
+    def march(step):
+        profile = cold.copy()
+        steps = int(round(window / step))
+        trace = np.empty(steps)
+        for index in range(steps):
+            profile = pin.solve(high, profile, step)
+            trace[index] = pin.average(profile, heated_only=True)
+        return trace
+
+    coarse, mid, fine = march(dt), march(dt / 2.0), march(dt / 4.0)
+    mid_at_coarse = mid[1::2]
+    fine_at_mid = fine[1::2]
+    richardson_1 = 2.0 * mid_at_coarse - coarse
+    richardson_2 = 2.0 * fine_at_mid - mid
+    times_coarse = np.arange(1, len(coarse) + 1) * dt
+    times_mid = np.arange(1, len(mid) + 1) * (dt / 2.0)
+
+    ratio = recorded("thermal/richardson/raw-diff")[0].computed / (
+        recorded("thermal/richardson/extrapolated-diff")[0].computed
+    )
+    order_slope = recorded("thermal/richardson/order/slope")[0].computed
+
+    _, axes = plt.subplots(1, 2, figsize=(6.2, 2.7), constrained_layout=True)
+    axes[0].plot(times_coarse, coarse, label=r"$T(\Delta t)$", lw=1.2)
+    axes[0].plot(times_mid, mid, label=r"$T(\Delta t/2)$", lw=1.2)
+    axes[0].plot(times_coarse, richardson_1, "k--",
+                 label=r"$T_R(\Delta t,\Delta t/2)$")
+    axes[0].set_xlabel("time (s)")
+    axes[0].set_ylabel(r"$\bar{T}_{\mathrm{fuel}}$ (K)")
+    axes[0].legend(fontsize=6)
+    axes[1].semilogy(times_coarse,
+                      np.abs(coarse - mid_at_coarse), label="raw, dt vs dt/2")
+    axes[1].semilogy(times_coarse,
+                      np.abs(richardson_1 - richardson_2[1::2]),
+                      label="Richardson vs Richardson")
+    axes[1].set_xlabel("time (s)")
+    axes[1].set_ylabel("|difference| (K)")
+    axes[1].legend(fontsize=6)
+    for axis in axes:
+        axis.grid(alpha=0.3)
+    figure = save("thermal_richardson")
+
+    return Test(
+        "Richardson-extrapolated reference for the TRIGA transient",
+        r"""The real four-layer element has no closed-form transient, so
+        the same $100\,\mathrm{kW}\to400\,\mathrm{kW}$ step used in the
+        transition test is marched at three step sizes and combined,
+        $T_R = 2T(\Delta t/2) - T(\Delta t)$, which cancels implicit
+        Euler's leading error term and estimates the exact transient to
+        $O(\Delta t^2)$. $h(P)$ makes the problem nonlinear in the state,
+        but the extrapolation only assumes a smooth first-order local
+        truncation error, which a Newton-converged step of a smooth
+        nonlinear scheme still has.""",
+        expectation=r"""The two extrapolations, from $(\Delta t,\Delta
+        t/2)$ and $(\Delta t/2,\Delta t/4)$, must agree far better than the
+        raw traces one refinement apart do -- observed factor """
+        + f"{ratio:.0f}" + r""" here. Comparing the raw $\Delta t/4$ trace
+        to the finer extrapolation isolates its own first-order error,
+        predictable from the coarser pair's constant. And the order from
+        all three raw traces, against the finest extrapolation standing in
+        for the exact solution, must be one.""",
+        checks=(recorded("thermal/richardson/raw-diff")
+                + recorded("thermal/richardson/extrapolated-diff")
+                + recorded("thermal/richardson/agreement")
+                + recorded("thermal/richardson/deviation")
+                + recorded("thermal/richardson/order/")),
+        figure=figure,
+        caption=rf"""\emph{{Left}}: the fuel volume-average trace at
+        $\Delta t$ and $\Delta t/2$, with their Richardson extrapolation.
+        \emph{{Right}}: the raw difference between traces one refinement
+        apart against the difference between the two extrapolations, on a
+        log axis -- the gap between the curves is the order gained by
+        extrapolating. The observed order from the three raw traces is
+        {order_slope:.3f} against a design order of one.""",
+    )
+
+
+def _thermal_composite() -> Test:
+    """The fuel/gap/clad closed form, and its order in the mesh."""
+    counts = [int(check.key.rsplit("=", 1)[1])
+              for check in recorded("thermal/composite/error/cells=")]
+    errors = [check.computed
+              for check in recorded("thermal/composite/error/cells=")]
+    slope = recorded("thermal/composite/slope")[0].computed
+
+    pin = composite_pin(40, 40)
+    profile = pin.solve(composite_power())
+    radius = (pin.r_in + pin.r_out) / 2.0
+
+    _, axes = plt.subplots(1, 2, figsize=(6.2, 2.7), constrained_layout=True)
+    axes[0].plot(radius * 1e3, composite_profile(radius), "k-", lw=2,
+                 alpha=0.35, label="closed form")
+    axes[0].plot(radius * 1e3, profile, "o", ms=3, label="computed, 40+40 cells")
+    axes[0].set_xlabel("radius (mm)")
+    axes[0].set_ylabel(r"$T$ (K)")
+    axes[0].legend(fontsize=7)
+    axes[1].loglog(counts, errors, "o-", label="measured")
+    axes[1].loglog(counts, errors[0] * (np.asarray(counts, float)
+                                        / counts[0]) ** -2.0,
+                   "k--", label="second order")
+    axes[1].set_xlabel("cells per region")
+    axes[1].set_ylabel("max error (K)")
+    axes[1].legend(fontsize=7)
+    for axis in axes:
+        axis.grid(alpha=0.3)
+    figure = save("thermal_composite")
+
+    return Test(
+        "Composite fuel/gap/clad steady state",
+        r"""A heated fuel cylinder, a gap conductance, and an unheated clad
+        annulus behind a convective surface -- the whole series of
+        resistances at once, rather than the gap and the clad checked
+        separately as they are in \texttt{test\_thermal.py}. The mesh is
+        refined from 10 to 160 cells per region.""",
+        expectation=r"""$T(r)$ matches the composite closed form cell by
+        cell, second order in the cell width: an error ratio of four per
+        doubling and a slope of two. Also checked: the steady solve
+        conserves energy, since this is also what the clad-excursion story
+        in the transition test relies on being a correctly solved steady
+        state.""",
+        checks=(recorded("thermal/composite/error/")
+                + recorded("thermal/composite/ratio")
+                + recorded("thermal/composite/slope")
+                + recorded("thermal/composite/energy-balance")),
+        figure=figure,
+        caption=rf"""\emph{{Left}}: the computed profile against the
+        composite closed form, 40 cells per region. \emph{{Right}}: spatial
+        convergence. The observed order is {slope:.3f} against a design
+        order of two.""",
+    )
 
 
 def _thermal_steady() -> Test:
