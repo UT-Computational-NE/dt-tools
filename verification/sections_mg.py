@@ -15,6 +15,7 @@ from harness import Section, Test, recorded, save
 from tests.reference import (
     MG_ABSORPTION,
     MG_CRITICAL_NU_FISSION,
+    MG_SOURCE,
     driven_kinetics,
     fixed_source_flux,
     march_flux,
@@ -22,6 +23,19 @@ from tests.reference import (
     prompt_rate,
     solve_k,
     staged_march,
+)
+from tests.reference.multigroup import (
+    MG2_SOURCE,
+    driven_two_group_kinetics,
+    march_spectrum,
+    multigroup_exact,
+    multigroup_generator,
+    multigroup_source,
+    one_group_constants,
+    one_group_state,
+    two_group_constants,
+    two_group_flux,
+    two_group_state,
 )
 
 #: The absorption states the transient chapter steps between, 1/cm.
@@ -219,7 +233,14 @@ def _mgk_equilibrium() -> Test:
         itself is checked against the one-group closed form at three
         absorptions, and the null transient across eight decades of step
         size. The precursor inventory is checked too: it is state as much
-        as the flux is.""",
+        as the flux is.
+
+        The last rows are the reference generator, assembled from the
+        cross sections alone in \texttt{tests/\allowbreak reference/\allowbreak multigroup.py} and
+        applied to the state the component committed to: $Ax + s$ must
+        vanish. That is what licenses the exact transients in the next
+        test --- without it they would be comparing the code against a
+        different model.""",
         checks=recorded("mgk/equilibrium/"),
     )
 
@@ -235,9 +256,21 @@ def _mgk_transition() -> Test:
     measured_rate = recorded("mgk/transition/tail-rate")[0].computed
     residual = np.abs(trace - end)
 
+    constants = one_group_constants(HIGH)
+    generator = multigroup_generator(constants)
+    forcing = multigroup_source(constants, [MG_SOURCE])
+    sampled = np.logspace(np.log10(times[0]), np.log10(times[-1]), 18)
+    exact = np.array([
+        multigroup_exact(generator, forcing, one_group_state(LOW),
+                         float(moment))[0]
+        for moment in sampled
+    ])
+
     _, axes = plt.subplots(2, 1, figsize=(6.2, 4.6),
                            constrained_layout=True)
     axes[0].semilogx(times, trace, label="computed")
+    axes[0].semilogx(sampled, exact, "o", ms=3.5, mfc="none",
+                     color="tab:red", label=r"exact, $e^{At}$")
     axes[0].axhline(start, color="0.4", ls=":",
                     label=r"$\phi_\infty(\Sigma_a^1)$, before")
     axes[0].axhline(end, color="k", ls="--",
@@ -295,7 +328,14 @@ def _mgk_transition() -> Test:
         single step size can show both. The prompt constant is fitted over
         the first stage against the quasi-equilibrium the flux reaches
         there; the delayed one over the tail, after $300\,$s, where the
-        shorter-lived groups have gone.""",
+        shorter-lived groups have gone.
+
+        At constant cross sections the $(1+6)$ system is linear, so the
+        path between the two equilibria is closed-form as well, and the
+        marched flux is compared to it pointwise at seven elapsed times
+        spanning eight decades. The start state is the closed form too,
+        $\phi = S/(\Sigma_a + DB^2 - \nu\Sigma_f)$ with
+        $C_i = \beta_i \beta \nu\Sigma_f \phi/\lambda_i$.""",
         expectation=r"""The prompt rate is
         $v(\Sigma_a + DB^2 - (1-\beta)\nu\Sigma_f)$, giving
         $\tau_p = """ + f"{tau * 1e6:.2f}" + r"""\,\mu$s, and the tail
@@ -304,12 +344,20 @@ def _mgk_transition() -> Test:
         $\ln(1+\Delta t/\tau)/\Delta t$, the rate implicit Euler actually
         reproduces at the step used. The second is the tighter of the two,
         and it is what says the remaining gap is the scheme's rather than
-        the model's.""",
+        the model's.
+
+        The pointwise bound is $\Delta t$ over the fastest time constant
+        of the generator, which is the first-order error on the fastest
+        mode present rather than a tolerance chosen to pass, and the
+        $1-1/e$ time is asserted against the root of
+        $[\phi(t)-\phi_1]/(\phi_2-\phi_1) = 1-1/e$ on the exact
+        solution.""",
         checks=recorded("mgk/transition/"),
         figure=figure,
         caption=r"""Flux transition between two fixed-source equilibria.
-        \emph{Top}: on a logarithmic time axis, because the two stages are
-        six decades apart --- the prompt flux redistributes in
+        \emph{Top}: the computed flux with the exact solution overlaid as
+        open circles, on a logarithmic time axis, because the two stages
+        are six decades apart --- the prompt flux redistributes in
         $\sim %.0f\,\mu$s, carrying %.1f\%% of the excursion, and the
         delayed approach then takes minutes. A linear axis at any single
         step size shows only one of them. The path is bounded by both
@@ -321,4 +369,217 @@ def _mgk_transition() -> Test:
         itself.""" % (tau * 1e6, 100.0 * float(
             (trace[STAGES[0][1] - 1] - start) / (end - start)),
             float(times[int(np.argmax(residual < 1e-14 * end))])),
+    )
+
+
+#: The thermal absorptions the two-group chapter steps between, 1/cm.
+LOW2, HIGH2 = 0.14, 0.30
+#: Stage sizes for the two-group staged march, as in the suite.
+STAGES2 = ((1e-8, 1_000), (1e-7, 3_000), (1e-5, 1_000), (1e-3, 1_000),
+           (1.0, 3_000))
+
+
+def two_group_section() -> Section:
+    """Two groups: the same algebra with a spectrum in it."""
+    equations = r"""
+Everything in the two previous chapters is one group, where the spectrum is
+a single number and cannot be got wrong. Two groups --- fast and thermal,
+with down-scatter and no up-scatter --- is the smallest set that has a
+spectrum and still has closed forms for everything.
+
+With $\chi$ entirely in the fast group the thermal balance fixes the shape
+outright, and substituting it into the fast balance gives the eigenvalue:
+\begin{equation}
+  \frac{\phi_2}{\phi_1} = \frac{\Sigma_{1\to2}}{\Sigma_{r2}} ,
+  \qquad
+  k = \frac{\nu\Sigma_{f1}
+            + \nu\Sigma_{f2}\,\Sigma_{1\to2}/\Sigma_{r2}}{\Sigma_{r1}} ,
+\end{equation}
+with $\Sigma_{r1} = \Sigma_{a1} + \Sigma_{1\to2} + D_1 B^2$ and
+$\Sigma_{r2} = \Sigma_{a2} + D_2 B^2$. Within-group scatter cancels in both
+groups, as it does in one.
+
+Driven by a fixed source in the fast group alone, the steady state is the
+$2\times2$ linear solve $(L - F)\phi = S$,
+\begin{equation}
+  \begin{pmatrix}
+    \Sigma_{r1} - \nu\Sigma_{f1} & -\nu\Sigma_{f2} \\
+    -\Sigma_{1\to2}              & \Sigma_{r2}
+  \end{pmatrix}
+  \begin{pmatrix}\phi_1 \\ \phi_2\end{pmatrix}
+  = \begin{pmatrix}S \\ 0\end{pmatrix} ,
+\end{equation}
+whose determinant is $\Sigma_{r1}\Sigma_{r2}(1-k)$, so
+\begin{equation}
+  \phi_1 = \frac{S}{\Sigma_{r1}(1-k)} ,
+  \qquad
+  \phi_2 = \frac{S\,\Sigma_{1\to2}}
+                {\Sigma_{r1}\Sigma_{r2}(1-k)} .
+\end{equation}
+No eigenvalue appears: below critical the source pins the amplitude, and
+both components diverge as $k \to 1$.
+
+The transient is the $(2+6)$ system $\dot x = Ax + s$ with
+\begin{equation}
+  A = \begin{pmatrix}
+        v\,(-L + (1-\beta)F) & v\,\chi\lambda^{\mathsf{T}} \\
+        \beta_i\beta\,(\nu\Sigma_f)^{\mathsf{T}} & -\mathrm{diag}(\lambda)
+      \end{pmatrix} ,
+  \qquad
+  s = \begin{pmatrix} v S \\ 0 \end{pmatrix} ,
+\end{equation}
+which is linear at constant cross sections and therefore has the exact
+solution $x(t) = e^{At}(x_0 + A^{-1}s) - A^{-1}s$ for all time.
+
+Parameters: $\Sigma_{a1} = 0.01$, $\Sigma_{1\to2} = 0.02$,
+within-group scatter $0.50$ and $1.10$, $\nu\Sigma_f = (0.005, 0.15)$,
+$D = (1.4, 0.4)$, $B^2 = 2.5\times10^{-3}$,
+$v = (10^{7}, 2.2\times10^{5})\,$cm/s, $S = (10^{10}, 0)$, and thermal
+absorption driven from the model state.
+"""
+    discretisation = r"""
+As the one-group chapter: implicit Euler on the coupled system. The case
+for it is stronger here, because the two neutron speeds are a factor of
+45 apart and the two prompt eigenvalues of $A$ come out at
+$3.2\,\mu$s and $25\,\mu$s while the tail is $79\,$s --- eight decades
+in one matrix.
+
+The generator is assembled by the same builder as the one-group one, at
+$G = 2$. Three conventions in it are matched to the component rather than
+assumed, and the first test below is what says so: the delayed spectrum
+defaults to the prompt $\chi$; the precursors are per unit volume in the
+flux's own units, so their rows carry neither a velocity nor a volume; and
+the source is multiplied by $v$, because the $1/v$ sits on the time
+derivative.
+"""
+    section = Section("Two-group kinetics", equations, discretisation)
+    section.tests.append(_two_group_balance())
+    section.tests.append(_two_group_equilibrium())
+    section.tests.append(_two_group_transient())
+    return section
+
+
+def _two_group_balance() -> Test:
+    """The two-group eigenvalue and the spectrum that comes with it."""
+    return Test(
+        "Two-group eigenvalue and spectrum",
+        r"""The component's rank-one eigenvalue solve against the two-group
+        closed form, at four thermal absorptions between $0.14$ and
+        $0.45\,$cm$^{-1}$, together with the spectrum $\phi_2/\phi_1$ that
+        the same algebra fixes. The set carries within-group scatter of
+        $0.50$ and $1.10\,$cm$^{-1}$, which must cancel out of both.""",
+        expectation=r"""$k$ and the spectrum ratio to $10^{-13}$. Both
+        halves are needed: the eigenvalue is one number contracted over
+        the whole spectrum, and the ratio is what says the down-scatter
+        went into the right entry of the scattering matrix.""",
+        checks=recorded("mg2/k/"),
+    )
+
+
+def _two_group_equilibrium() -> Test:
+    """The 2x2 fixed-source solve, and the null transient about it."""
+    return Test(
+        "Fixed-source equilibrium and null transient",
+        r"""Both flux components against the $2\times2$ closed form at
+        three thermal absorptions; then the reference generator applied to
+        the state the component committed to, which must give
+        $Ax + s = 0$; then the null transient, marched 200 steps with the
+        cross sections held, across eight decades of step size.""",
+        expectation=r"""The equilibrium to $10^{-13}$ in both groups, the
+        generator residual to $10^{-12}$ of $\|s\|_\infty$, and the drift
+        --- over flux and precursors together --- to $10^{-12}$ at every
+        step size from $10^{-4}$ to $10^{4}\,$s. The fixed point of
+        implicit Euler is the fixed point of the equations however large
+        the step, so a null transient that only held for small steps would
+        be an error in the balance.""",
+        checks=recorded("mgk2/equilibrium/"),
+    )
+
+
+def _two_group_transient() -> Test:
+    """The exact (2+6) transient after a step in thermal absorption."""
+    kinetics = driven_two_group_kinetics(LOW2)
+    blocks: list[np.ndarray] = []
+
+    def step(dt, count):
+        """One stage, keeping both groups."""
+        block = march_spectrum(kinetics, [HIGH2] * count, dt, "sig_a2")
+        blocks.append(block)
+        return block[:, 0]
+
+    times, _ = staged_march(step, STAGES2)
+    states = np.concatenate(blocks)
+
+    constants = two_group_constants(HIGH2)
+    generator = multigroup_generator(constants)
+    forcing = multigroup_source(constants, [MG2_SOURCE, 0.0])
+    initial = two_group_state(LOW2)
+    exact = np.array([
+        multigroup_exact(generator, forcing, initial, float(moment))[:2]
+        for moment in times
+    ])
+    error = np.abs(states / exact - 1.0).max(axis=1)
+    tolerance = recorded("mgk2/transition/exact/")[0].tolerance
+
+    start, end = two_group_flux(LOW2), two_group_flux(HIGH2)
+    sampled = np.logspace(np.log10(times[0]), np.log10(times[-1]), 20)
+    indices = [int(np.argmin(np.abs(times - moment))) for moment in sampled]
+
+    _, axes = plt.subplots(2, 1, figsize=(6.2, 4.6), sharex=True,
+                           constrained_layout=True)
+    for group, colour in ((0, "tab:blue"), (1, "tab:orange")):
+        axes[0].loglog(times, states[:, group], color=colour,
+                       label=rf"computed $\phi_{group + 1}$")
+        axes[0].loglog(times[indices], exact[indices, group], "o", ms=3.5,
+                       mfc="none", color="k",
+                       label=r"exact, $e^{At}$" if group == 0 else None)
+        axes[0].axhline(start[group], color=colour, ls=":", lw=0.8)
+        axes[0].axhline(end[group], color=colour, ls="--", lw=0.8)
+    axes[0].set_ylabel(r"$\phi$ (cm$^{-2}$s$^{-1}$)")
+    axes[0].legend(fontsize=7, ncol=2, loc="lower left")
+
+    axes[1].loglog(times, np.maximum(error, 1e-17), color="0.3",
+                   label=r"$\max_g |\phi_g/\phi_g^{\mathrm{exact}} - 1|$")
+    axes[1].axhline(tolerance, color="k", ls="--",
+                    label=rf"asserted, $\Delta t/\tau = {tolerance:.2g}$")
+    axes[1].set_ylabel("relative error")
+    axes[1].set_xlabel("time (s), logarithmic")
+    axes[1].legend(fontsize=7, loc="lower left")
+    for axis in axes:
+        axis.grid(alpha=0.3)
+    figure = save("mg2_transition")
+
+    return Test(
+        "Exact transient after a step in thermal absorption",
+        r"""Thermal absorption is stepped from $0.14$ to $0.30\,$cm$^{-1}$
+        ($k = 0.784 \to 0.447$) with the source held. Both ends are the
+        $2\times2$ closed form and the start state is built from it, so
+        nothing here comes from the component being tested.
+
+        The march is in five stages --- $10\,$ns, $100\,$ns, $10\,\mu$s,
+        $1\,$ms, $1\,$s --- on one time axis, because the generator spans
+        eight decades. The marched flux is compared to the exact solution
+        pointwise at seven elapsed times, both groups at each; and the two
+        timescales, the $1-1/e$ time and the tail rate, are asserted
+        against the eigenvalues of the same generator.""",
+        expectation=r"""Both paths bounded by their own two equilibria and
+        monotone --- raising thermal absorption removes neutrons from both
+        groups --- and pointwise agreement inside
+        $\Delta t/\tau$, the first-order error on the fastest mode
+        present, with $\tau = 3.2\,\mu$s and $\Delta t$ the coarsest step
+        taken while that mode is still alive. The tail rate is within
+        $2\times10^{-4}$ of $\lambda_1$: the final approach is the
+        longest-lived precursor group and nothing in the group structure
+        of the flux.""",
+        checks=recorded("mgk2/transition/"),
+        figure=figure,
+        caption=r"""Two-group flux transition, both groups, with the exact
+        solution overlaid as open circles. \emph{Top}: the prompt collapse
+        is over by $\sim100\,\mu$s and the delayed approach then takes
+        minutes; the dotted and dashed lines are the two closed-form
+        equilibria for each group. \emph{Bottom}: the pointwise relative
+        error against the asserted bound. It peaks at
+        $%.1g$ where the prompt modes are being resolved, falls to
+        $10^{-10}$ once they have gone, and rises again on the delayed
+        approach where the step is $1\,$s.""" % (error.max(),),
     )

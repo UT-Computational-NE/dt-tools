@@ -33,10 +33,13 @@ from tests.reference import (
     FRACTIONS,
     GENERATION,
     MG_CRITICAL_NU_FISSION,
+    MG_SOURCE,
+    SOURCE,
     crossing_time,
     decay_rate,
     driven_kinetics,
     fixed_source_flux,
+    kinetics_exact,
     kinetics_matrix,
     march_flux,
     march_kinetics,
@@ -50,6 +53,24 @@ from tests.reference import (
     source_equilibrium,
     source_kinetics,
     staged_march,
+)
+from tests.reference.multigroup import (
+    MG2_SOURCE,
+    crossing_of,
+    driven_two_group_kinetics,
+    fastest_time_constant,
+    march_spectrum,
+    multigroup_exact,
+    multigroup_generator,
+    multigroup_source,
+    one_group_constants,
+    one_group_state,
+    two_group_constants,
+    two_group_flux,
+    two_group_k,
+    two_group_k_from_code,
+    two_group_spectrum,
+    two_group_state,
 )
 
 
@@ -154,17 +175,32 @@ class TestPointKineticsBetweenSteadyStates:
     catches an overshoot or a sign error that a start-and-end comparison
     alone would miss.
 
+    But the transient itself is exact as well, and that is the stronger
+    statement: after the step the reactivity is constant, so the system is
+    linear and ``x(t) = e^{At}(x_0 + A^{-1}s) - A^{-1}s`` is the whole
+    path.  The envelope checks stay -- they are what would catch a sign
+    error in a model that had no closed form -- and the pointwise
+    comparison is laid on top of them.
+
     The *time* it takes is analytic too: the approach is a sum of the seven
     modes of ``A(rho2)``, and its final decay is the slowest of them.
     """
 
     DT, STEPS = 0.05, 40_000
+    #: One time axis from 10 us to 2000 s, in three stages.  The prompt
+    #: jump is milliseconds and the delayed approach hundreds of seconds,
+    #: so no single step size shows both.
+    STAGES = ((1e-5, 1_000), (1e-3, 1_000), (0.05, 40_000))
+    #: Where the marched path is compared to the exact one, in seconds:
+    #: inside the prompt jump, at the prompt time constant, and through
+    #: the delayed approach.
+    SAMPLES = (1e-4, 1.6e-3, 2e-2, 1.0, 100.0)
 
     @pytest.mark.parametrize("first,second", [(-1.0, -3.0), (-3.0, -1.0),
                                              (-0.5, -9.0)])
     def test_a_step_lands_on_the_other_equilibrium(self, first, second,
                                                    verify) -> None:
-        """From SS(rho1) to SS(rho2), bounded and monotone throughout."""
+        """From SS(rho1) to SS(rho2), against the exact path throughout."""
         start, end = first * BETA, second * BETA
         low, high = sorted(
             (source_equilibrium(start), source_equilibrium(end))
@@ -172,9 +208,11 @@ class TestPointKineticsBetweenSteadyStates:
         target = source_equilibrium(end)
         case = f"{first}$:{second}$"
 
-        trace = march_kinetics(source_kinetics(start), end, self.DT,
-                               self.STEPS)
-        times = np.arange(1, self.STEPS + 1) * self.DT
+        component = source_kinetics(start)
+        times, trace = staged_march(
+            lambda dt, count: march_kinetics(component, end, dt, count),
+            self.STAGES,
+        )
 
         verify(Check(
             key=f"pke/transition/{case}/end",
@@ -222,15 +260,66 @@ class TestPointKineticsBetweenSteadyStates:
                  rf"$A(\rho_2)$, $\tau = {tau:.1f}\,$s, set by the "
                  rf"longest-lived precursor group." if second < first else "",
         ))
-        verify(Check.reported(
+        self._exact_path(first, second, times, trace, verify)
+
+    def _exact_path(self, first, second, times, trace, verify) -> None:
+        """The path itself, against the exact solution at constant rho.
+
+        Args:
+            first: Reactivity before the step, in dollars.
+            second: Reactivity after it, in dollars.
+            times: Sample times of the staged march.
+            trace: The marched power.
+            verify: The recording fixture.
+        """
+        start, end = first * BETA, second * BETA
+        case = f"{first}$:{second}$"
+        generator = kinetics_matrix(end)
+        forcing = np.zeros(1 + len(FRACTIONS))
+        forcing[0] = SOURCE
+        begin = source_equilibrium(start)
+        initial = np.concatenate([[begin], precursor_balance(begin)])
+        verify(Check(
             key=f"pke/transition/{case}/crossing",
             quantity=rf"time to cover \(1-1/e\) (s), {dollars(end)}",
-            computed=crossing_time(times, trace),
-            note="Reported, not asserted against the eigenvalue: most of "
-                 "the excursion is carried by the faster modes, so the "
-                 "bulk transition is quicker than the slowest time "
-                 "constant." if second < first else "",
+            reference=crossing_of(generator, forcing, initial),
+            computed=crossing_time(times, trace), tolerance=5e-2,
+            note="The analytic crossing is the root of "
+                 r"$[n(t)-n_1]/(n_2-n_1) = 1-1/e$ on the exact solution, "
+                 "found by bisection. It is milliseconds rather than the "
+                 r"$\tau$ above: the faster modes carry the bulk of the "
+                 "excursion. The bound is loose because the level is "
+                 "crossed where the path is steepest, so the trace's own "
+                 r"$O(\Delta t)$ error becomes an $O(\Delta t)$ error in "
+                 "the time." if second < first else "",
         ))
+
+        # Implicit Euler is first order, so its error on a mode of time
+        # constant tau is O(dt/tau); the fastest mode present is the
+        # prompt one, tau_p = Lambda/(beta - rho_2), and the step that
+        # resolves it is the first stage's. That ratio is the bound --
+        # 0.6% here -- rather than a number chosen to pass.
+        prompt = GENERATION / (BETA - end)
+        tolerance = self.STAGES[0][0] / prompt
+        for sample in self.SAMPLES:
+            index = int(np.argmin(np.abs(times - sample)))
+            moment = float(times[index])
+            exact = kinetics_exact(end, initial, moment, source=SOURCE)[0]
+            verify(Check(
+                key=f"pke/transition/exact/{case}/t={sample:g}",
+                quantity=rf"\(n({moment:.4g}\,\)s\()\), {dollars(end)}",
+                reference=float(exact), computed=float(trace[index]),
+                tolerance=tolerance,
+                note=rf"Pointwise against $e^{{At}}(x_0+A^{{-1}}s) - "
+                     rf"A^{{-1}}s$ over five decades of elapsed time. The "
+                     rf"bound is $\Delta t/\tau_p = "
+                     rf"{tolerance:.2g}$ at $\Delta t = "
+                     rf"{self.STAGES[0][0]:g}\,$s and $\tau_p = "
+                     rf"{prompt * 1e3:.2f}\,$ms, which is the first-order "
+                     rf"error on the fastest mode present."
+                     if (second < first and sample == self.SAMPLES[0])
+                     else "",
+            ))
 
     def test_a_ramp_up_and_back_down_returns_to_where_it_started(
         self, verify
@@ -638,6 +727,42 @@ class TestMultigroupKineticsNullTransient:
             tolerance=1e-12, absolute=True,
         ))
 
+    @pytest.mark.parametrize("absorption", [0.10, 0.16])
+    def test_the_reference_generator_holds_the_committed_state(
+        self, absorption, verify
+    ) -> None:
+        """``A x + s = 0`` at the component's own equilibrium.
+
+        The reference generator in ``tests/reference/multigroup.py`` is
+        assembled from the group constants independently of the component:
+        loss and production operators, the prompt spectrum reused as the
+        delayed one, the velocity on the flux rows and on the source but
+        not on the precursor rows.  This is the test that it was assembled
+        the *same* way -- the committed equilibrium is a vector the
+        component chose, and the reference generator must annihilate it.
+        Everything below that compares against an exact solution rests on
+        this row.
+        """
+        constants = one_group_constants(absorption)
+        generator = multigroup_generator(constants)
+        forcing = multigroup_source(constants, [MG_SOURCE])
+        state = driven_kinetics(absorption).state
+        residual = generator @ state + forcing
+        verify(Check(
+            key=f"mgk/equilibrium/generator/sig_a={absorption}",
+            quantity=rf"\(\|Ax+s\|_\infty/\|s\|_\infty\), "
+                     rf"\(\Sigma_a = {absorption}\)",
+            reference=0.0,
+            computed=float(np.abs(residual).max()
+                           / np.abs(forcing).max()),
+            tolerance=1e-12, absolute=True,
+            note="The reference generator, built from the cross sections "
+                 "alone, annihilates the equilibrium the component "
+                 "committed to. Without this the exact transients below "
+                 "would be comparing the code against a different model."
+                 if absorption == 0.10 else "",
+        ))
+
 
 class TestMultigroupKineticsBetweenSteadyStates:
     """The transient group solve, between two fixed-source steady states.
@@ -659,6 +784,8 @@ class TestMultigroupKineticsBetweenSteadyStates:
     DT, HOLD = 1.0, 3_000
     #: The prompt stage is 2 ms at 1 us, which is 41 prompt time constants.
     STAGES = ((1e-6, 2_000), (1e-3, 2_000), (1.0, 3_000))
+    #: Where the marched path is compared to the exact one, in seconds.
+    SAMPLES = (1e-5, 5e-5, 5e-4, 1e-2, 1.0, 50.0, 500.0)
 
     def test_a_step_lands_on_the_other_steady_flux(self, verify) -> None:
         """From SS(low) to SS(high), bounded and monotone throughout."""
@@ -842,13 +969,374 @@ class TestMultigroupKineticsBetweenSteadyStates:
                  r"$\Delta t = 1\,$s: the same first-order bias as the "
                  r"prompt stage, at the other end of the transient.",
         ))
-        verify(Check.reported(
+        constants = one_group_constants(self.HIGH)
+        generator = multigroup_generator(constants)
+        forcing = multigroup_source(constants, [MG_SOURCE])
+        verify(Check(
             key="mgk/transition/crossing",
             quantity=r"time to cover \(1-1/e\) (s)",
-            computed=crossing_time(times, trace),
-            note=r"For a single exponential the $1-1/e$ crossing "
-                 r"\emph{is} the time constant; here it is the prompt one, "
-                 r"because the prompt stage carries almost the whole "
-                 r"excursion.",
+            reference=crossing_of(generator, forcing,
+                                  one_group_state(self.LOW)),
+            computed=crossing_time(times, trace), tolerance=5e-2,
+            note=r"The analytic value is the root of "
+                 r"$[\phi(t)-\phi_1]/(\phi_2-\phi_1) = 1-1/e$ on the "
+                 r"exact solution, by bisection. For a single exponential "
+                 r"the $1-1/e$ crossing \emph{is} the time constant; here "
+                 r"it is the prompt one, because the prompt stage carries "
+                 r"almost the whole excursion. The bound is loose because "
+                 r"the level is crossed after only fifty steps of the "
+                 r"first stage.",
         ))
         assert residual[-1] < 1e-9 * end
+
+    def test_the_path_matches_the_exact_solution(self, verify) -> None:
+        """The whole transient against ``e^{At}(x_0+A^{-1}s) - A^{-1}s``.
+
+        After the step the cross sections are constant, so the
+        ``(1 + 6)``-dimensional system is linear and its exact solution is
+        the same eigendecomposition used for point kinetics, one level
+        down.  The endpoint and envelope tests above need no closed form
+        for the path; this one has it, and compares the marched flux to it
+        at seven elapsed times from inside the prompt collapse to the end
+        of the delayed approach.
+
+        The start state is the closed form too --
+        ``phi = S/(Sigma_a + DB^2 - nu Sigma_f)`` with
+        ``C_i = beta_i beta nu Sigma_f phi/lambda_i`` -- so nothing here
+        comes from the component being tested.
+        """
+        constants = one_group_constants(self.HIGH)
+        generator = multigroup_generator(constants)
+        forcing = multigroup_source(constants, [MG_SOURCE])
+        initial = one_group_state(self.LOW)
+
+        kinetics = driven_kinetics(self.LOW)
+        times, trace = staged_march(
+            lambda dt, count: march_flux(kinetics, [self.HIGH] * count, dt),
+            self.STAGES,
+        )
+
+        # Implicit Euler is first order, so its error on a mode of time
+        # constant tau is O(dt/tau). The fastest mode present is the
+        # prompt one and the step that resolves it is the first stage's,
+        # so that ratio -- 2% here -- is the bound.
+        fastest = fastest_time_constant(generator)
+        tolerance = self.STAGES[0][0] / fastest
+        for sample in self.SAMPLES:
+            index = int(np.argmin(np.abs(times - sample)))
+            moment = float(times[index])
+            exact = multigroup_exact(generator, forcing, initial, moment)[0]
+            verify(Check(
+                key=f"mgk/transition/exact/t={sample:g}",
+                quantity=rf"\(\phi({moment:.4g}\,\)s\()\)",
+                reference=float(exact), computed=float(trace[index]),
+                tolerance=tolerance,
+                note=rf"Pointwise against the exact solution of the "
+                     rf"$(1+6)$ system over eight decades of elapsed "
+                     rf"time. The bound is $\Delta t/\tau = "
+                     rf"{tolerance:.2g}$ at $\Delta t = "
+                     rf"{self.STAGES[0][0]:g}\,$s against the fastest "
+                     rf"time constant of the generator, "
+                     rf"$\tau = {fastest * 1e6:.1f}\,\mu$s, which is "
+                     rf"the first-order error on that mode."
+                     if sample == self.SAMPLES[0] else "",
+            ))
+
+
+class TestTwoGroupBalance:
+    """Two groups, fast and thermal, with down-scatter and no up-scatter.
+
+    That structure keeps the closed form: the thermal balance fixes the
+    spectrum outright, ``phi_2/phi_1 = Sigma_1->2 / Sigma_r2``, and
+    substituting it into the fast balance gives
+
+        k = (nu_Sigma_f1 + nu_Sigma_f2 Sigma_1->2/Sigma_r2) / Sigma_r1 .
+
+    Within-group scatter cancels in both groups, as it does in one, so the
+    set carries 0.50 and 1.10 of it to make sure the cancellation is
+    exercised rather than assumed.
+    """
+
+    ABSORPTIONS = (0.14, 0.20, 0.30, 0.45)
+
+    @pytest.mark.parametrize("absorption", ABSORPTIONS)
+    def test_k_matches_the_closed_form(self, absorption, verify) -> None:
+        """The component's own eigenvalue solve, against the two-group k."""
+        computed, _ = two_group_k_from_code(absorption)
+        verify(Check(
+            key=f"mg2/k/sig_a2={absorption}",
+            quantity=rf"\(k\), \(\Sigma_{{a2}} = {absorption}\)",
+            reference=two_group_k(absorption), computed=computed,
+            tolerance=1e-13,
+            note=r"$k$ from the rank-one closed form inside the component, "
+                 r"against the two-group expression. The set is "
+                 r"subcritical throughout, which is what the fixed-source "
+                 r"tests below need." if absorption == 0.14 else "",
+        ))
+
+    @pytest.mark.parametrize("absorption", ABSORPTIONS)
+    def test_the_spectrum_matches_the_closed_form(self, absorption,
+                                                  verify) -> None:
+        """phi_2/phi_1 = Sigma_1->2 / Sigma_r2, from the thermal balance."""
+        _, ratio = two_group_k_from_code(absorption)
+        verify(Check(
+            key=f"mg2/k/spectrum/sig_a2={absorption}",
+            quantity=rf"\(\phi_2/\phi_1\), \(\Sigma_{{a2}} = "
+                     rf"{absorption}\)",
+            reference=two_group_spectrum(absorption), computed=ratio,
+            tolerance=1e-13,
+            note=r"The eigenvalue fixes the shape and says nothing about "
+                 r"the amplitude, so the spectrum is the other half of "
+                 r"the closed form." if absorption == 0.14 else "",
+        ))
+
+
+class TestTwoGroupKineticsNullTransient:
+    """The two-group transient solve at a state that is not being driven.
+
+    The fixed-source equilibrium is the 2x2 linear solve
+    ``(L - F) phi = S``, which with the source in the fast group alone
+    comes out as ``phi_1 = S/[Sigma_r1 (1-k)]`` and
+    ``phi_2 = S Sigma_1->2 / [Sigma_r1 Sigma_r2 (1-k)]``.
+    """
+
+    LOW = 0.14
+
+    @pytest.mark.parametrize("absorption", [0.14, 0.30, 0.45])
+    def test_the_equilibrium_is_the_closed_form(self, absorption,
+                                                verify) -> None:
+        """Both groups, against the 2x2 solve written out in closed form."""
+        flux = driven_two_group_kinetics(absorption).flux
+        expected = two_group_flux(absorption)
+        for group in (0, 1):
+            verify(Check(
+                key=f"mgk2/equilibrium/phi{group + 1}/sig_a2={absorption}",
+                quantity=rf"\(\phi_{group + 1}\), \(\Sigma_{{a2}} = "
+                         rf"{absorption}\)",
+                reference=float(expected[group]),
+                computed=float(flux[group]), tolerance=1e-13,
+                note=r"$\phi_1 = S\Sigma_{r2}/\det$, "
+                     r"$\phi_2 = S\Sigma_{1\to2}/\det$ with "
+                     r"$\det = \Sigma_{r1}\Sigma_{r2}(1-k)$, so both "
+                     r"diverge as $k \to 1$ and neither involves an "
+                     r"eigenvalue."
+                     if absorption == 0.14 and group == 0 else "",
+            ))
+
+    @pytest.mark.parametrize("absorption", [0.14, 0.30])
+    def test_the_reference_generator_holds_the_committed_state(
+        self, absorption, verify
+    ) -> None:
+        """``A x + s = 0`` at the component's own two-group equilibrium.
+
+        The same test as in one group, on the same builder at ``G = 2``:
+        it is what says the generalised generator has the in-scatter, the
+        two velocities and the fast-only source in the right places.
+        """
+        constants = two_group_constants(absorption)
+        generator = multigroup_generator(constants)
+        forcing = multigroup_source(constants, [MG2_SOURCE, 0.0])
+        residual = generator @ driven_two_group_kinetics(absorption).state
+        verify(Check(
+            key=f"mgk2/equilibrium/generator/sig_a2={absorption}",
+            quantity=rf"\(\|Ax+s\|_\infty/\|s\|_\infty\), "
+                     rf"\(\Sigma_{{a2}} = {absorption}\)",
+            reference=0.0,
+            computed=float(np.abs(residual + forcing).max()
+                           / np.abs(forcing).max()),
+            tolerance=1e-12, absolute=True,
+            note="The generalised builder at two groups, against the "
+                 "state the component committed to."
+                 if absorption == 0.14 else "",
+        ))
+
+    @pytest.mark.parametrize("dt", [1e-4, 1e-2, 1.0, 1e2, 1e4])
+    def test_the_equilibrium_holds_at_any_step(self, dt, verify) -> None:
+        """Committed at equilibrium, marching must not move either group.
+
+        The fast group's speed is 45 times the thermal one, so the
+        generator spans five decades in its own right -- and the
+        equilibrium still holds at machine precision across eight decades
+        of step size, because the fixed point of implicit Euler is the
+        fixed point of the equations however large the step.
+        """
+        kinetics = driven_two_group_kinetics(self.LOW)
+        march_spectrum(kinetics, [self.LOW] * 200, dt, "sig_a2")
+        expected = two_group_state(self.LOW)
+        verify(Check(
+            key=f"mgk2/equilibrium/drift/dt={dt:g}",
+            quantity=rf"drift, \(\Delta t = {dt:g}\,\)s",
+            reference=0.0,
+            computed=float(np.abs(kinetics.state / expected - 1.0).max()),
+            tolerance=1e-12, absolute=True,
+            note="Over flux and precursors together, across eight decades "
+                 "of step size. The worst of them is the precursor "
+                 "inventory at the smallest step, where 200 steps of "
+                 "roundoff have accumulated." if dt == 1e4 else "",
+        ))
+
+
+class TestTwoGroupKineticsBetweenSteadyStates:
+    """A step in thermal absorption, against the exact ``(2+6)`` transient.
+
+    At constant cross sections the coupled system is linear, so the whole
+    path is ``x(t) = e^{At}(x_0 + A^{-1}s) - A^{-1}s`` with ``A`` the
+    generalised generator at ``G = 2``.  Both ends are the 2x2 closed
+    form, the start state is built from it, and the exact solution covers
+    everything between -- so the envelope checks are joined by a pointwise
+    comparison over eight decades of elapsed time.
+    """
+
+    LOW, HIGH = 0.14, 0.30    # thermal absorption; k = 0.784 and 0.447
+    #: Five stages, because the generator spans eight decades: the fast
+    #: prompt mode is 3.2 us, the slow one 25 us, and the tail 79 s.
+    STAGES = ((1e-8, 1_000), (1e-7, 3_000), (1e-5, 1_000), (1e-3, 1_000),
+              (1.0, 3_000))
+    #: Where the marched path is compared to the exact one, in seconds.
+    SAMPLES = (1e-8, 3e-6, 3e-5, 1e-2, 1.0, 50.0, 500.0)
+    #: Absolute floor for the monotonicity and envelope comparisons.
+    SLACK = 1e-9
+
+    @staticmethod
+    def _staged():
+        """March the step in stages, keeping both groups.
+
+        Returns:
+            ``(times, states)`` with ``states`` of shape ``(steps, 2)``.
+        """
+        kinetics = driven_two_group_kinetics(
+            TestTwoGroupKineticsBetweenSteadyStates.LOW
+        )
+        blocks: list[np.ndarray] = []
+
+        def step(dt, count):
+            """One stage, recording the whole spectrum."""
+            block = march_spectrum(
+                kinetics,
+                [TestTwoGroupKineticsBetweenSteadyStates.HIGH] * count,
+                dt, "sig_a2",
+            )
+            blocks.append(block)
+            return block[:, 0]
+
+        times, _ = staged_march(
+            step, TestTwoGroupKineticsBetweenSteadyStates.STAGES
+        )
+        return times, np.concatenate(blocks)
+
+    def test_a_step_lands_on_the_other_steady_flux(self, verify) -> None:
+        """Both groups land on the closed form, bounded and monotone."""
+        _, states = self._staged()
+        start, end = two_group_flux(self.LOW), two_group_flux(self.HIGH)
+        for group in (0, 1):
+            trace = states[:, group]
+            verify(Check(
+                key=f"mgk2/transition/end/g={group + 1}",
+                quantity=rf"\(\phi_{group + 1}(\infty)\)",
+                reference=float(end[group]), computed=float(trace[-1]),
+                tolerance=1e-12,
+            ))
+            verify(Check.holds(
+                key=f"mgk2/transition/bounded/g={group + 1}",
+                quantity=rf"\(\phi_{group + 1}\) inside "
+                         rf"\([\phi_2, \phi_1]\)",
+                condition=bool(
+                    trace.min() >= end[group] * (1.0 - self.SLACK)
+                    and trace.max() <= start[group] * (1.0 + self.SLACK)
+                ),
+                note="Raising thermal absorption removes neutrons from "
+                     "both groups, so both paths are bounded by their own "
+                     "two equilibria." if group == 0 else "",
+            ))
+            verify(Check.holds(
+                key=f"mgk2/transition/monotone/g={group + 1}",
+                quantity=rf"\(\phi_{group + 1}\) monotone decreasing",
+                condition=bool(np.all(
+                    np.diff(trace) <= self.SLACK * start[group]
+                )),
+            ))
+
+    def test_the_path_matches_the_exact_solution(self, verify) -> None:
+        """Both groups, pointwise against the exact ``(2+6)`` solution."""
+        times, states = self._staged()
+        constants = two_group_constants(self.HIGH)
+        generator = multigroup_generator(constants)
+        forcing = multigroup_source(constants, [MG2_SOURCE, 0.0])
+        initial = two_group_state(self.LOW)
+
+        # First order, so the error on a mode of time constant tau is
+        # O(dt/tau). The fastest mode is 3.2 us and the coarsest step
+        # taken while it is still alive is the second stage's, so that
+        # ratio -- 3% -- is the bound.
+        fastest = fastest_time_constant(generator)
+        tolerance = self.STAGES[1][0] / fastest
+        for sample in self.SAMPLES:
+            index = int(np.argmin(np.abs(times - sample)))
+            moment = float(times[index])
+            exact = multigroup_exact(generator, forcing, initial, moment)
+            verify(Check(
+                key=f"mgk2/transition/exact/t={sample:g}",
+                quantity=rf"\(\max_g |\phi_g/\phi_g^{{\,\mathrm{{exact}}}}"
+                         rf" - 1|\) at \({moment:.4g}\,\)s",
+                reference=0.0,
+                computed=float(
+                    np.abs(states[index] / exact[:2] - 1.0).max()
+                ),
+                tolerance=tolerance, absolute=True,
+                note=rf"Worst of the two groups, against "
+                     rf"$e^{{At}}(x_0+A^{{-1}}s)-A^{{-1}}s$ on the "
+                     rf"$(2+6)$ generator. The bound is "
+                     rf"$\Delta t/\tau = {tolerance:.2g}$ at "
+                     rf"$\Delta t = {self.STAGES[1][0]:g}\,$s against the "
+                     rf"fastest time constant "
+                     rf"$\tau = {fastest * 1e6:.2f}\,\mu$s."
+                     if sample == self.SAMPLES[0] else "",
+            ))
+
+    def test_the_timescales_are_the_generators_eigenvalues(
+        self, verify
+    ) -> None:
+        """The 1-1/e time and the tail rate, both from the exact solution."""
+        times, states = self._staged()
+        constants = two_group_constants(self.HIGH)
+        generator = multigroup_generator(constants)
+        forcing = multigroup_source(constants, [MG2_SOURCE, 0.0])
+        trace = states[:, 0]
+        end = float(two_group_flux(self.HIGH)[0])
+
+        verify(Check(
+            key="mgk2/transition/crossing",
+            quantity=r"time to cover \(1-1/e\) (s)",
+            reference=crossing_of(generator, forcing,
+                                  two_group_state(self.LOW)),
+            computed=crossing_time(times, trace), tolerance=1e-2,
+            note=r"The root of $[\phi_1(t)-\phi_1^{(1)}]"
+                 r"/(\phi_1^{(2)}-\phi_1^{(1)}) = 1-1/e$ on the exact "
+                 r"solution. It lands between the two prompt time "
+                 r"constants, because the prompt collapse carries almost "
+                 r"the whole excursion here too.",
+        ))
+
+        tau = relaxation_time(generator)
+        tail = decay_rate(times, trace, end, after=300.0, band=(1.0, 1e-6))
+        verify(Check(
+            key="mgk2/transition/tail-rate",
+            quantity=r"tail decay rate (1/s)",
+            reference=1.0 / tau, computed=tail, tolerance=1e-2,
+            note=rf"$1/\tau$ from the slowest eigenvalue of the $(2+6)$ "
+                 rf"generator, $\tau = {tau:.1f}\,$s. It is within "
+                 rf"$2\times10^{{-4}}$ of $\lambda_1$: the tail is the "
+                 rf"longest-lived precursor group and nothing in the "
+                 rf"group structure of the flux.",
+        ))
+        verify(Check(
+            key="mgk2/transition/tail-rate-discrete",
+            quantity=r"tail decay rate, discrete (1/s)",
+            reference=float(np.log1p(self.STAGES[-1][0] / tau)
+                            / self.STAGES[-1][0]),
+            computed=tail, tolerance=2e-3,
+            note=r"$\ln(1 + \Delta t/\tau)/\Delta t$ at "
+                 r"$\Delta t = 1\,$s, the rate implicit Euler reproduces "
+                 r"at the step used. The tighter of the two, and it is "
+                 r"what says the gap is the scheme's.",
+        ))
