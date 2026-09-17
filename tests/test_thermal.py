@@ -5,13 +5,14 @@ import math
 import numpy as np
 import pytest
 
-from dt_tools import Twin
+from dt_tools import Component, Mapped, Twin
 from dt_tools.components import (
     FuelPin,
     FuelTemperature,
     Gap,
     Layer,
     Material,
+    SurfaceHTC,
     ThermalConvergenceError,
     triga_clad,
     triga_fuel,
@@ -627,93 +628,264 @@ class TestSolveArguments:
         assert cold == pytest.approx(hot, rel=1e-8)
 
 
-class TestSurfacePower:
-    """The power the surface correlation is evaluated at.
+class TestSurfaceCoefficient:
+    """The film coefficient a pin is solved with.
 
     A pin standing for the whole core is heated by, and cooled according to,
     the same number.  One pin of an ensemble is not: it makes its own power,
-    but it shares a coolant channel with every other element, so natural
-    circulation is set by the core total.
+    but it shares a coolant channel with every other element, so the film is
+    set by the core total.
     """
 
-    def test_defaults_to_the_heating_power(self) -> None:
-        """Omitted, the argument cannot change any existing answer."""
+    def test_an_explicit_coefficient_matches_the_correlation(self) -> None:
+        """Passing what the pin would have derived changes nothing."""
         pin = triga_pin()
         assert pin.solve(1.0e5) == pytest.approx(
-            pin.solve(1.0e5, htc_power=1.0e5), rel=1e-12
+            pin.solve(1.0e5, surface_htc=triga_surface_htc(1.0e5)), rel=1e-12
         )
 
     def test_changes_the_answer_when_it_differs(self) -> None:
-        """A pin cooled at core power runs cooler than one cooled at its own."""
+        """A pin cooled by the core's film runs cooler than one cooled by
+        the film its own small power would raise."""
         pin = triga_pin(pin_count=1)
         alone = pin.solve(9.0e5 / 114)
-        in_core = pin.solve(9.0e5 / 114, htc_power=9.0e5)
+        in_core = pin.solve(9.0e5 / 114, surface_htc=triga_surface_htc(9.0e5))
         assert in_core.max() < alone.max()
 
     def test_an_ensemble_member_matches_the_averaged_pin(self) -> None:
         """The identity that pins the split.
 
-        Fed a flat power distribution, 114 single-pin solves at core-total
-        HTC and one 114-pin solve are the same problem, and must agree to
+        Fed a flat power distribution, 114 single-pin solves at the core's
+        film and one 114-pin solve are the same problem, and must agree to
         the last bit rather than approximately.
         """
         count, power = 114, 9.0e5
         shared = triga_pin().solve(power)
-        member = triga_pin(pin_count=1).solve(power / count, htc_power=power)
+        member = triga_pin(pin_count=1).solve(
+            power / count, surface_htc=triga_surface_htc(power)
+        )
         assert member == pytest.approx(shared, rel=1e-12)
 
     def test_transient_member_matches_too(self) -> None:
         """Not just the steady state: the marched profiles agree as well."""
         count, power, dt = 114, 9.0e5, 0.5
+        htc = triga_surface_htc(power)
         shared = triga_pin().solve(power)
-        member = triga_pin(pin_count=1).solve(power / count, htc_power=power)
+        member = triga_pin(pin_count=1).solve(power / count, surface_htc=htc)
         for _ in range(5):
             shared = triga_pin().solve(power, shared, dt)
             member = triga_pin(pin_count=1).solve(
-                power / count, member, dt, htc_power=power
+                power / count, member, dt, surface_htc=htc
             )
         assert member == pytest.approx(shared, rel=1e-12)
 
+    def test_a_non_positive_coefficient_is_refused(self) -> None:
+        """A film that is not a sink would run heat the wrong way."""
+        with pytest.raises(ValueError, match="must be > 0"):
+            triga_pin().solve(1.0e5, surface_htc=0.0)
 
-class TestSurfacePowerComponent:
-    """``htc_power_key`` on the component."""
+
+class TestCoefficientReachesEveryCallSite:
+    """Every method that touches the film must use the same one.
+
+    These are regression tests: threading a *power* through the solve left
+    ``wall_temperature`` and ``surface_heat_flow`` deriving their own film
+    from the pin's own power, which silently broke the energy balance for an
+    ensemble member by 46%.
+    """
+
+    def test_surface_heat_flow_closes_the_energy_balance(self) -> None:
+        """At steady state the surface must carry the pin's whole share."""
+        count, power = 114, 9.0e5
+        htc = triga_surface_htc(power)
+        pin = triga_pin(pin_count=1)
+        profile = pin.solve(power / count, surface_htc=htc)
+
+        assert pin.surface_heat_flow(profile, surface_htc=htc) == pytest.approx(
+            power / count, rel=1e-9
+        )
+
+    def test_wall_temperature_matches_the_averaged_pin(self) -> None:
+        """The same problem must give the same wall, not one 0.128 K off."""
+        count, power = 114, 9.0e5
+        htc = triga_surface_htc(power)
+        shared = triga_pin()
+        member = triga_pin(pin_count=1)
+
+        t_shared = shared.solve(power)
+        t_member = member.solve(power / count, surface_htc=htc)
+
+        assert member.wall_temperature(
+            t_member, surface_htc=htc
+        ) == pytest.approx(shared.wall_temperature(t_shared, power), rel=1e-12)
+
+    def test_the_component_publishes_a_matching_wall(self) -> None:
+        """FuelTemperature must hand its coefficient to the wall as well."""
+        count, power = 114, 9.0e5
+        htc = triga_surface_htc(power)
+
+        shared: dict = {"power": power}
+        FuelTemperature(triga_pin(), steady_state=True).execute(shared)
+
+        member: dict = {"pin_power": power / count, "surface_htc": htc}
+        FuelTemperature(
+            triga_pin(pin_count=1),
+            power_key="pin_power",
+            htc_key="surface_htc",
+            steady_state=True,
+        ).execute(member)
+
+        assert member["clad_surface_temp"] == pytest.approx(
+            shared["clad_surface_temp"], rel=1e-12
+        )
+
+
+class TestSurfaceHTCComponent:
+    """The coefficient as a context key of its own."""
+
+    def test_publishes_the_correlation(self) -> None:
+        """It evaluates at the core power and writes the coefficient."""
+        component = SurfaceHTC(triga_surface_htc)
+        ctx: dict = {"power": 9.0e5}
+        component.execute(ctx)
+
+        assert component.requires == {"power"}
+        assert component.provides == {"surface_htc"}
+        assert ctx["surface_htc"] == pytest.approx(triga_surface_htc(9.0e5))
+
+    def test_keys_are_configurable(self) -> None:
+        """Two coolant channels can coexist under different keys."""
+        component = SurfaceHTC(
+            triga_surface_htc, power_key="core_power", htc_key="bypass_htc"
+        )
+        ctx: dict = {"core_power": 1.0e5}
+        component.execute(ctx)
+
+        assert component.name == "bypass_htc"
+        assert ctx["bypass_htc"] == pytest.approx(triga_surface_htc(1.0e5))
+
+    def test_a_non_callable_correlation_is_refused(self) -> None:
+        """A constant belongs on the pin, not in a component."""
+        with pytest.raises(TypeError, match="must be callable"):
+            SurfaceHTC(800.0)
+
+    def test_a_non_positive_coefficient_is_refused(self) -> None:
+        """A correlation walked out of its range must be caught here."""
+        component = SurfaceHTC(lambda _power: -5.0)
+        with pytest.raises(ValueError, match="must be > 0"):
+            component.execute({"power": 1.0e5})
+
+
+class TestSurfaceCoefficientComponent:
+    """``htc_key`` on FuelTemperature."""
 
     def test_absent_key_leaves_requires_alone(self) -> None:
-        """The default is the heating power, which is already declared."""
+        """Without it the pin resolves its own, as it always has."""
         component = FuelTemperature(triga_pin())
         assert component.requires == {"power", "dt"}
-        assert component.htc_power_key == "power"
+        assert component.htc_key is None
 
     def test_declared_key_is_required(self) -> None:
         """It is read in execute, so it belongs in requires."""
         component = FuelTemperature(
-            triga_pin(pin_count=1), power_key="pin_power",
-            htc_power_key="core_power",
+            triga_pin(pin_count=1),
+            power_key="pin_power",
+            htc_key="surface_htc",
         )
-        assert component.requires == {"pin_power", "core_power", "dt"}
+        assert component.requires == {"pin_power", "surface_htc", "dt"}
 
-    def test_memo_distinguishes_the_two_powers(self) -> None:
-        """A sweep that changes only the HTC power must re-solve."""
+    def test_memo_distinguishes_the_coefficient(self) -> None:
+        """A sweep that changes only the film must re-solve."""
         component = FuelTemperature(
-            triga_pin(pin_count=1), power_key="pin_power",
-            htc_power_key="core_power", steady_state=True,
+            triga_pin(pin_count=1),
+            power_key="pin_power",
+            htc_key="surface_htc",
+            steady_state=True,
         )
-        first: dict = {"pin_power": 8.0e3, "core_power": 9.0e5}
-        second: dict = {"pin_power": 8.0e3, "core_power": 1.0e5}
+        first: dict = {"pin_power": 8.0e3, "surface_htc": 1437.0}
+        second: dict = {"pin_power": 8.0e3, "surface_htc": 800.0}
         component.execute(first)
         component.execute(second)
         assert second["fuel_temp"] != first["fuel_temp"]
 
-    def test_initialise_takes_the_surface_power(self) -> None:
+    def test_initialise_takes_the_coefficient(self) -> None:
         """Otherwise a member starts at the wrong temperature and the
         transient has to walk it back."""
         count, power = 114, 9.0e5
         shared = FuelTemperature(triga_pin()).initialise(power)
         member = FuelTemperature(
-            triga_pin(pin_count=1), power_key="pin_power",
-            htc_power_key="power",
-        ).initialise(power / count, power)
+            triga_pin(pin_count=1),
+            power_key="pin_power",
+            htc_key="surface_htc",
+        ).initialise(power / count, triga_surface_htc(power))
         assert member.profile == pytest.approx(shared.profile, rel=1e-12)
+
+
+class TestEnsembleThroughTheContext:
+    """The case the whole split exists for, wired up as a twin.
+
+    ``SurfaceHTC`` publishes the film once; every member of the ensemble
+    reads it straight from shared context, since only scattered keys vary.
+    No member is handed a core power, and none derives its own film.
+    """
+
+    COUNT, CORE = 114, 9.0e5
+
+    def _twin(self) -> Twin:
+        count, core = self.COUNT, self.CORE
+
+        class CorePower(Component):
+            """A flat power distribution, so the identity is checkable."""
+
+            name = "core_power"
+            requires: set = set()
+            provides = {"power", "pin_power"}
+
+            def execute(self, ctx) -> None:
+                ctx["power"] = core
+                ctx["pin_power"] = tuple([core / count] * count)
+
+        twin = Twin()
+        twin.add(CorePower())
+        twin.add(SurfaceHTC(triga_surface_htc))
+        twin.add(FuelTemperature(triga_pin(), steady_state=True))
+        twin.add(
+            Mapped(
+                lambda _index: FuelTemperature(
+                    triga_pin(pin_count=1),
+                    power_key="pin_power",
+                    htc_key="surface_htc",
+                    steady_state=True,
+                ),
+                count,
+                scatter={"pin_power": "pin_power"},
+                prefix="pin_",
+            )
+        )
+        return twin
+
+    def test_the_film_is_shared_not_scattered(self) -> None:
+        """One coefficient reaches 114 members without being scattered."""
+        ctx = self._twin().step({"dt": 0.1})
+        assert ctx["surface_htc"] == pytest.approx(
+            triga_surface_htc(self.CORE)
+        )
+
+    def test_a_flat_distribution_reproduces_the_averaged_pin(self) -> None:
+        """Every member must land on the averaged pin, not near it."""
+        ctx = self._twin().step({"dt": 0.1})
+        temps = ctx["pin_fuel_temp"]
+
+        assert len(temps) == self.COUNT
+        assert max(temps) - min(temps) == pytest.approx(0.0, abs=1e-12)
+        assert temps[0] == pytest.approx(ctx["fuel_temp"], rel=1e-12)
+
+    def test_the_published_wall_matches_too(self) -> None:
+        """The reduction that was wrong before this change."""
+        ctx = self._twin().step({"dt": 0.1})
+        assert ctx["pin_clad_surface_temp"][0] == pytest.approx(
+            ctx["clad_surface_temp"], rel=1e-12
+        )
 
 
 class TestPropertyRangeGuards:
@@ -1034,7 +1206,6 @@ class TestTwinIntegration:
 
     def test_couples_with_a_temperature_feedback(self) -> None:
         """The cycle the component exists to close."""
-        from dt_tools import Component
 
         class Feedback(Component):
             name = "feedback"
