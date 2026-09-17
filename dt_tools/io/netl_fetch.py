@@ -36,7 +36,11 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
 
-from dt_tools.io.sources import CsvSource, Source
+from dt_tools.io.netl_source import (
+    NETL_KEY_MAP,
+    TIME_COLUMN,
+    ChainedNETLSource,
+)
 
 __all__ = [
     "NETLStreamSource",
@@ -46,17 +50,6 @@ __all__ = [
 
 #: The digital twin site the data is served from.
 BASE_URL = "https://nuclear-twins.tacc.utexas.edu"
-
-#: The site's column names, in the notation the twin components use.
-NETL_KEY_MAP = {
-    "Tran": "TR",
-    "Shim1": "S1",
-    "Shim2": "S2",
-    "Reg": "RR",
-}
-
-#: The column holding the wall-clock stamp, which becomes elapsed seconds.
-TIME_COLUMN = "Timestamp"
 
 #: Put on the queue by the downloader once the last day has been handed over.
 _DONE = object()
@@ -320,56 +313,15 @@ class _DayPrefetcher:
                 self.release(item[1])
 
 
-class _NETLDayReader(CsvSource):
-    """One day's file, with its wall-clock stamp as elapsed seconds.
-
-    ``Timestamp`` arrives as ``2024-11-08 00:00:00.100``, which the base class
-    would carry through as a string and could not difference into a step size.
-    Converting it in :meth:`_next_row` puts a float in front of the base class
-    instead, so its forward-differenced ``dt`` works unchanged.
-
-    *epoch* is shared across the days of one range: elapsed seconds are
-    measured from the first row of the first day, so time runs continuously
-    through the whole range rather than restarting each midnight.
-
-    Args:
-        path: The day's CSV file.
-        epoch: A one-element list holding the range's first timestamp, or
-            None until the first row is read.
-        **kwargs: Passed to :class:`~dt_tools.io.sources.CsvSource`.
-    """
-
-    def __init__(
-        self, path: str | Path, epoch: list[datetime | None], **kwargs: Any
-    ) -> None:
-        # Before super().__init__, which reads the first row through the
-        # override below.
-        self._epoch = epoch
-        super().__init__(path, **kwargs)
-
-    def _next_row(self) -> dict[str, Any] | None:
-        """Read one row, with its timestamp as seconds since the epoch."""
-        row = super()._next_row()
-        if row is None:
-            return None
-
-        stamp = row.get(TIME_COLUMN)
-        if isinstance(stamp, str):
-            moment = datetime.fromisoformat(stamp)
-            if self._epoch[0] is None:
-                self._epoch[0] = moment
-            row[TIME_COLUMN] = (moment - self._epoch[0]).total_seconds()
-        return row
-
-
-class NETLStreamSource(Source):
+class NETLStreamSource(ChainedNETLSource):
     """Replays a date range of NETL data pulled from the DT website.
 
     Days are downloaded ahead of the reader and deleted as they are consumed,
-    so a range of any length costs ``(depth + 1) * 70 MB`` of disk and one
-    row of memory.  Rows are published exactly as
-    :class:`~dt_tools.io.sources.CsvSource` publishes them, with the site's
-    column names mapped to the twin's and ``dt`` derived from the timestamp.
+    so a range of any length costs ``(depth + 1) * 70 MB`` of disk and one row
+    of memory.  Rows are published as
+    :class:`~dt_tools.io.netl_source.NETLSource` publishes them, with the
+    site's column names mapped to the twin's and ``dt`` derived from the
+    timestamp.
 
     Example:
         >>> with NETLStreamSource("2024-11-08", "2024-11-22", depth=3) as src:
@@ -383,7 +335,8 @@ class NETLStreamSource(Source):
         directory: Where files land.  A temporary directory by default, which
             is removed on close.
         key_map: Column name to context key, merged over
-            :data:`NETL_KEY_MAP`.  Pass ``{}`` to keep the site's own names.
+            :data:`~dt_tools.io.netl_source.NETL_KEY_MAP`.  Pass ``{}`` to
+            keep the site's own names.
         dt_key: Context key the derived step size is published under.
         only_mapped: Publish only the columns named in *key_map*.
         skip_missing: Warn about dates the site lacks rather than raising.
@@ -409,6 +362,9 @@ class NETLStreamSource(Source):
         base_url: str = BASE_URL,
         timeout: float = 120.0,
     ) -> None:
+        super().__init__(
+            key_map=key_map, dt_key=dt_key, only_mapped=only_mapped
+        )
         self.days = _requested_days(
             start,
             end,
@@ -416,24 +372,12 @@ class NETLStreamSource(Source):
             timeout=timeout,
             skip_missing=skip_missing,
         )
-        self.key_map = {**NETL_KEY_MAP, **(key_map or {})}
 
         self._owns_directory = directory is None
         self._directory = Path(
             mkdtemp(prefix="netl-") if self._owns_directory else directory
         )
         self._directory.mkdir(parents=True, exist_ok=True)
-
-        self._reader_kwargs: dict[str, Any] = {
-            "key_map": self.key_map,
-            "time_column": TIME_COLUMN,
-            "dt_key": dt_key,
-            "only_mapped": only_mapped,
-        }
-        self._epoch: list[datetime | None] = [None]
-        self._reader: _NETLDayReader | None = None
-        self._path: Path | None = None
-        self._exhausted = False
 
         self._prefetcher = _DayPrefetcher(
             self.days,
@@ -443,54 +387,18 @@ class NETLStreamSource(Source):
             timeout=timeout,
         )
 
-    def _open_next_day(self) -> bool:
-        """Open the next downloaded day, if there is one.
-
-        Returns:
-            True if a day is now open, False once the range is finished.
-        """
+    def _next_file(self) -> Path | None:
+        """Wait for the next downloaded day."""
         handed = self._prefetcher.next_day()
-        if handed is None:
-            self._exhausted = True
-            return False
+        return None if handed is None else handed[1]
 
-        _, self._path = handed
-        self._reader = _NETLDayReader(
-            self._path, self._epoch, **self._reader_kwargs
-        )
-        return True
-
-    def _close_day(self) -> None:
-        """Close the open day and delete its file."""
-        if self._reader is not None:
-            self._reader.close()
-            self._reader = None
-        if self._path is not None:
-            self._prefetcher.release(self._path)
-            self._path = None
-
-    def read(self) -> dict[str, Any] | None:
-        """Return the next row's inputs, crossing into the next day as needed.
-
-        Returns:
-            The inputs, or None once the last day is exhausted.
-        """
-        while not self._exhausted:
-            if self._reader is None and not self._open_next_day():
-                return None
-
-            assert self._reader is not None
-            inputs = self._reader.read()
-            if inputs is not None:
-                return inputs
-
-            # The day ran out: drop it from disk and try the next one.
-            self._close_day()
-        return None
+    def _release(self, path: Path) -> None:
+        """Delete the day, freeing its place for the next download."""
+        self._prefetcher.release(path)
 
     def close(self) -> None:
         """Stop downloading and remove every file still on disk."""
-        self._close_day()
+        super().close()
         self._prefetcher.close()
         if self._owns_directory:
             shutil.rmtree(self._directory, ignore_errors=True)

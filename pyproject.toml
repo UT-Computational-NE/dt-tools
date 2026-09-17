@@ -39,6 +39,11 @@ hdf5 = [
     "numpy>=1.24",
     "h5py>=3.0",
 ]
+# The NETL sources stream with urllib and need nothing. pandas is only for
+# NETLSource.frame and iter_netl_days, which import it lazily.
+netl = [
+    "pandas>=2.0",
+]
 # Cross sections from a trained xs_tools model. Neither package is on PyPI;
 # xs_tools declares its own dependency on ml_tools the same way.
 xs = [
