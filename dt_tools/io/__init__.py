@@ -9,6 +9,7 @@ several times per step.
 ==========================  ==============================================
 :class:`Source`             Produces one step's inputs.
 :class:`CsvSource`          Replays a recorded run from a file.
+:class:`Averaged`           Any source, one window's mean at a time.
 :class:`Reporter`           Consumes one converged step.
 :class:`Reporters`          Several of them, as one.
 :class:`MemoryReporter`     Keeps them, for a short run or a test.
@@ -30,29 +31,22 @@ Example:
 from dt_tools.io.reporters import (
     CallbackReporter,
     MemoryReporter,
-    PanelSpec,
-    PlotReporter,
-    PlotSpec,
     Reporter,
     Reporters,
     Sampled,
-    SeriesSpec,
     SocketReporter,
 )
 from dt_tools.io.runner import run
-from dt_tools.io.sources import CsvSource, SocketSource, Source
+from dt_tools.io.sources import Averaged, CsvSource, SocketSource, Source
 
 __all__ = [
+    "Averaged",
     "CallbackReporter",
     "CsvSource",
     "MemoryReporter",
-    "PanelSpec",
-    "PlotReporter",
-    "PlotSpec",
     "Reporter",
     "Reporters",
     "Sampled",
-    "SeriesSpec",
     "SocketReporter",
     "SocketSource",
     "Source",
