@@ -17,8 +17,7 @@ Example:
     ...     run(twin, source, history)
 
 Standard library only: the transfer is :mod:`urllib.request`, so this module
-adds no dependency.  :func:`iter_netl_days` is the one exception and imports
-pandas lazily, for callers that want a day at a time as a frame.
+adds no dependency.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ import threading
 import urllib.error
 import urllib.request
 import warnings
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import mkdtemp
@@ -38,14 +37,12 @@ from typing import Any
 
 from dt_tools.io.netl_source import (
     NETL_KEY_MAP,
-    TIME_COLUMN,
     ChainedNETLSource,
 )
 
 __all__ = [
     "NETLStreamSource",
     "available_dates",
-    "iter_netl_days",
 ]
 
 #: The digital twin site the data is served from.
@@ -402,82 +399,3 @@ class NETLStreamSource(ChainedNETLSource):
         self._prefetcher.close()
         if self._owns_directory:
             shutil.rmtree(self._directory, ignore_errors=True)
-
-
-def iter_netl_days(
-    start: str | date | datetime,
-    end: str | date | datetime,
-    *,
-    depth: int = 2,
-    directory: str | Path | None = None,
-    skip_missing: bool = True,
-    base_url: str = BASE_URL,
-    timeout: float = 120.0,
-    **read_csv_kwargs: Any,
-) -> Iterator[tuple[date, "Any"]]:
-    """Yield one day at a time as a pandas frame, prefetching the next ones.
-
-    The same prefetch and delete as :class:`NETLStreamSource`, for work that
-    wants a whole day in hand rather than a row.  A day's file is deleted as
-    soon as it is parsed, so disk stays bounded even though the frame does
-    not: one day is roughly 90 MB in memory.
-
-    Example:
-        >>> for day, frame in iter_netl_days("2024-11-08", "2024-11-22"):
-        ...     print(day, frame["LinPower"].max())
-
-    Args:
-        start: First date, inclusive.
-        end: Last date, inclusive.
-        depth: How many downloaded days may wait on disk unread.
-        directory: Where files land.  A temporary directory by default.
-        skip_missing: Warn about dates the site lacks rather than raising.
-        base_url: The site to pull from.
-        timeout: Seconds to wait on the socket.
-        **read_csv_kwargs: Passed to :func:`pandas.read_csv`.
-
-    Yields:
-        The date and its frame, columns renamed by :data:`NETL_KEY_MAP` and
-        ``Timestamp`` given as seconds since the first row of the range.
-    """
-    try:
-        import pandas as pd
-    except ImportError as exc:  # pragma: no cover - depends on install
-        raise ImportError(
-            "iter_netl_days needs pandas. Install it with:  pip install dt_tools[netl]"
-        ) from exc
-
-    days = _requested_days(
-        start, end, base_url=base_url, timeout=timeout, skip_missing=skip_missing
-    )
-    owns_directory = directory is None
-    root = Path(mkdtemp(prefix="netl-") if owns_directory else directory)
-    root.mkdir(parents=True, exist_ok=True)
-
-    prefetcher = _DayPrefetcher(
-        days, root, depth=depth, base_url=base_url, timeout=timeout
-    )
-    epoch: datetime | None = None
-    try:
-        while True:
-            handed = prefetcher.next_day()
-            if handed is None:
-                return
-            day, path = handed
-            try:
-                frame = pd.read_csv(path, **read_csv_kwargs)
-            finally:
-                # Parsed or not, the file has served its purpose.
-                prefetcher.release(path)
-
-            if TIME_COLUMN in frame.columns and not frame.empty:
-                stamps = pd.to_datetime(frame[TIME_COLUMN])
-                if epoch is None:
-                    epoch = stamps.iloc[0]
-                frame[TIME_COLUMN] = (stamps - epoch).dt.total_seconds()
-
-            yield day, frame.rename(columns=NETL_KEY_MAP)
-    finally:
-        prefetcher.close()
-        if owns_directory:
-            shutil.rmtree(root, ignore_errors=True)

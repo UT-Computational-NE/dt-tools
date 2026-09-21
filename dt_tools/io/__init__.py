@@ -18,9 +18,8 @@ several times per step.
 :func:`run`                 The loop: poll, step, report.
 ==========================  ==============================================
 
-Everything here is standard library only at import time.  The NETL sources
-stream with :mod:`urllib`; pandas is imported lazily, and only by
-:meth:`NETLSource.frame` and :func:`~dt_tools.io.netl_fetch.iter_netl_days`.
+Everything here is standard library only; the NETL sources stream with
+:mod:`urllib`.
 :class:`~dt_tools.io.hdf5.Hdf5Reporter` needs ``h5py`` and is imported from
 its own module.
 
@@ -46,7 +45,6 @@ from dt_tools.io.reporters import (
 from dt_tools.io.netl_fetch import (
     NETLStreamSource,
     available_dates,
-    iter_netl_days,
 )
 from dt_tools.io.netl_source import NETL_KEY_MAP, NETLSource
 from dt_tools.io.runner import run
@@ -70,6 +68,5 @@ __all__ = [
     "SocketSource",
     "Source",
     "available_dates",
-    "iter_netl_days",
     "run",
 ]

@@ -14,8 +14,7 @@ Example:
     ...     for inputs in source:
     ...         twin.step(inputs)
 
-Standard library only at import time; :meth:`NETLSource.frame` imports pandas
-lazily, so pandas is needed only by callers that ask for a frame.
+Standard library only.
 """
 
 from __future__ import annotations
@@ -180,8 +179,7 @@ class NETLSource(ChainedNETLSource):
     Rows are published as :class:`~dt_tools.io.sources.CsvSource` publishes
     them -- one dict per row, with ``dt`` forward-differenced from the
     timestamp -- so the source can be iterated or handed to
-    :func:`~dt_tools.io.runner.run`.  Use :meth:`frame` for the whole run as a
-    pandas frame instead.
+    :func:`~dt_tools.io.runner.run`.
 
     Example:
         >>> with NETLSource("data/2024_11_*.csv") as source:
@@ -229,36 +227,3 @@ class NETLSource(ChainedNETLSource):
     def _next_file(self) -> Path | None:
         """The next configured file, or None once they are all read."""
         return next(self._remaining, None)
-
-    def frame(self, **read_csv_kwargs: Any) -> "Any":
-        """The whole run as a single pandas frame.
-
-        Every file is read and concatenated, so the run has to fit in memory:
-        a day of NETL data is roughly 864,000 rows.  For a long run, iterate
-        the source instead, or use
-        :func:`~dt_tools.io.netl_fetch.iter_netl_days`.
-
-        Args:
-            **read_csv_kwargs: Passed to :func:`pandas.read_csv`.
-
-        Returns:
-            The concatenated run, columns renamed by *key_map* and
-            ``Timestamp`` given as seconds since its first row.
-        """
-        try:
-            import pandas as pd
-        except ImportError as exc:  # pragma: no cover - depends on install
-            raise ImportError(
-                "NETLSource.frame needs pandas. Install it with:  pip install dt_tools[netl]"
-            ) from exc
-
-        data = pd.concat(
-            (pd.read_csv(path, **read_csv_kwargs) for path in self.files),
-            ignore_index=True,
-        )
-
-        if TIME_COLUMN in data.columns and not data.empty:
-            stamps = pd.to_datetime(data[TIME_COLUMN])
-            data[TIME_COLUMN] = (stamps - stamps.iloc[0]).dt.total_seconds()
-
-        return data.rename(columns=self.key_map)
