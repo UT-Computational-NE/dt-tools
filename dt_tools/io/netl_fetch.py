@@ -440,7 +440,12 @@ def iter_netl_days(
         The date and its frame, columns renamed by :data:`NETL_KEY_MAP` and
         ``Timestamp`` given as seconds since the first row of the range.
     """
-    import pandas as pd  # Lazy: the rest of this module needs no pandas.
+    try:
+        import pandas as pd
+    except ImportError as exc:  # pragma: no cover - depends on install
+        raise ImportError(
+            "iter_netl_days needs pandas. Install it with:  pip install dt_tools[netl]"
+        ) from exc
 
     days = _requested_days(
         start, end, base_url=base_url, timeout=timeout, skip_missing=skip_missing

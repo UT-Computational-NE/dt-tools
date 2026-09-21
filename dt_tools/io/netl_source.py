@@ -245,7 +245,12 @@ class NETLSource(ChainedNETLSource):
             The concatenated run, columns renamed by *key_map* and
             ``Timestamp`` given as seconds since its first row.
         """
-        import pandas as pd  # Lazy: iterating this source needs no pandas.
+        try:
+            import pandas as pd
+        except ImportError as exc:  # pragma: no cover - depends on install
+            raise ImportError(
+                "NETLSource.frame needs pandas. Install it with:  pip install dt_tools[netl]"
+            ) from exc
 
         data = pd.concat(
             (pd.read_csv(path, **read_csv_kwargs) for path in self.files),
