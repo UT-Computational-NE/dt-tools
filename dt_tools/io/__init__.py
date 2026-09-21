@@ -34,9 +34,13 @@ Example:
 from dt_tools.io.reporters import (
     CallbackReporter,
     MemoryReporter,
+    PanelSpec,
+    PlotReporter,
+    PlotSpec,
     Reporter,
     Reporters,
     Sampled,
+    SeriesSpec,
     SocketReporter,
 )
 from dt_tools.io.netl_fetch import (
@@ -55,9 +59,13 @@ __all__ = [
     "NETLSource",
     "NETLStreamSource",
     "NETL_KEY_MAP",
+    "PanelSpec",
+    "PlotReporter",
+    "PlotSpec",
     "Reporter",
     "Reporters",
     "Sampled",
+    "SeriesSpec",
     "SocketReporter",
     "SocketSource",
     "Source",

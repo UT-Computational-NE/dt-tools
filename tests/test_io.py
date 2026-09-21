@@ -13,8 +13,12 @@ from dt_tools.io import (
     CallbackReporter,
     CsvSource,
     MemoryReporter,
+    PanelSpec,
+    PlotReporter,
+    PlotSpec,
     Reporter,
     Reporters,
+    SeriesSpec,
     SocketReporter,
     SocketSource,
     run,
@@ -180,6 +184,46 @@ class TestCsvSource:
         """Enough to identify it in a traceback."""
         with CsvSource(plant_csv) as source:
             assert "plant.csv" in repr(source)
+
+
+class TestPlotReporter:
+    """A plot reporter should own its own history and render a spec."""
+
+    def test_it_keeps_its_own_memory_history(self) -> None:
+        """A plot reporter is self-contained and records every step it sees."""
+        panel = PanelSpec(
+            title="Power",
+            ylabel="power (kW)",
+            series=[SeriesSpec("power", "model", transform=lambda p: p / 1e3)],
+        )
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[panel]))
+
+        plotter.report({"dt": 1.0, "power": 1.0e3})
+        plotter.report({"dt": 2.0, "power": 2.0e3})
+
+        assert len(plotter.history) == 2
+        assert plotter.history.series("power") == [1.0e3, 2.0e3]
+
+    def test_it_renders_from_its_own_history(self, monkeypatch) -> None:
+        """The close hook should ask the reporter-owned renderer to draw it."""
+        calls = []
+
+        def fake_render(self):
+            calls.append((len(self.history.history), self.spec.file))
+
+        monkeypatch.setattr(PlotReporter, "_render", fake_render)
+
+        panel = PanelSpec(
+            title="Power",
+            ylabel="power (kW)",
+            series=[SeriesSpec("power", "model", transform=lambda p: p / 1e3)],
+        )
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[panel]))
+
+        plotter.report({"dt": 1.0, "power": 4.0e3})
+        plotter.close()
+
+        assert calls == [(1, "/tmp/plot.png")]
 
 
 class TestReporters:
