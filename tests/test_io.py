@@ -5,12 +5,12 @@ tested as such; the CSV source and the reporters are exercised end to end
 through a real twin.
 """
 
+from datetime import datetime
+
 import numpy as np
 import pytest
 
 from dt_tools import Component, Twin
-from datetime import datetime
-
 from dt_tools.io import (
     Averaged,
     CallbackReporter,
