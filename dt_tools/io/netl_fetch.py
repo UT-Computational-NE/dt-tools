@@ -35,10 +35,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
 
-from dt_tools.io.netl_source import (
-    NETL_KEY_MAP,
-    ChainedNETLSource,
-)
+from dt_tools.io.netl_source import ChainedNETLSource
 
 __all__ = [
     "NETLStreamSource",

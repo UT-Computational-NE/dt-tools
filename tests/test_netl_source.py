@@ -149,4 +149,4 @@ class TestConstructor:
     def test_the_constructor_does_not_take_them(self, run_files):
         """A CSV-reader option handed to the source is a mistake, and says so."""
         with pytest.raises(TypeError):
-            NETLSource(str(run_files / "*.csv"), usecols=["Timestamp"])
+            NETLSource(str(run_files / "*.csv"), usecols=["Timestamp"])  # pylint: disable=unexpected-keyword-arg
