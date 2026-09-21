@@ -277,6 +277,7 @@ class TestIterNetlDays:
 
     def test_time_is_elapsed_from_the_first_row_of_the_range(self, site):
         """The second day's stamps continue the first day's, in seconds."""
+        pytest.importorskip("pandas")
         days = list(iter_netl_days("2024-11-01", "2024-11-02", base_url=site))
 
         assert days[0][1]["Timestamp"].iloc[0] == pytest.approx(0.0)
