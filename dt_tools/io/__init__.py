@@ -9,6 +9,7 @@ several times per step.
 ==========================  ==============================================
 :class:`Source`             Produces one step's inputs.
 :class:`CsvSource`          Replays a recorded run from a file.
+:class:`Averaged`           Any source, one window's mean at a time.
 :class:`NETLSource`         Replays a NETL run spread over several files.
 :class:`NETLStreamSource`   Replays a NETL date range off the DT website.
 :class:`Reporter`           Consumes one converged step.
@@ -48,9 +49,10 @@ from dt_tools.io.netl_fetch import (
 )
 from dt_tools.io.netl_source import NETL_KEY_MAP, NETLSource
 from dt_tools.io.runner import run
-from dt_tools.io.sources import CsvSource, SocketSource, Source
+from dt_tools.io.sources import Averaged, CsvSource, SocketSource, Source
 
 __all__ = [
+    "Averaged",
     "CallbackReporter",
     "CsvSource",
     "MemoryReporter",

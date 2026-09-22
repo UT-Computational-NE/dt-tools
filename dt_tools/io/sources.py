@@ -9,12 +9,14 @@ size.  It is deliberately not a component -- see the module docstring of
 from __future__ import annotations
 
 import csv
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
-__all__ = ["CsvSource", "SocketSource", "Source"]
+__all__ = ["Averaged", "CsvSource", "SocketSource", "Source"]
 
 #: Fields past the end of the header. DictReader's default restkey is None,
 #: which would enter the context as a key; a sentinel makes the row detectable.
@@ -262,6 +264,155 @@ class CsvSource(Source):
     def __repr__(self) -> str:
         """Return a string representation."""
         return f"CsvSource({str(self.path)!r})"
+
+
+class Averaged(Source):
+    """A source read in windows, each published as one time-weighted mean.
+
+    A plant records at the rate its instruments run -- ten rows a second for
+    a console -- and a transient model steps at that rate.  A steady-state
+    model does not: a diffusion balance and a poison inventory are written
+    for conditions that hold over an hour, and stepping them ten times a
+    second states nothing the hour did not.  This wraps any source and
+    serves it an hour at a time.
+
+    Rows are pulled from the wrapped source until their step sizes add up
+    to *interval*, and one row is published in their place:
+
+    * ``dt`` is the span the rows covered.  It is at least *interval*, by
+      up to one of the wrapped source's steps.
+    * A key that every row in the window carries as a number is published
+      as its mean, weighted by each row's own ``dt``, so an uneven time
+      base is averaged correctly.
+    * Any other key -- a mode string, an operator's note, a key some rows
+      lack -- is published as the last value seen.  A window that ends in
+      ``PULSE`` says so.
+
+    The last window is published however short it is: a run that ends
+    twenty minutes into an hour still covers those twenty minutes.
+
+    Example:
+        >>> with Averaged(CsvSource("plant.csv", time_column="t"),
+        ...               interval=3600.0) as source:
+        ...     run(twin, source)
+
+    Args:
+        source: The source to read in windows.
+        interval: Model time per published step, s.
+        dt_key: Context key the wrapped source publishes its step size
+            under, and the one the span is published under.
+        spread_suffix: Also publish each averaged key's time-weighted
+            standard deviation over the window, under the key with this
+            suffix.  None publishes none.  A steady-state model can then
+            tell an hour that held from one that ramped.
+
+    Raises:
+        ValueError: If *interval* is not positive, or *spread_suffix* is
+            an empty string.
+    """
+
+    def __init__(
+        self,
+        source: Source,
+        *,
+        interval: float,
+        dt_key: str = "dt",
+        spread_suffix: str | None = None,
+    ) -> None:
+        if interval <= 0.0:
+            raise ValueError(f"interval must be > 0, got {interval}")
+        if spread_suffix is not None and not str(spread_suffix):
+            raise ValueError(
+                "spread_suffix must name a suffix, or be None to publish "
+                "no spread"
+            )
+        self.source = source
+        self.interval = float(interval)
+        self.dt_key = str(dt_key)
+        self.spread_suffix = (
+            None if spread_suffix is None else str(spread_suffix)
+        )
+
+    def read(self) -> dict[str, Any] | None:
+        """Return the next window's inputs, or None when the source is done.
+
+        Raises:
+            KeyError: If a row carries no step size.
+            ValueError: If a row's step size is not positive.
+        """
+        rows: list[Mapping[str, Any]] = []
+        span = 0.0
+        while span < self.interval:
+            row = self.source.read()
+            if row is None:
+                break
+            step = float(row[self.dt_key])
+            if step <= 0.0:
+                raise ValueError(
+                    f"{self!r}: {self.dt_key!r} must be > 0 to weight a "
+                    f"window, got {step}"
+                )
+            rows.append(row)
+            span += step
+        if not rows:
+            return None
+        return self._combine(rows, span)
+
+    def _combine(
+        self, rows: list[Mapping[str, Any]], span: float
+    ) -> dict[str, Any]:
+        """Fold one window's rows into the row to publish.
+
+        Args:
+            rows: The rows in the window, oldest first.
+            span: Their step sizes summed.
+
+        Returns:
+            The averaged row.
+        """
+        inputs: dict[str, Any] = {}
+        keys: dict[str, None] = {}
+        for row in rows:
+            for key in row:
+                keys.setdefault(key, None)
+        for key in keys:
+            if key == self.dt_key:
+                continue
+            if all(_is_number(row.get(key)) for row in rows):
+                weights = [float(row[self.dt_key]) for row in rows]
+                values = [float(row[key]) for row in rows]
+                mean = sum(w * v for w, v in zip(weights, values)) / span
+                inputs[key] = mean
+                if self.spread_suffix is not None:
+                    variance = sum(
+                        w * (v - mean) ** 2 for w, v in zip(weights, values)
+                    ) / span
+                    inputs[key + self.spread_suffix] = math.sqrt(
+                        max(variance, 0.0)
+                    )
+            else:
+                inputs[key] = next(
+                    row[key] for row in reversed(rows) if key in row
+                )
+        inputs[self.dt_key] = span
+        return inputs
+
+    def close(self) -> None:
+        """Close the wrapped source."""
+        self.source.close()
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        return f"Averaged({self.source!r}, interval={self.interval})"
+
+
+def _is_number(value: Any) -> bool:
+    """Whether *value* can be averaged: a real number, and not a bool.
+
+    A bool is a number to Python, but a mean of flags is a fraction of a
+    window rather than a flag, so it is carried through as the last value.
+    """
+    return isinstance(value, Real) and not isinstance(value, bool)
 
 
 class SocketSource(Source):

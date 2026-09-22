@@ -416,6 +416,17 @@ is registration order; one reporter failing does not stop the others receiving
 the step, and closing reaches every member. Reporters get a read-only view, so
 none can corrupt what the next one sees.
 
+`Averaged` wraps any source and serves it a window at a time: rows are
+pulled until their steps add up to the interval, numeric keys are published
+as their time-weighted mean, strings as the last value seen, and `dt` as the
+span. A plant records at 10 Hz; a steady-state model steps by the hour.
+
+```python
+with Averaged(CsvSource("plant.csv", time_column="t"), interval=3600.0,
+              spread_suffix="_spread") as src:
+    run(twin, src, history)          # power, and power_spread, once an hour
+```
+
 The CSV source and the plain reporters need only the standard library. The
 socket classes are deliberate placeholders: the wire format is not decided,
 and it determines the dependency as well as the framing.
