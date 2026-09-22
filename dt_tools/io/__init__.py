@@ -9,6 +9,8 @@ several times per step.
 ==========================  ==============================================
 :class:`Source`             Produces one step's inputs.
 :class:`CsvSource`          Replays a recorded run from a file.
+:class:`NETLSource`         Replays a NETL run spread over several files.
+:class:`NETLStreamSource`   Replays a NETL date range off the DT website.
 :class:`Reporter`           Consumes one converged step.
 :class:`Reporters`          Several of them, as one.
 :class:`MemoryReporter`     Keeps them, for a short run or a test.
@@ -16,7 +18,8 @@ several times per step.
 :func:`run`                 The loop: poll, step, report.
 ==========================  ==============================================
 
-Everything here is standard library only.
+Everything here is standard library only; the NETL sources stream with
+:mod:`urllib`.
 :class:`~dt_tools.io.hdf5.Hdf5Reporter` needs ``h5py`` and is imported from
 its own module.
 
@@ -39,6 +42,11 @@ from dt_tools.io.reporters import (
     SeriesSpec,
     SocketReporter,
 )
+from dt_tools.io.netl_fetch import (
+    NETLStreamSource,
+    available_dates,
+)
+from dt_tools.io.netl_source import NETL_KEY_MAP, NETLSource
 from dt_tools.io.runner import run
 from dt_tools.io.sources import CsvSource, SocketSource, Source
 
@@ -46,6 +54,9 @@ __all__ = [
     "CallbackReporter",
     "CsvSource",
     "MemoryReporter",
+    "NETLSource",
+    "NETLStreamSource",
+    "NETL_KEY_MAP",
     "PanelSpec",
     "PlotReporter",
     "PlotSpec",
@@ -56,5 +67,6 @@ __all__ = [
     "SocketReporter",
     "SocketSource",
     "Source",
+    "available_dates",
     "run",
 ]
