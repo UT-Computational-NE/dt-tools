@@ -30,12 +30,38 @@ def _drive(progress: ProgressReporter, steps: int, dt: float = 1.0) -> None:
 class TestCounting:
     """What the bar knows about where the run is."""
 
-    def test_counts_steps_and_model_time(self) -> None:
-        """Both totals are tracked whichever one the bar was given."""
+    def test_steps_are_always_counted(self) -> None:
+        """Whatever the bar counts against, it knows how far the loop got."""
         progress = ProgressReporter(stream=_Stream())
         _drive(progress, 10, dt=0.5)
         assert progress.steps == 10
-        assert progress.model_time == pytest.approx(5.0)
+
+    def test_model_time_is_summed_only_where_it_was_asked_for(self) -> None:
+        """Summing a key nobody reads is the one avoidable per-step cost.
+
+        A bar counting steps is not asked about model time, so it does not
+        touch the context at all.
+        """
+        timed = ProgressReporter(total_time=100.0, stream=_Stream())
+        _drive(timed, 10, dt=0.5)
+        assert timed.model_time == pytest.approx(5.0)
+        assert "of model time" in timed.line()
+
+        counted = ProgressReporter(total_steps=10, stream=_Stream())
+        _drive(counted, 10, dt=0.5)
+        assert counted.model_time == 0.0
+        assert "of model time" not in counted.line()
+
+    def test_the_context_is_untouched_when_counting_steps(self) -> None:
+        """Not even a lookup: the mapping is never indexed."""
+        class _Trap(dict):
+            def __getitem__(self, key):
+                raise AssertionError(f"read {key!r} while counting steps")
+
+        progress = ProgressReporter(total_steps=4, stream=_Stream())
+        for _ in range(4):
+            progress.report(_Trap())
+        assert progress.steps == 4
 
     def test_fraction_by_steps(self) -> None:
         """A step cap is counted in steps."""
@@ -72,10 +98,14 @@ class TestCounting:
         assert progress.fraction == 1.0
         assert "100.0%" in progress.line()
 
-    def test_a_missing_dt_is_not_fatal(self) -> None:
-        """A context without the step size still counts steps."""
-        progress = ProgressReporter(stream=_Stream())
-        progress.report({"power": 1.0})
+    @pytest.mark.parametrize("state", [{"power": 1.0}, {"dt": "n/a"}])
+    def test_an_unusable_step_size_is_not_fatal(self, state) -> None:
+        """A missing or non-numeric step size still counts the step.
+
+        A progress bar is the last thing that should end a long run.
+        """
+        progress = ProgressReporter(total_time=10.0, stream=_Stream())
+        progress.report(state)
         assert progress.steps == 1
         assert progress.model_time == 0.0
 
@@ -118,6 +148,8 @@ class TestRendering:
         assert _clock(45.0) == "45 s"
         assert _clock(600.0) == "10.0 min"
         assert _clock(7200.0) == "2.00 h"
+        # A run whose step size went non-finite still renders a line.
+        assert _clock(float("inf")) == "--"
 
     def test_countdown_grows_an_hour_field(self) -> None:
         """mm:ss under an hour, h:mm:ss over it, and -- when unknown."""

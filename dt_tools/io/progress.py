@@ -90,7 +90,9 @@ class ProgressReporter(Reporter):  # pylint: disable=too-many-instance-attribute
         total_steps: Steps the run will take, if known.
         total_time: Model time the run will cover, in the units *dt_key*
             carries, if known.  Mutually exclusive with *total_steps*.
-        dt_key: Context key holding the step size.
+        dt_key: Context key holding the step size.  Read only when
+            *total_time* was given, since that is the only thing model
+            time is needed for.
         describe: Called with each converged step to label the line -- the
             day being replayed, the case being swept.  Its value is shown
             as given; returning ``""`` shows nothing.  Called only when the
@@ -153,6 +155,12 @@ class ProgressReporter(Reporter):  # pylint: disable=too-many-instance-attribute
         self._time = 0.0
         self._label = ""
         self._closed = False
+        # Hot-path state, read and written on every step.  A countdown
+        # beats a modulo, and summing the step size is skipped outright
+        # where nothing asked for model time.
+        self._left = self._CHECK
+        self._timed = total_time is not None
+        self._period = interval if self._tty else quiet_interval
 
     # -- State --------------------------------------------------------
 
@@ -163,7 +171,12 @@ class ProgressReporter(Reporter):  # pylint: disable=too-many-instance-attribute
 
     @property
     def model_time(self) -> float:
-        """Model time reported so far, in the units ``dt_key`` carries."""
+        """Model time reported so far, in the units ``dt_key`` carries.
+
+        Zero unless ``total_time`` was given: a bar counting steps is not
+        asked about model time, and summing a key nobody reads is the one
+        avoidable cost on a path that runs on every step of the run.
+        """
         return self._time
 
     @property
@@ -204,7 +217,8 @@ class ProgressReporter(Reporter):  # pylint: disable=too-many-instance-attribute
             parts.append(f"[{self._bar(fraction)}] {100.0 * fraction:5.1f}%")
         if self._label:
             parts.append(self._label)
-        parts.append(f"{_clock(self._time)} of model time")
+        if self._timed:
+            parts.append(f"{_clock(self._time)} of model time")
         parts.append(f"{self._steps} steps")
         parts.append(f"{rate:.0f}/s")
         if fraction is not None:
@@ -225,17 +239,28 @@ class ProgressReporter(Reporter):  # pylint: disable=too-many-instance-attribute
     def report(self, state: Mapping[str, Any]) -> None:
         """Count a step, and redraw if enough wall time has passed.
 
+        Counting a step is an increment and a decrement; the step size is
+        summed only where a total in model time asked for it, and the clock
+        is read once every :data:`_CHECK` steps rather than on each one.
+        The whole path costs tens of nanoseconds against a step that costs
+        hundreds of microseconds.
+
         Args:
-            state: The converged context.  Only *dt_key* is read, plus
-                whatever *describe* looks at.
+            state: The converged context.  *dt_key* is read when counting
+                model time, plus whatever *describe* looks at.
         """
         self._steps += 1
-        self._time += float(state.get(self.dt_key, 0.0))
-        if self._steps % self._CHECK:
+        if self._timed:
+            try:
+                self._time += state[self.dt_key]
+            except (KeyError, TypeError):
+                pass
+        self._left -= 1
+        if self._left:
             return
+        self._left = self._CHECK
         wall = time.monotonic() - self._start
-        if wall - self._last < (self.interval if self._tty
-                                else self.quiet_interval):
+        if wall - self._last < self._period:
             return
         self._last = wall
         if self.describe is not None:
