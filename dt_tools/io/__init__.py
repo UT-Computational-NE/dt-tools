@@ -9,9 +9,9 @@ several times per step.
 ==========================  ==============================================
 :class:`Source`             Produces one step's inputs.
 :class:`CsvSource`          Replays a recorded run from a file.
+:class:`Averaged`           Any source, one window's mean at a time.
 :class:`NETLSource`         Replays a NETL run spread over several files.
 :class:`NETLStreamSource`   Replays a NETL date range off the DT website.
-:class:`Averaged`           Any source, one window's mean at a time.
 :class:`Reporter`           Consumes one converged step.
 :class:`Reporters`          Several of them, as one.
 :class:`MemoryReporter`     Keeps them, for a short run or a test.
