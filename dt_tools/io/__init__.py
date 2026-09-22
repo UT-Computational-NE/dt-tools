@@ -15,6 +15,7 @@ several times per step.
 :class:`Reporter`           Consumes one converged step.
 :class:`Reporters`          Several of them, as one.
 :class:`MemoryReporter`     Keeps them, for a short run or a test.
+:class:`ProgressReporter`   How far the run has got, on one line.
 :class:`CallbackReporter`   Hands each step to a function.
 :func:`run`                 The loop: poll, step, report.
 ==========================  ==============================================
@@ -48,6 +49,7 @@ from dt_tools.io.netl_fetch import (
     available_dates,
 )
 from dt_tools.io.netl_source import NETL_KEY_MAP, NETLSource
+from dt_tools.io.progress import ProgressReporter
 from dt_tools.io.runner import run
 from dt_tools.io.sources import Averaged, CsvSource, SocketSource, Source
 
@@ -61,6 +63,7 @@ __all__ = [
     "NETL_KEY_MAP",
     "PanelSpec",
     "PlotReporter",
+    "ProgressReporter",
     "PlotSpec",
     "Reporter",
     "Reporters",
