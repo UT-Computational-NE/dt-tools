@@ -97,7 +97,7 @@ class SurfaceHTC(Component):
         ctx[self.htc_key] = value
 
 
-class FuelTemperature(Component):
+class FuelTemperature(Component):  # pylint: disable=too-many-instance-attributes
     """Pin temperatures for the rest of the twin, from the power it sees.
 
     Publishes the reductions a reactor model actually consumes -- an
@@ -142,6 +142,11 @@ class FuelTemperature(Component):
             one pin in a model.
         profile_key: Publish the whole radial profile under this key as
             well.  None keeps it private.
+        coolant_key: Context key holding the bulk coolant temperature, K.
+            None keeps the pin's construction value.  Given, the profile is
+            solved against and its reductions read against that value each
+            step, so a pool that warms through a day is the sink the fuel
+            sees rather than the one it was built with.
 
     Raises:
         ValueError: If no layer of *pin* generates heat, so that there is no
@@ -158,6 +163,7 @@ class FuelTemperature(Component):
         dt_key: str = "dt",
         prefix: str = "",
         profile_key: str | None = None,
+        coolant_key: str | None = None,
     ) -> None:
         self.pin = pin
         self.steady_state = bool(steady_state)
@@ -166,8 +172,10 @@ class FuelTemperature(Component):
         self.dt_key = dt_key
         self.prefix = prefix
         self.profile_key = profile_key
+        self.coolant_key = coolant_key
         self._temperature = np.full(pin.cells, pin.coolant_temperature)
-        self._memo_key: tuple[float, float | None, float | None] | None = None
+        self._memo_key: tuple[float, float | None, float | None,
+                              float | None] | None = None
         self._memo: np.ndarray | None = None
 
         if not pin.heated_layer_names:
@@ -189,6 +197,8 @@ class FuelTemperature(Component):
         keys = {self.power_key}
         if self.htc_key is not None:
             keys.add(self.htc_key)
+        if self.coolant_key is not None:
+            keys.add(self.coolant_key)
         if not self.steady_state:
             keys.add(self.dt_key)
         return keys
@@ -216,33 +226,70 @@ class FuelTemperature(Component):
         Reads the committed profile without changing it, so a repeated
         sweep at the same power returns the same temperatures.
         """
-        temperature = self._solve(ctx)
+        # A trial solve.  A coupled group may hand this sweep a power its
+        # next sweep will retract, so the profile is published as it comes
+        # and judged only once the step has converged, in finalize_step.
+        temperature = self._solve(ctx, strict=False)
         self._publish(ctx, temperature)
 
     def finalize_step(self, ctx: Mapping[str, Any]) -> None:
-        """Commit the converged profile as the state for the next step."""
-        self._temperature = self._solve(ctx)
-        # Cleared so the next step cannot reuse this step's result even if
-        # the power and step size happen to repeat.
+        """Commit the converged profile as the state for the next step.
+
+        Raises:
+            ThermalConvergenceError: If the committed solve does not
+                converge.
+            ValueError: If the converged profile puts a property correlation
+                outside its valid range.  Both raised here and not in
+                :meth:`execute`, so that a trial iterate that strays or
+                stalls and is pulled back costs nothing, while a committed
+                profile that is outside the fit or unsettled is refused.
+        """
+        # Strict: the committed solve must converge and must lie inside the
+        # correlations' range.  The trial solves this step were neither.
+        self._memo_key = None
+        self._memo = None
+        temperature = self._solve(ctx, strict=True)
+        self._temperature = temperature
+        # Cleared again so the next step cannot reuse this one's result even
+        # if the power and step size happen to repeat.
         self._memo_key = None
         self._memo = None
 
     # -- Solving ------------------------------------------------------
 
-    def _solve(self, ctx: Mapping[str, Any]) -> np.ndarray:
-        """Solve, reusing the last identical call within this step."""
+    def _solve(self, ctx: Mapping[str, Any], *,
+               strict: bool = True) -> np.ndarray:
+        """Solve, reusing the last identical call within this step.
+
+        Args:
+            ctx: The context, for the power, the film and the step size.
+            strict: Passed to :meth:`FuelPin.solve`.  The memo does not key
+                on it: a converged profile is the same profile either way,
+                and an unconverged trial memoised non-strict is re-solved
+                strict at commit because finalize_step clears the memo
+                first.
+        """
         power = float(ctx[self.power_key])
         surface_htc = self._coefficient(ctx)
         dt = None if self.steady_state else float(ctx[self.dt_key])
-        key = (power, surface_htc, dt)
+        coolant = (None if self.coolant_key is None
+                   else float(ctx[self.coolant_key]))
+        if coolant is not None:
+            # The sink the profile is solved against and the reductions are
+            # read against.  Set before the solve and keyed into the memo,
+            # so a sweep at the same inputs is the same solve.
+            self.pin.coolant_temperature = coolant
+        key = (power, surface_htc, dt, coolant)
         if self._memo_key != key or self._memo is None:
             if self.steady_state:
                 result = self.pin.solve(
-                    power, guess=self._temperature, surface_htc=surface_htc
+                    power, guess=self._temperature, surface_htc=surface_htc,
+                    strict=strict,
                 )
             else:
                 result = self.pin.solve(
-                    power, self._temperature, dt, surface_htc=surface_htc
+                    power, self._temperature, dt, surface_htc=surface_htc,
+                    strict=strict,
                 )
             self._memo_key = key
             self._memo = result
