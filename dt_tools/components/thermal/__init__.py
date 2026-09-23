@@ -14,8 +14,9 @@ Three things make this worth solving rather than lumping:
   rises with power.
 * The clad is thin and has a much larger volumetric heat capacity than the
   fuel, so the two respond on different timescales.
-* The fuel's own gradient is large -- at 1 MW the centreline runs 82 K above
-  the fuel surface -- and the two numbers a model needs sit at opposite ends
+* The fuel's own gradient is large -- in the worked element below, at 1 MW
+  the centreline runs 82 K above the fuel surface -- and the two numbers a
+  model needs sit at opposite ends
   of it: the safety limit is on the centreline, the reactivity feedback on
   the volume average.  A single lumped temperature is neither.
 
@@ -30,21 +31,33 @@ Layout
 :class:`FuelTemperature`     The ``dt_tools`` component wrapping a pin.
 ===========================  ==================================================
 
-Everything has a TRIGA default, so a working pin is::
+Nothing here carries a reactor.  A pin is built from its own materials and
+radii::
 
-    from dt_tools.components import FuelTemperature, triga_pin
+    from dt_tools.components import FuelTemperature, FuelPin, Layer, Material
 
-    component = FuelTemperature(triga_pin()).initialise(power=1.0e5)
+    fuel = Material("fuel", conductivity=[18.0], heat_capacity=2.4e6)
+    clad = Material("clad", conductivity=[10.75, 0.013], heat_capacity=4.03e6)
+    pin = FuelPin([Layer(fuel, thickness=0.018, cells=10, generates_heat=True),
+                   Layer(clad, thickness=0.0005, cells=10)],
+                  length=0.381, coolant_temperature=293.15, surface_htc=800.0)
 
-and every property, radius, mesh density and correlation is replaceable.
+    component = FuelTemperature(pin).initialise(power=1.0e5)
+
+Every property, radius, mesh density and correlation is a constructor
+argument, because which values are right is a property of the reactor and
+not of this module.  A worked set for one -- the UT TRIGA element these
+tests are written against -- is in this repository's ``fixtures``
+package, which is not shipped.
 
 Temperatures are in **kelvin** throughout, and lengths in metres.
 
 Where the drop sits
 -------------------
 
-The fuel-to-coolant difference splits across four resistances in series.  For
-a TRIGA element:
+The fuel-to-coolant difference splits across four resistances in series.
+Worked for the UT TRIGA element in ``fixtures``, as an illustration of the
+ordering rather than as a property of this module:
 
 ======  =========  =====  =========  ======  ==========
 power   fuel cond  gap    clad cond  film    centreline
@@ -110,14 +123,6 @@ from dt_tools.components.thermal.properties import (
     Tabulated,
     as_property,
 )
-from dt_tools.components.thermal.triga import (
-    triga_clad,
-    triga_fuel,
-    triga_pin,
-    triga_surface_htc,
-    triga_zirconium,
-)
-
 __all__ = [
     "CONVERGENCE_FAILED_MESSAGE",
     "Function",
@@ -132,9 +137,4 @@ __all__ = [
     "Tabulated",
     "ThermalConvergenceError",
     "as_property",
-    "triga_clad",
-    "triga_fuel",
-    "triga_pin",
-    "triga_surface_htc",
-    "triga_zirconium",
 ]

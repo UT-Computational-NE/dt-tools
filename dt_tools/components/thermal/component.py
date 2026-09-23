@@ -44,8 +44,8 @@ class FuelTemperature(Component):
     memo miss merely costs a re-solve, it cannot give a wrong answer.
 
     Example:
-        >>> from dt_tools.components import FuelTemperature, triga_pin
-        >>> fuel = FuelTemperature(triga_pin()).initialise(power=1.0e5)
+        >>> from dt_tools.components import FuelTemperature
+        >>> fuel = FuelTemperature(pin).initialise(power=1.0e5)
         >>> twin.add(fuel)
 
     Args:

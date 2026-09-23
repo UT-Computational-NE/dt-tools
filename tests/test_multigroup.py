@@ -18,7 +18,8 @@ import numpy as np
 import pytest
 
 from dt_tools import Twin
-from dt_tools.components import FuelTemperature, triga_pin
+from dt_tools.components import FuelTemperature
+from fixtures.triga import triga_pin
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     DelayedNeutronData,

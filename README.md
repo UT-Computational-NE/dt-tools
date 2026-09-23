@@ -85,7 +85,7 @@ powers, one chain per core region — is that component many times, which
 otherwise means a copy per element to keep in step.
 
 ```python
-twin.add(Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1)), 114,
+twin.add(Mapped(lambda index: FuelTemperature(element(pin_count=1)), 114,
                 scatter={"power": "pin_power"}, prefix="pin_"))
 ```
 
