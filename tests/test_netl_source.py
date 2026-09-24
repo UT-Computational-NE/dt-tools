@@ -143,43 +143,10 @@ class TestRowStream:
         assert history.history[0]["power"] == pytest.approx(1000.0 * 480.0 * 0.1)
 
 
-class TestFrame:
-    """The whole run in one pandas frame."""
-
-    def test_concatenates_every_file(self, run_files):
-        """frame() is the bulk counterpart to iterating the source."""
-        pd = pytest.importorskip("pandas")
-
-        frame = NETLSource(str(run_files / "*.csv")).frame()
-
-        assert isinstance(frame, pd.DataFrame)
-        assert len(frame) == 3 * ROWS_PER_FILE
-        assert "TR" in frame.columns and "Tran" not in frame.columns
-
-    def test_time_is_elapsed_from_the_first_row(self, run_files):
-        """Timestamp becomes seconds, measured across the whole run."""
-        pytest.importorskip("pandas")
-
-        frame = NETLSource(str(run_files / "*.csv")).frame()
-
-        assert frame["Timestamp"].iloc[0] == pytest.approx(0.0)
-        # The second file starts a day after the first.
-        assert frame["Timestamp"].iloc[ROWS_PER_FILE] == pytest.approx(86400.0)
-
-    def test_takes_pandas_kwargs(self, run_files):
-        """read_csv options go to frame(), which is the one that reads.
-
-        They used to be forwarded to CsvSource.__init__, which rejects them.
-        """
-        pytest.importorskip("pandas")
-
-        frame = NETLSource(str(run_files / "*.csv")).frame(
-            usecols=["Timestamp", "LinPower"]
-        )
-
-        assert list(frame.columns) == ["Timestamp", "LinPower"]
+class TestConstructor:
+    """What the constructor refuses."""
 
     def test_the_constructor_does_not_take_them(self, run_files):
-        """Passing a pandas option to the source is a mistake, and says so."""
+        """A CSV-reader option handed to the source is a mistake, and says so."""
         with pytest.raises(TypeError):
-            NETLSource(str(run_files / "*.csv"), usecols=["Timestamp"])
+            NETLSource(str(run_files / "*.csv"), usecols=["Timestamp"])  # pylint: disable=unexpected-keyword-arg

@@ -13,11 +13,7 @@ from threading import Thread
 
 import pytest
 
-from dt_tools.io.netl_fetch import (
-    NETLStreamSource,
-    available_dates,
-    iter_netl_days,
-)
+from dt_tools.io.netl_fetch import NETLStreamSource, available_dates
 
 #: What the stand-in site holds.  A gap at the 3rd, as the real one has gaps.
 CALENDAR = {"2024": {"11": ["01", "02", "04"]}}
@@ -249,35 +245,3 @@ class TestDownloadFailure:
         finally:
             _Handler.fail_with = None
             source.close()
-
-
-class TestIterNetlDays:
-    """The day-at-a-time frame interface."""
-
-    def test_yields_a_frame_per_day(self, site, tmp_path):
-        """Each available day arrives as a renamed frame, and its file goes."""
-        pd = pytest.importorskip("pandas")
-
-        days = list(
-            iter_netl_days(
-                "2024-11-01", "2024-11-04", directory=tmp_path, base_url=site
-            )
-        )
-
-        assert [day for day, _ in days] == [
-            date(2024, 11, 1),
-            date(2024, 11, 2),
-            date(2024, 11, 4),
-        ]
-        first = days[0][1]
-        assert isinstance(first, pd.DataFrame)
-        assert "TR" in first.columns and "Tran" not in first.columns
-        assert len(first) == ROWS_PER_DAY
-        assert list(tmp_path.glob("*.csv")) == []
-
-    def test_time_is_elapsed_from_the_first_row_of_the_range(self, site):
-        """The second day's stamps continue the first day's, in seconds."""
-        days = list(iter_netl_days("2024-11-01", "2024-11-02", base_url=site))
-
-        assert days[0][1]["Timestamp"].iloc[0] == pytest.approx(0.0)
-        assert days[1][1]["Timestamp"].iloc[0] == pytest.approx(86400.0)
