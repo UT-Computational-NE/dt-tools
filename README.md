@@ -85,8 +85,11 @@ powers, one chain per core region — is that component many times, which
 otherwise means a copy per element to keep in step.
 
 ```python
-twin.add(Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1)), 114,
-                scatter={"power": "pin_power"}, prefix="pin_"))
+twin.add(Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1),
+                                              power_key="pin_element_power",
+                                              htc_power_key="power"),
+                114, scatter={"pin_element_power": "pin_power"},
+                prefix="pin_"))
 ```
 
 Each member is built by its own call to the factory and carries its own
@@ -103,6 +106,17 @@ where a distribution was meant is a mistake that cannot be seen in the
 output. The same translation applies to
 `finalizes_from`, so a chain that reads its flux at finalize can be scattered
 on it too.
+
+**Which power varies is a physics question, not a plumbing one.** A pin of an
+ensemble is heated by its own power, but it shares a coolant channel with
+every other element, so its surface correlation is a function of the core
+total. `FuelTemperature` takes the two separately — `power_key` for the
+fission source, `htc_power_key` for the correlation — and defaults the second
+to the first, which is right whenever the pin stands for the whole core. Point
+them at the same key for a member of an ensemble and each pin gets a channel
+to itself: on the TRIGA at 900 kW the ensemble then misses the averaged pin by
+about a kelvin, in the direction that hides peaking. Split correctly, the two
+agree to the last bit.
 
 **The prefix is what lets two fidelities coexist.** A core-average pin inside
 the feedback loop and a per-pin ensemble beside it both publish `fuel_temp`;

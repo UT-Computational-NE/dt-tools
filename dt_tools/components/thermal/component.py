@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Mapping
 
 from dt_tools.components.thermal.pin import FuelPin
@@ -17,7 +17,84 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
     ) from exc
 
 
-__all__ = ["FuelTemperature"]
+__all__ = ["FuelTemperature", "SurfaceHTC"]
+
+
+class SurfaceHTC(Component):
+    """The clad-surface heat transfer coefficient, as a context key.
+
+    On a TRIGA the film is set by natural circulation, and natural
+    circulation is driven by the *core* -- so the coefficient is a property
+    of the coolant channel, not of any one pin.  Deriving it here and
+    publishing it means a pin is handed the number rather than a power to
+    re-derive it from, which is the difference between an ensemble member
+    having its own film and sharing the core's.
+
+    It also makes the coefficient ordinary: reportable, plottable, and read
+    straight from shared context by every member of a
+    :class:`~dt_tools.core.adapters.Mapped` ensemble, since only scattered
+    keys vary.
+
+    Example:
+        >>> from dt_tools.components import SurfaceHTC, triga_surface_htc
+        >>> twin.add(SurfaceHTC(triga_surface_htc))
+
+    Args:
+        correlation: Callable of the total core power in W, returning the
+            coefficient in W/m^2/K.
+        power_key: Context key holding the total core power, W.
+        htc_key: Context key the coefficient is published under.
+
+    Raises:
+        TypeError: If *correlation* is not callable.
+    """
+
+    def __init__(
+        self,
+        correlation: Callable[[float], float],
+        *,
+        power_key: str = "power",
+        htc_key: str = "surface_htc",
+    ) -> None:
+        if not callable(correlation):
+            raise TypeError(
+                f"correlation must be callable, got {type(correlation).__name__}"
+            )
+        self.correlation = correlation
+        self.power_key = power_key
+        self.htc_key = htc_key
+
+    @property
+    def name(self) -> str:
+        """Named for the key it publishes, so two of them can coexist."""
+        return self.htc_key
+
+    @property
+    def requires(self) -> set[str]:
+        """The core power the correlation is evaluated at."""
+        return {self.power_key}
+
+    @property
+    def provides(self) -> set[str]:
+        """The coefficient."""
+        return {self.htc_key}
+
+    def execute(self, ctx: Any) -> None:
+        """Evaluate the correlation at this step's core power.
+
+        Raises:
+            ValueError: If the correlation returns a coefficient that is not
+                positive, which would make the film a source rather than a
+                sink.
+        """
+        power = float(ctx[self.power_key])
+        value = float(self.correlation(power))
+        if value <= 0:
+            raise ValueError(
+                f"{self.name} correlation returned {value} W/m^2/K at "
+                f"{power} W; it must be > 0"
+            )
+        ctx[self.htc_key] = value
 
 
 class FuelTemperature(Component):
@@ -52,7 +129,13 @@ class FuelTemperature(Component):
         pin: The meshed pin to solve.
         steady_state: Solve the steady problem each step instead of
             marching in time.
-        power_key: Context key holding the total power, W.
+        power_key: Context key holding the power heating this pin, W.
+        htc_key: Context key holding the clad-surface heat transfer
+            coefficient, W/m^2/K, as published by :class:`SurfaceHTC`.
+            None leaves the pin to resolve its own, which is right whenever
+            it stands for the whole core.  An ensemble scattered over
+            per-pin powers must set this: the pins share a coolant channel,
+            so the film is the core's, not each pin's.
         dt_key: Context key holding the step size, s.  Unused when
             *steady_state*.
         prefix: Prepended to every published key, to disambiguate more than
@@ -65,12 +148,13 @@ class FuelTemperature(Component):
             fuel temperature to report.
     """
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         pin: FuelPin,
         *,
         steady_state: bool = False,
         power_key: str = "power",
+        htc_key: str | None = None,
         dt_key: str = "dt",
         prefix: str = "",
         profile_key: str | None = None,
@@ -78,11 +162,12 @@ class FuelTemperature(Component):
         self.pin = pin
         self.steady_state = bool(steady_state)
         self.power_key = power_key
+        self.htc_key = htc_key
         self.dt_key = dt_key
         self.prefix = prefix
         self.profile_key = profile_key
         self._temperature = np.full(pin.cells, pin.coolant_temperature)
-        self._memo_key: tuple[float, float | None] | None = None
+        self._memo_key: tuple[float, float | None, float | None] | None = None
         self._memo: np.ndarray | None = None
 
         if not pin.heated_layer_names:
@@ -102,6 +187,8 @@ class FuelTemperature(Component):
     def requires(self) -> set[str]:
         """The power, and the step size unless solving steady state."""
         keys = {self.power_key}
+        if self.htc_key is not None:
+            keys.add(self.htc_key)
         if not self.steady_state:
             keys.add(self.dt_key)
         return keys
@@ -145,16 +232,30 @@ class FuelTemperature(Component):
     def _solve(self, ctx: Mapping[str, Any]) -> np.ndarray:
         """Solve, reusing the last identical call within this step."""
         power = float(ctx[self.power_key])
+        surface_htc = self._coefficient(ctx)
         dt = None if self.steady_state else float(ctx[self.dt_key])
-        key = (power, dt)
+        key = (power, surface_htc, dt)
         if self._memo_key != key or self._memo is None:
             if self.steady_state:
-                result = self.pin.solve(power, guess=self._temperature)
+                result = self.pin.solve(
+                    power, guess=self._temperature, surface_htc=surface_htc
+                )
             else:
-                result = self.pin.solve(power, self._temperature, dt)
+                result = self.pin.solve(
+                    power, self._temperature, dt, surface_htc=surface_htc
+                )
             self._memo_key = key
             self._memo = result
         return self._memo
+
+    def _coefficient(self, ctx: Mapping[str, Any]) -> float | None:
+        """This step's heat transfer coefficient.
+
+        None lets the pin resolve its own.
+        """
+        if self.htc_key is None:
+            return None
+        return float(ctx[self.htc_key])
 
     def _publish(self, ctx: Any, temperature: np.ndarray) -> None:
         """Write the reductions into the context."""
@@ -171,7 +272,9 @@ class FuelTemperature(Component):
             temperature, pin.layer_names[-1]
         )
         ctx[f"{self.prefix}clad_surface_temp"] = pin.wall_temperature(
-            temperature, float(ctx[self.power_key])
+            temperature,
+            float(ctx[self.power_key]),
+            surface_htc=self._coefficient(ctx),
         )
         if self.profile_key is not None:
             ctx[self.profile_key] = temperature.copy()
@@ -183,7 +286,9 @@ class FuelTemperature(Component):
         """A copy of the committed radial profile, K."""
         return self._temperature.copy()
 
-    def initialise(self, power: float) -> "FuelTemperature":
+    def initialise(
+        self, power: float, surface_htc: float | None = None
+    ) -> "FuelTemperature":
         """Commit the steady-state profile at *power*.
 
         A twin started from a uniform coolant temperature spends its first
@@ -193,11 +298,18 @@ class FuelTemperature(Component):
 
         Args:
             power: Total power to equilibrate against, W.
+            surface_htc: Clad-surface heat transfer coefficient, W/m^2/K.
+                None lets the pin resolve its own; a member of an ensemble
+                passes the core's, matching what its ``htc_key`` will carry.
+                Getting this wrong starts the pin at the wrong temperature
+                and the transient then has to walk it back.
 
         Returns:
             Self, for chaining.
         """
-        self._temperature = self.pin.solve(power, guess=self._temperature)
+        self._temperature = self.pin.solve(
+            power, guess=self._temperature, surface_htc=surface_htc
+        )
         self._memo_key = None
         self._memo = None
         return self
