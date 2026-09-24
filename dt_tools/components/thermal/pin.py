@@ -507,13 +507,13 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
     def _outer_conductance(self, k: np.ndarray, coefficient: float) -> float:
         """Clad-centre-to-coolant coefficient, W/m^2/K.
 
-        The film coefficient in series with the outer half-cell, for the
-        same reason the internal faces carry their half-cells: the cell
-        value sits at the cell centre, not on the wall.
+        The heat transfer coefficient in series with the outer half-cell,
+        for the same reason the internal faces carry their half-cells: the
+        cell value sits at the cell centre, not on the wall.
 
         Args:
             k: Conductivity per cell, W/m/K.
-            coefficient: The resolved film coefficient, W/m^2/K.
+            coefficient: The resolved heat transfer coefficient, W/m^2/K.
         """
         half_cell = self.width[-1] / (2.0 * k[-1])
         return 1.0 / (1.0 / coefficient + half_cell)
@@ -607,9 +607,9 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
                 A good guess mostly determines the sweep count.
             surface_htc: Clad-surface heat transfer coefficient, W/m^2/K.
                 Overrides the pin's own for this solve, which is how an
-                ensemble gives every member the same film: the pins share a
-                coolant channel, so natural circulation is set by the core
-                rather than by any one pin's power.
+                ensemble gives every member the same coefficient: the pins
+                share a coolant channel, so natural circulation is set by
+                the core rather than by any one pin's power.
                 :class:`~dt_tools.components.thermal.component.SurfaceHTC`
                 publishes it as a context key.
 
@@ -662,9 +662,9 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         else:
             temperature = np.full(self.cells, self.coolant_temperature)
 
-        # Resolved once rather than per sweep: the film does not depend on
-        # the profile, and re-deriving it each pass invites the two call
-        # sites to disagree.
+        # Resolved once rather than per sweep: the coefficient does not
+        # depend on the profile, and re-deriving it each pass invites the two
+        # call sites to disagree.
         coefficient = self._surface_coefficient(power, surface_htc=surface_htc)
 
         residual = np.inf
@@ -754,8 +754,8 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
 
         At steady state this must equal the pin's share of the power, which
         is the cheapest check that an assembled mesh conserves energy.  That
-        check only holds if the film here matches the one the profile was
-        solved with, so an ensemble member must be given the same
+        check only holds if the coefficient here matches the one the profile
+        was solved with, so an ensemble member must be given the same
         *surface_htc* its solve used.
 
         Args:
@@ -801,10 +801,10 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
             The wall temperature.
         """
         temperature = np.asarray(temperature, dtype=float).ravel()
-        film = self._surface_coefficient(power, surface_htc=surface_htc)
-        flow = self.surface_heat_flow(temperature, surface_htc=film)
+        htc = self._surface_coefficient(power, surface_htc=surface_htc)
+        flow = self.surface_heat_flow(temperature, surface_htc=htc)
         area = 2.0 * np.pi * self.outer_radius * self.length
-        return self.coolant_temperature + flow / (area * film)
+        return self.coolant_temperature + flow / (area * htc)
 
     def stored_energy(self, temperature: np.ndarray, *, nodes: int = 8) -> float:
         r"""Thermal energy in one pin above the coolant temperature, J.

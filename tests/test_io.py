@@ -10,13 +10,19 @@ import pytest
 
 from dt_tools import Component, Twin
 from dt_tools.io import (
+    Averaged,
     CallbackReporter,
     CsvSource,
     MemoryReporter,
+    PanelSpec,
+    PlotReporter,
+    PlotSpec,
     Reporter,
     Reporters,
+    SeriesSpec,
     SocketReporter,
     SocketSource,
+    Source,
     run,
 )
 
@@ -180,6 +186,191 @@ class TestCsvSource:
         """Enough to identify it in a traceback."""
         with CsvSource(plant_csv) as source:
             assert "plant.csv" in repr(source)
+
+
+class TestPlotReporter:
+    """A plot reporter should own its own history and render a spec."""
+
+    def test_it_keeps_its_own_memory_history(self) -> None:
+        """A plot reporter is self-contained and records every step it sees."""
+        panel = PanelSpec(
+            title="Power",
+            ylabel="power (kW)",
+            series=[SeriesSpec("power", "model", transform=lambda p: p / 1e3)],
+        )
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[panel]))
+
+        plotter.report({"dt": 1.0, "power": 1.0e3})
+        plotter.report({"dt": 2.0, "power": 2.0e3})
+
+        assert len(plotter.history) == 2
+        assert plotter.history.series("power") == [1.0e3, 2.0e3]
+
+    def test_it_renders_from_its_own_history(self, monkeypatch) -> None:
+        """The close hook should ask the reporter-owned renderer to draw it."""
+        calls = []
+
+        def fake_render(self):
+            calls.append((len(self.history.history), self.spec.file))
+
+        monkeypatch.setattr(PlotReporter, "_render", fake_render)
+
+        panel = PanelSpec(
+            title="Power",
+            ylabel="power (kW)",
+            series=[SeriesSpec("power", "model", transform=lambda p: p / 1e3)],
+        )
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[panel]))
+
+        plotter.report({"dt": 1.0, "power": 4.0e3})
+        plotter.close()
+
+        assert calls == [(1, "/tmp/plot.png")]
+
+
+class ListSource(Source):
+    """Serves the rows it was given, in order."""
+
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.closed = False
+
+    def read(self):
+        return self.rows.pop(0) if self.rows else None
+
+    def close(self):
+        self.closed = True
+
+
+class TestAveraged:
+    """A source read an interval at a time, and averaged over it."""
+
+    def test_windows_close_when_the_steps_add_up(self, plant_csv) -> None:
+        """Steps of 0.5, 0.5, 1.0, 1.0 at an interval of one make three windows."""
+        with Averaged(CsvSource(plant_csv, time_column="t"),
+                      interval=1.0) as source:
+            windows = list(source)
+        assert [w["dt"] for w in windows] == pytest.approx([1.0, 1.0, 1.0])
+        assert [w["TR"] for w in windows] == pytest.approx([480.5, 482.0, 483.0])
+
+    def test_the_mean_is_weighted_by_each_step(self, plant_csv) -> None:
+        """An uneven time base is averaged over time, not over rows."""
+        with Averaged(CsvSource(plant_csv, time_column="t"),
+                      interval=10.0) as source:
+            windows = list(source)
+        assert len(windows) == 1
+        window = windows[0]
+        assert window["dt"] == pytest.approx(3.0)
+        expected = (480.0 * 0.5 + 481.0 * 0.5 + 482.0 + 483.0) / 3.0
+        assert window["TR"] == pytest.approx(expected)
+        assert window["S1"] == pytest.approx(480.0)
+
+    def test_a_short_last_window_is_still_published(self) -> None:
+        """Twenty minutes into an hour is twenty minutes the model covers."""
+        rows = [{"x": 1.0, "dt": 1.0}, {"x": 3.0, "dt": 1.0},
+                {"x": 5.0, "dt": 0.5}]
+        source = Averaged(ListSource(rows), interval=2.0)
+        first = source.read()
+        last = source.read()
+        assert first == {"x": 2.0, "dt": 2.0}
+        assert last == {"x": 5.0, "dt": 0.5}
+        assert source.read() is None
+
+    def test_a_window_may_run_over_by_one_step(self) -> None:
+        """The row that crosses the interval is kept whole."""
+        rows = [{"x": 1.0, "dt": 0.6}, {"x": 2.0, "dt": 0.6},
+                {"x": 9.0, "dt": 0.6}]
+        source = Averaged(ListSource(rows), interval=1.0)
+        first = source.read()
+        assert first["dt"] == pytest.approx(1.2)
+        assert first["x"] == pytest.approx(1.5)
+        assert source.read() == {"x": 9.0, "dt": 0.6}
+
+    def test_non_numeric_keys_carry_the_last_value(self) -> None:
+        """A mode string cannot be averaged; the window ends in whatever it ends in."""
+        rows = [{"Mode": "STEADY", "flag": True, "dt": 1.0},
+                {"Mode": "PULSE", "flag": False, "dt": 1.0}]
+        window = Averaged(ListSource(rows), interval=2.0).read()
+        assert window["Mode"] == "PULSE"
+        assert window["flag"] is False
+
+    def test_a_key_some_rows_lack_carries_the_last_value(self) -> None:
+        """Averaging over the rows that have it would weight them wrongly."""
+        rows = [{"x": 1.0, "note": 7.0, "dt": 1.0}, {"x": 3.0, "dt": 1.0}]
+        window = Averaged(ListSource(rows), interval=2.0).read()
+        assert window["x"] == pytest.approx(2.0)
+        assert window["note"] == pytest.approx(7.0)
+
+    def test_the_spread_is_the_time_weighted_standard_deviation(self) -> None:
+        """Asked for, each averaged key gets its spread beside it."""
+        rows = [{"x": 0.0, "dt": 1.0}, {"x": 2.0, "dt": 3.0}]
+        window = Averaged(ListSource(rows), interval=4.0,
+                          spread_suffix="_spread").read()
+        mean = 1.5
+        variance = (1.0 * (0.0 - mean) ** 2 + 3.0 * (2.0 - mean) ** 2) / 4.0
+        assert window["x"] == pytest.approx(mean)
+        assert window["x_spread"] == pytest.approx(variance ** 0.5)
+        assert "dt_spread" not in window
+
+    def test_a_constant_has_no_spread(self) -> None:
+        """Round-off must not turn a constant into a negative variance."""
+        rows = [{"x": 0.1, "dt": 0.1}] * 30
+        window = Averaged(ListSource(rows), interval=3.0,
+                          spread_suffix="_spread").read()
+        assert window["x_spread"] == pytest.approx(0.0, abs=1e-12)
+
+    def test_the_dt_key_is_configurable(self) -> None:
+        """The wrapped source's step key is read, and the span goes back under it."""
+        rows = [{"x": 1.0, "step": 2.0}, {"x": 3.0, "step": 2.0}]
+        window = Averaged(ListSource(rows), interval=4.0, dt_key="step").read()
+        assert window == {"x": 2.0, "step": 4.0}
+
+    def test_a_row_without_a_step_is_rejected(self) -> None:
+        """There is nothing to weight it by."""
+        source = Averaged(ListSource([{"x": 1.0}]), interval=1.0)
+        with pytest.raises(KeyError):
+            source.read()
+
+    def test_a_non_positive_step_is_rejected(self) -> None:
+        """A zero weight would be silently dropped; a negative one is nonsense."""
+        source = Averaged(ListSource([{"x": 1.0, "dt": 0.0}]), interval=1.0)
+        with pytest.raises(ValueError, match="must be > 0"):
+            source.read()
+
+    def test_the_interval_must_be_positive(self) -> None:
+        """A window of no length is not a window."""
+        with pytest.raises(ValueError, match="interval must be > 0"):
+            Averaged(ListSource([]), interval=0.0)
+
+    def test_an_empty_suffix_is_rejected(self) -> None:
+        """It would publish the spread on top of the mean."""
+        with pytest.raises(ValueError, match="spread_suffix"):
+            Averaged(ListSource([]), interval=1.0, spread_suffix="")
+
+    def test_closing_reaches_the_wrapped_source(self) -> None:
+        """The window owns the source it was given."""
+        inner = ListSource([])
+        with Averaged(inner, interval=1.0):
+            pass
+        assert inner.closed
+
+    def test_repr_names_the_source_and_the_interval(self) -> None:
+        """Enough to tell two windows apart in a traceback."""
+        text = repr(Averaged(ListSource([]), interval=3600.0))
+        assert "Averaged(" in text and "3600.0" in text
+
+    def test_drives_a_twin_through_run(self, plant_csv) -> None:
+        """The averaged stream is an ordinary source to the loop."""
+        twin = Twin().add(Model())
+        history = MemoryReporter()
+        source = Averaged(
+            CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t"),
+            interval=10.0,
+        )
+        assert run(twin, source, history) == 1
+        state = history.history[0]
+        assert state["dt"] == pytest.approx(3.0)
+        assert state["power"] == pytest.approx(1000.0 * state["rod_TR"] * 3.0)
 
 
 class TestReporters:
@@ -521,8 +712,6 @@ class TestSocketStubs:
     def test_they_are_reporters_and_sources_by_type(self) -> None:
         """So the shape is fixed even though the body is not."""
         assert issubclass(SocketReporter, Reporter)
-        from dt_tools.io import Source  # pylint: disable=import-outside-toplevel
-
         assert issubclass(SocketSource, Source)
 
 

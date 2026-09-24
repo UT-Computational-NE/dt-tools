@@ -28,7 +28,7 @@ Layout
                              resistance.
 :class:`FuelPin`             Meshes that stack and solves it.
 :class:`FuelTemperature`     The ``dt_tools`` component wrapping a pin.
-:class:`SurfaceHTC`          The film coefficient, as a context key.
+:class:`SurfaceHTC`          The heat transfer coefficient, as a context key.
 ===========================  ==================================================
 
 Everything has a TRIGA default, so a working pin is::
