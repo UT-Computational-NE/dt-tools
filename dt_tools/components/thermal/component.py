@@ -249,7 +249,10 @@ class FuelTemperature(Component):
         return self._memo
 
     def _coefficient(self, ctx: Mapping[str, Any]) -> float | None:
-        """This step's film coefficient, or None to let the pin resolve it."""
+        """This step's heat transfer coefficient.
+
+        None lets the pin resolve its own.
+        """
         if self.htc_key is None:
             return None
         return float(ctx[self.htc_key])
