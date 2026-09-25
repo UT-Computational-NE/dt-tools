@@ -17,7 +17,9 @@ several times per step.
 :class:`MemoryReporter`     Keeps them, for a short run or a test.
 :class:`ProgressReporter`   How far the run has got, on one line.
 :class:`CallbackReporter`   Hands each step to a function.
+:class:`CsvReporter`        Writes them as rows of a CSV file.
 :func:`run`                 The loop: poll, step, report.
+:func:`pipe`                The same loop with no twin: poll, report.
 ==========================  ==============================================
 
 Everything here is standard library only; the NETL sources stream with
@@ -34,6 +36,7 @@ Example:
 
 from dt_tools.io.reporters import (
     CallbackReporter,
+    CsvReporter,
     MemoryReporter,
     PanelSpec,
     PlotReporter,
@@ -50,12 +53,13 @@ from dt_tools.io.netl_fetch import (
 )
 from dt_tools.io.netl_source import NETL_KEY_MAP, NETLSource
 from dt_tools.io.progress import ProgressReporter
-from dt_tools.io.runner import run
+from dt_tools.io.runner import pipe, run
 from dt_tools.io.sources import Averaged, CsvSource, SocketSource, Source
 
 __all__ = [
     "Averaged",
     "CallbackReporter",
+    "CsvReporter",
     "CsvSource",
     "MemoryReporter",
     "NETLSource",
@@ -73,5 +77,6 @@ __all__ = [
     "SocketSource",
     "Source",
     "available_dates",
+    "pipe",
     "run",
 ]

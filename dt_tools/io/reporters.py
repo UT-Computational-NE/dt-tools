@@ -17,10 +17,12 @@ rarely wants all of them.
 
 from __future__ import annotations
 
+import csv
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ from dt_tools.core.rates import Ran, Rate
 
 __all__ = [
     "CallbackReporter",
+    "CsvReporter",
     "MemoryReporter",
     "PanelSpec",
     "PlotReporter",
@@ -465,6 +468,135 @@ class SocketReporter(Reporter):
     ) -> None:  # pragma: no cover - unreachable
         """Unreachable: construction always raises."""
         raise NotImplementedError
+
+
+class CsvReporter(Reporter):
+    """Writes each reported step as one row of a CSV file.
+
+    The header is fixed by the first step: its keys, in order, or *keys* if
+    given.  A later step writes only those columns, blank where it lacks
+    one.  Numbers are written at ten significant figures, strings as they
+    are; a value that is neither -- an array, a mapping -- is refused at
+    the first step, because a CSV row is a line of scalars.
+
+    With a *clock*, a wall-clock column is written first: the moment each
+    step began, accumulated from the step size under *dt_key*.  That is
+    what turns a stream that carries ``dt`` back into a file a timestamped
+    reader can open, and it drops ``dt`` itself, since the stamps now
+    carry it.
+
+    Example:
+        >>> with CsvReporter("hourly.csv", clock=datetime(2026, 1, 1)) as out:
+        ...     pipe(Averaged(source, interval=3600.0), out)
+
+    Args:
+        path: The file to write.  Created or truncated at construction.
+        keys: The columns, in order.  None takes the first step's keys.
+        clock: Wall-clock moment the first step begins at, or None for no
+            time column.
+        time_key: Name of the wall-clock column.
+        dt_key: Key holding each step's duration, s, which the clock
+            advances by.
+        precision: Significant figures for a number.
+
+    Raises:
+        ValueError: If *precision* is not positive.
+    """
+
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        path: str | Path,
+        *,
+        keys: Iterable[str] | None = None,
+        clock: datetime | None = None,
+        time_key: str = "Timestamp",
+        dt_key: str = "dt",
+        precision: int = 10,
+    ) -> None:
+        if precision < 1:
+            raise ValueError(f"precision must be >= 1, got {precision}")
+        self.path = Path(path)
+        self.keys: tuple[str, ...] | None = (
+            None if keys is None else tuple(str(key) for key in keys)
+        )
+        self.clock = clock
+        self.time_key = str(time_key)
+        self.dt_key = str(dt_key)
+        self.precision = int(precision)
+        self._rows = 0
+        # Held open for the life of the reporter; a `with` would shut it
+        # before the first report.
+        self._handle = self.path.open(  # pylint: disable=consider-using-with
+            "w", newline="", encoding="utf-8"
+        )
+        self._writer = csv.writer(self._handle)
+
+    @property
+    def rows(self) -> int:
+        """How many steps have been written."""
+        return self._rows
+
+    def _header(self, state: Mapping[str, Any]) -> tuple[str, ...]:
+        """Fix the columns from the first step.
+
+        Raises:
+            ValueError: If a column's value is not a scalar.
+        """
+        keys = tuple(state) if self.keys is None else self.keys
+        if self.clock is not None:
+            keys = tuple(key for key in keys if key != self.dt_key)
+        for key in keys:
+            if key in state and not _is_scalar(state[key]):
+                raise ValueError(
+                    f"CsvReporter writes scalars, and {key!r} is a "
+                    f"{type(state[key]).__name__}; leave it out with keys="
+                )
+        return keys
+
+    def _cell(self, value: Any) -> str:
+        """One value, as text."""
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return str(value)
+        if isinstance(value, (int, float)):
+            return f"{value:.{self.precision}g}"
+        return str(value)
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Write one row, fixing the header on the first.
+
+        Raises:
+            KeyError: If a clock was asked for and the step carries no
+                *dt_key* to advance it by.
+            ValueError: If a first-step value is not a scalar.
+        """
+        if self.keys is None or self._rows == 0:
+            self.keys = self._header(state)
+            head = list(self.keys)
+            if self.clock is not None:
+                head.insert(0, self.time_key)
+            self._writer.writerow(head)
+        row = [self._cell(state.get(key)) for key in self.keys]
+        if self.clock is not None:
+            row.insert(0, self.clock.isoformat(sep=" ", timespec="milliseconds"))
+            self.clock = self.clock + timedelta(seconds=float(state[self.dt_key]))
+        self._writer.writerow(row)
+        self._rows += 1
+
+    def close(self) -> None:
+        """Flush and close the file."""
+        if not self._handle.closed:
+            self._handle.close()
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        return f"CsvReporter({str(self.path)!r}, rows={self._rows})"
+
+
+def _is_scalar(value: Any) -> bool:
+    """Whether *value* fits in one CSV cell."""
+    return value is None or isinstance(value, (str, bytes, int, float, bool))
 
 
 class Sampled(Reporter):

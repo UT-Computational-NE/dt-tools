@@ -5,6 +5,8 @@ tested as such; the CSV source and the reporters are exercised end to end
 through a real twin.
 """
 
+from datetime import datetime
+
 import numpy as np
 import pytest
 
@@ -12,6 +14,7 @@ from dt_tools import Component, Twin
 from dt_tools.io import (
     Averaged,
     CallbackReporter,
+    CsvReporter,
     CsvSource,
     MemoryReporter,
     PanelSpec,
@@ -23,6 +26,7 @@ from dt_tools.io import (
     SocketReporter,
     SocketSource,
     Source,
+    pipe,
     run,
 )
 
@@ -371,6 +375,112 @@ class TestAveraged:
         state = history.history[0]
         assert state["dt"] == pytest.approx(3.0)
         assert state["power"] == pytest.approx(1000.0 * state["rod_TR"] * 3.0)
+
+
+class TestCsvReporter:
+    """Steps as rows of a file."""
+
+    def test_the_first_step_fixes_the_header(self, tmp_path) -> None:
+        """Its keys, in order; later steps write only those."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path) as out:
+            out.report({"power": 1.5, "rod": 480.0})
+            out.report({"rod": 481.0, "power": 2.5, "extra": 9.0})
+            out.report({"power": 3.5})
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert lines == ["power,rod", "1.5,480", "2.5,481", "3.5,"]
+
+    def test_keys_choose_and_order_the_columns(self, tmp_path) -> None:
+        """Given, the header is exactly those."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path, keys=["rod", "power"]) as out:
+            out.report({"power": 1.0, "rod": 2.0, "noise": 3.0})
+        assert path.read_text(encoding="utf-8").splitlines() == ["rod,power", "2,1"]
+
+    def test_a_clock_writes_the_step_start_and_drops_dt(self, tmp_path) -> None:
+        """Wall clock first, advanced by each step's dt, which the stamps replace."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path, clock=datetime(2026, 1, 1)) as out:
+            out.report({"dt": 1800.0, "power": 1.0})
+            out.report({"dt": 1800.0, "power": 2.0})
+            out.report({"dt": 0.25, "power": 3.0})
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "Timestamp,power"
+        assert lines[1] == "2026-01-01 00:00:00.000,1"
+        assert lines[2] == "2026-01-01 00:30:00.000,2"
+        assert lines[3] == "2026-01-01 01:00:00.000,3"
+
+    def test_a_clock_needs_a_step_size(self, tmp_path) -> None:
+        """Nothing to advance by is an error, not a stamp that stands still."""
+        with CsvReporter(tmp_path / "out.csv", clock=datetime(2026, 1, 1)) as out:
+            with pytest.raises(KeyError):
+                out.report({"power": 1.0})
+
+    def test_a_non_scalar_is_refused_at_the_first_step(self, tmp_path) -> None:
+        """A CSV row is a line of scalars."""
+        with CsvReporter(tmp_path / "out.csv") as out:
+            with pytest.raises(ValueError, match="scalars"):
+                out.report({"flux": np.zeros(3)})
+
+    def test_strings_and_flags_pass_through(self, tmp_path) -> None:
+        """A mode string is written as it is, a bool as True or False."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path) as out:
+            out.report({"Mode": "PULSE", "ok": True, "gone": None})
+        assert path.read_text(encoding="utf-8").splitlines()[1] == "PULSE,True,"
+
+    def test_precision_is_significant_figures(self, tmp_path) -> None:
+        """Ten by default, and adjustable."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path, precision=3) as out:
+            out.report({"x": 1234.5678})
+        assert path.read_text(encoding="utf-8").splitlines()[1] == "1.23e+03"
+        with pytest.raises(ValueError, match="precision"):
+            CsvReporter(tmp_path / "other.csv", precision=0)
+
+    def test_rows_and_repr_and_idempotent_close(self, tmp_path) -> None:
+        """Bookkeeping."""
+        out = CsvReporter(tmp_path / "out.csv")
+        out.report({"x": 1.0})
+        assert out.rows == 1
+        assert "rows=1" in repr(out)
+        out.close()
+        out.close()
+
+
+class TestPipe:
+    """The loop with no twin in it."""
+
+    def test_hands_every_row_to_the_reporters(self, plant_csv) -> None:
+        """Rows arrive as they were read, no step in between."""
+        history = MemoryReporter()
+        taken = pipe(CsvSource(plant_csv, time_column="t"), history)
+        assert taken == 4
+        assert history.history[0]["TR"] == pytest.approx(480.0)
+        assert history.history[0]["dt"] == pytest.approx(0.5)
+
+    def test_steps_stops_early_and_close_false_keeps_the_source(self, plant_csv) -> None:
+        """Two rows, then the rest are still there."""
+        source = CsvSource(plant_csv, time_column="t")
+        history = MemoryReporter()
+        assert pipe(source, history, steps=2, close=False) == 2
+        assert source.read() is not None
+        source.close()
+
+    def test_averaging_into_a_file_is_one_line(self, plant_csv, tmp_path) -> None:
+        """The composition the command in average_csv is built from."""
+        out = tmp_path / "coarse.csv"
+        with CsvReporter(out, clock=datetime(2026, 1, 1)) as coarse:
+            pipe(Averaged(CsvSource(plant_csv, time_column="t"), interval=10.0),
+                 coarse)
+        lines = out.read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "Timestamp,TR,S1,Power"
+        assert lines[1].startswith("2026-01-01 00:00:00.000,481.8333333,480,")
+
+    def test_a_non_reporter_is_rejected(self, plant_csv) -> None:
+        """Same check as run."""
+        with pytest.raises(TypeError):
+            pipe(CsvSource(plant_csv), [object()])
 
 
 class TestReporters:

@@ -441,6 +441,15 @@ with Averaged(CsvSource("plant.csv", time_column="t"), interval=3600.0,
     run(twin, src, history)          # power, and power_spread, once an hour
 ```
 
+`pipe` is the same loop with no twin in it, and `CsvReporter` writes each
+row as a line of a CSV file, with a wall-clock column accumulated from `dt`
+if given a start. Together they turn a 10 Hz recording into one a model can
+step through by the half hour, once, in the site's own format:
+
+```bash
+python -m dt_tools.io.average_csv --start 01/01/2026 --end 09/19/2026 --interval 30m
+```
+
 The CSV source and the plain reporters need only the standard library. The
 socket classes are deliberate placeholders: the wire format is not decided,
 and it determines the dependency as well as the framing.
