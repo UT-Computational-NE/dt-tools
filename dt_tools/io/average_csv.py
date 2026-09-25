@@ -31,18 +31,14 @@ from datetime import date, datetime
 from pathlib import Path
 
 from dt_tools.io.netl_fetch import NETLStreamSource
-from dt_tools.io.netl_source import NETL_KEY_MAP, NETLSource
+from dt_tools.io.netl_source import NETLSource
 from dt_tools.io.reporters import CsvReporter
 from dt_tools.io.runner import pipe
 from dt_tools.io.sources import Averaged, Source
 
-__all__ = ["SITE_NAMES", "main", "parse_date", "parse_interval"]
+__all__ = ["main", "parse_date", "parse_interval"]
 
 _UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
-
-#: The readers rename the site's rod columns for a twin; mapping each to
-#: itself keeps them, so the file written is in the site's own format.
-SITE_NAMES = {column: column for column in NETL_KEY_MAP}
 
 
 def parse_interval(text: str) -> float:
@@ -103,9 +99,9 @@ def _default_out(start: date, end: date, interval: float) -> Path:
 def _source(args: argparse.Namespace) -> Source:
     """The raw stream: local files if named, the website otherwise."""
     if args.files:
-        return NETLSource(args.files, key_map=SITE_NAMES)
+        return NETLSource(args.files, key_map={})
     return NETLStreamSource(
-        args.start, args.end, key_map=SITE_NAMES, depth=args.depth
+        args.start, args.end, key_map={}, depth=args.depth
     )
 
 

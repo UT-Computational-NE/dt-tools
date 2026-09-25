@@ -6,7 +6,6 @@ import pytest
 
 from dt_tools.io import NETLSource
 from dt_tools.io.average_csv import (
-    SITE_NAMES,
     _default_out,
     main,
     parse_date,
@@ -123,8 +122,3 @@ class TestMain:
         with pytest.raises(SystemExit):
             main(["--files", str(tmp_path / "*.csv"), "--start", "2026-03-02",
                   "--end", "2026-03-01"])
-
-    def test_site_names_map_each_rod_to_itself(self) -> None:
-        """So the reader's rename is undone."""
-        assert SITE_NAMES == {"Tran": "Tran", "Shim1": "Shim1",
-                              "Shim2": "Shim2", "Reg": "Reg"}
