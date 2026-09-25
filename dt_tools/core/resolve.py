@@ -194,6 +194,20 @@ class DivergenceError(ConvergenceError):
     outcome = "diverged after"
 
 
+@dataclass
+class NonFiniteError(ConvergenceError):
+    """Raised when a coupled group produces a NaN or an infinity.
+
+    More sweeps cannot fix it, and the convergence test cannot judge it:
+    a non-finite value compares false against everything, so leaving it to
+    the iteration would report the group converged or not depending on the
+    order its keys happen to be visited in.  Caught by
+    ``except ConvergenceError`` like any other, since it is one.
+    """
+
+    outcome = "produced a non-finite value after"
+
+
 # ---------------------------------------------------------------------------
 # CoupledGroup
 # ---------------------------------------------------------------------------
