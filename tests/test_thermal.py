@@ -794,8 +794,8 @@ class TestSurfaceCoefficientComponent:
         )
         assert component.requires == {"pin_power", "surface_htc", "dt"}
 
-    def test_memo_distinguishes_the_coefficient(self) -> None:
-        """A sweep that changes only the film must re-solve."""
+    def test_the_cache_distinguishes_the_coefficient(self) -> None:
+        """A sweep that changes only the coefficient must re-solve."""
         component = FuelTemperature(
             triga_pin(pin_count=1),
             power_key="pin_power",

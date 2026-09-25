@@ -116,9 +116,10 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
     ``execute`` solves from the *committed* profile and writes its outputs
     without touching that profile, so repeating a Gauss-Seidel sweep at the
     same power gives the same answer; ``finalize_step`` commits.  The solve
-    is memoised on the power and step size it was called with, so the
-    commit reuses the last sweep's work rather than repeating it -- and a
-    memo miss merely costs a re-solve, it cannot give a wrong answer.
+    is cached on the inputs it was called with -- the power, the surface
+    coefficient, the step size and the coolant temperature -- so the commit
+    reuses the last sweep's work rather than repeating it, and a cache miss
+    merely costs a re-solve rather than giving a wrong answer.
 
     Example:
         >>> from dt_tools.components import FuelTemperature, triga_pin
@@ -174,9 +175,9 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         self.profile_key = profile_key
         self.coolant_key = coolant_key
         self._temperature = np.full(pin.cells, pin.coolant_temperature)
-        self._memo_key: tuple[float, float | None, float | None,
-                              float | None] | None = None
-        self._memo: np.ndarray | None = None
+        self._cache_key: tuple[float, float | None, float | None,
+                               float | None] | None = None
+        self._cache: np.ndarray | None = None
 
         if not pin.heated_layer_names:
             raise ValueError(
@@ -246,14 +247,15 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         """
         # Strict: the committed solve must converge and must lie inside the
         # correlations' range.  The trial solves this step were neither.
-        self._memo_key = None
-        self._memo = None
+        self._cache_key = None
+        self._cache = None
         temperature = self._solve(ctx, strict=True)
         self._temperature = temperature
-        # Cleared again so the next step cannot reuse this one's result even
-        # if the power and step size happen to repeat.
-        self._memo_key = None
-        self._memo = None
+        # Cleared again so the next step cannot reuse this one's result
+        # even if its inputs happen to repeat: the committed profile has
+        # moved, and it is not part of the key.
+        self._cache_key = None
+        self._cache = None
 
     # -- Solving ------------------------------------------------------
 
@@ -262,11 +264,12 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         """Solve, reusing the last identical call within this step.
 
         Args:
-            ctx: The context, for the power, the film and the step size.
-            strict: Passed to :meth:`FuelPin.solve`.  The memo does not key
-                on it: a converged profile is the same profile either way,
-                and an unconverged trial memoised non-strict is re-solved
-                strict at commit because finalize_step clears the memo
+            ctx: The context, for the power, the coefficient, the step
+                size and the coolant temperature.
+            strict: Passed to :meth:`FuelPin.solve`.  The cache does not
+                key on it: a converged profile is the same profile either
+                way, and an unconverged trial cached non-strict is re-solved
+                strict at commit because finalize_step clears the cache
                 first.
         """
         power = float(ctx[self.power_key])
@@ -276,11 +279,11 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
                    else float(ctx[self.coolant_key]))
         if coolant is not None:
             # The sink the profile is solved against and the reductions are
-            # read against.  Set before the solve and keyed into the memo,
-            # so a sweep at the same inputs is the same solve.
+            # read against.  Set before the solve and part of the cache
+            # key, so a sweep at the same inputs is the same solve.
             self.pin.coolant_temperature = coolant
         key = (power, surface_htc, dt, coolant)
-        if self._memo_key != key or self._memo is None:
+        if self._cache_key != key or self._cache is None:
             if self.steady_state:
                 result = self.pin.solve(
                     power, guess=self._temperature, surface_htc=surface_htc,
@@ -291,9 +294,9 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
                     power, self._temperature, dt, surface_htc=surface_htc,
                     strict=strict,
                 )
-            self._memo_key = key
-            self._memo = result
-        return self._memo
+            self._cache_key = key
+            self._cache = result
+        return self._cache
 
     def _coefficient(self, ctx: Mapping[str, Any]) -> float | None:
         """This step's heat transfer coefficient.
@@ -357,8 +360,8 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         self._temperature = self.pin.solve(
             power, guess=self._temperature, surface_htc=surface_htc
         )
-        self._memo_key = None
-        self._memo = None
+        self._cache_key = None
+        self._cache = None
         return self
 
     def set_profile(self, temperature: Sequence[float]) -> "FuelTemperature":
@@ -380,6 +383,6 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
                 f"{self.pin.cells} cells"
             )
         self._temperature = values.copy()
-        self._memo_key = None
-        self._memo = None
+        self._cache_key = None
+        self._cache = None
         return self
