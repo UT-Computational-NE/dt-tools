@@ -56,6 +56,17 @@ def cycle(gain_a=0.97, gain_b=0.99, **settings):
 #: Where that cycle actually sits: p = 0.97 q + 0.1, q = 0.99 p + 0.2.
 EXACT_P = 0.294 / (1.0 - 0.97 * 0.99)
 
+#: A 4x4 map with a spectral radius above one, so Picard runs away from the
+#: fixed point and only the extrapolation can reach it.  Anderson restarts
+#: once on the way; what it does after that restart is the test.
+EXPANDING = (
+    (1.094482, 1.074786, -1.064277, -0.996307),
+    (0.805197, 0.566328, 0.407353, -0.460473),
+    (0.254266, 0.256324, 0.194890, -0.819881),
+    (-0.166393, -0.255524, 0.535229, 1.187567),
+)
+EXPANDING_OFFSET = (0.898791, 0.088354, -0.110292, -0.463519)
+
 
 class TestItConvergesFaster:
     """The point of it."""
@@ -265,6 +276,24 @@ class TestTheAlgorithm:
                 return taken, x, accelerator
         return steps, x, accelerator
 
+    def expanding(self, depth=5, steps=60):
+        """Iterate the expanding map, returning sweeps taken and restarts.
+
+        Convergence is measured on the fixed-point residual itself, so the
+        root does not have to be written down.
+        """
+        accelerator = Anderson(depth=depth)
+        x = [0.0] * 4
+        for taken in range(1, steps + 1):
+            g = [
+                sum(row[j] * x[j] for j in range(4)) + offset
+                for row, offset in zip(EXPANDING, EXPANDING_OFFSET)
+            ]
+            if max(abs(a - b) for a, b in zip(g, x)) < 1e-9:
+                return taken, accelerator.restarts
+            x = accelerator.next(x, g)
+        return None, accelerator.restarts
+
     def test_it_is_exact_once_the_window_spans_the_problem(self) -> None:
         """Two unknowns, so two differences are enough."""
         taken, x, _ = self.linear(depth=2)
@@ -293,6 +322,32 @@ class TestTheAlgorithm:
         assert accelerator.restarts == 0
         accelerator.next([0.0], [100.0])
         assert accelerator.restarts == 1
+
+    def test_a_restart_forgets_the_old_minimum(self) -> None:
+        """The discarded window is what that minimum described.
+
+        Holding on to it restarts every later sweep whose residual is above
+        it, which leaves the window empty and the iteration at Picard.
+        """
+        accelerator = Anderson(depth=5, restart=2.0)
+        accelerator.next([0.0], [1.0])
+        accelerator.next([0.0], [0.01])
+        accelerator.next([0.0], [1.0])
+        assert accelerator.restarts == 1
+        # Smaller than the residual the surviving window was built from, so
+        # it is not growth and must not throw that window away again.
+        accelerator.next([0.0], [0.5])
+        assert accelerator.restarts == 1
+
+    def test_it_still_converges_after_a_restart(self) -> None:
+        """An expanding map Picard cannot solve at all.
+
+        With the minimum left stale, the restart at sweep three makes every
+        later sweep restart too, and the iteration never converges.
+        """
+        taken, restarts = self.expanding()
+        assert restarts >= 1
+        assert taken is not None and taken <= 20
 
     def test_a_layout_change_restarts_it(self) -> None:
         """The window is meaningless once the shapes move."""
