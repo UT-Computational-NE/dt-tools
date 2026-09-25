@@ -194,6 +194,20 @@ class DivergenceError(ConvergenceError):
     outcome = "diverged after"
 
 
+@dataclass
+class NonFiniteError(ConvergenceError):
+    """Raised when a coupled group produces a NaN or an infinity.
+
+    More sweeps cannot fix it, and the convergence test cannot judge it:
+    a non-finite value compares false against everything, so leaving it to
+    the iteration would report the group converged or not depending on the
+    order its keys happen to be visited in.  Caught by
+    ``except ConvergenceError`` like any other, since it is one.
+    """
+
+    outcome = "produced a non-finite value after"
+
+
 # ---------------------------------------------------------------------------
 # CoupledGroup
 # ---------------------------------------------------------------------------
@@ -321,6 +335,7 @@ class DependencyResolver:
             Execution plan (list of Component | CoupledGroup).
 
         Raises:
+            ResolutionError: If two components share a name.
             CollisionError: If multiple components provide the same key.
             MissingKeysError: If required keys are not provided.
             MissingFinalizeKeysError: If a key in finalizes_from is never
@@ -329,6 +344,8 @@ class DependencyResolver:
         """
         if not components:
             return []
+
+        self._check_names(components)
 
         # Build name -> component mapping
         comp_by_name: dict[str, Component] = {c.name: c for c in components}
@@ -415,6 +432,34 @@ class DependencyResolver:
     # ------------------------------------------------------------------
     # Validation helpers
     # ------------------------------------------------------------------
+
+    def _check_names(self, components: list[Component]) -> None:
+        """Check that no two components share a name.
+
+        Everything below is keyed by name, so a duplicate would drop a
+        component from the plan while its keys still had a provider.
+
+        Args:
+            components: List of components to check.
+
+        Raises:
+            ResolutionError: If any name is used twice.
+        """
+        seen: set[str] = set()
+        duplicates: set[str] = set()
+        for comp in components:
+            if comp.name in seen:
+                duplicates.add(comp.name)
+            seen.add(comp.name)
+
+        if duplicates:
+            names = ", ".join(f"'{name}'" for name in sorted(duplicates))
+            raise ResolutionError(
+                f"Duplicate component names: {names}. Names identify "
+                "components here, so two of them answering to one name "
+                "would leave the first out of the plan with its keys still "
+                "appearing to have a provider."
+            )
 
     def _check_collisions(self, components: list[Component]) -> None:
         """Check for keys provided by multiple components.

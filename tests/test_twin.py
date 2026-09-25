@@ -9,7 +9,9 @@ from dt_tools.core.resolve import (
     CoupledGroup,
     MissingInitialGuessError,
     MissingKeysError,
+    NonFiniteError,
 )
+from dt_tools.core.adapters import Derived, Mapped
 from dt_tools.core.twin import Twin, _convergence_metric, _flatten
 
 
@@ -1613,3 +1615,248 @@ class TestArrayFeedbackKeys:
             {"k": np.array(["a", "b"])}, {"k": np.array(["a", "c"])}, 1e-9, 1e-8
         )
         assert error > 1.0
+
+    def test_a_sequence_of_sequences_is_flattened_through(self) -> None:
+        """A Mapped gather of one profile per member."""
+        assert _flatten(([1.0, 2.0], [3.0])) == (1.0, 2.0, 3.0)
+        assert _flatten(((1.0, 2.0), (3.0, 4.0))) == (1.0, 2.0, 3.0, 4.0)
+
+    def test_a_non_numeric_leaf_still_refuses(self) -> None:
+        """One level down or ten, a leaf has to be a number."""
+        assert _flatten(([1.0], "x")) is None
+        assert _flatten(([1.0], [None])) is None
+
+    def test_a_string_item_is_not_followed(self) -> None:
+        """Iterating a one-character string yields that string again."""
+        assert _flatten("abc") is None
+        assert _flatten(["a"]) is None
+
+    def test_gathered_arrays_converge_inside_a_cycle(self) -> None:
+        """A Mapped gather of one array per member, as a feedback key.
+
+        ``==`` on two tuples of arrays has no truth value, so the group
+        could not tell whether the key had moved and every sweep scored a
+        change of 1.0 until the iteration limit.
+        """
+        import numpy as np
+
+        class Profile(Component):
+            """A member publishing a profile rather than a number."""
+
+            name = "profile"
+            requires = {"x", "level"}
+            provides = {"shape"}
+
+            def execute(self, ctx):
+                """Publish three points scaled by the shared level."""
+                ctx["shape"] = (
+                    np.array([1.0, 2.0, 3.0]) * ctx["x"] * ctx["level"]
+                )
+
+        twin = (
+            Twin(max_iterations=50)
+            .add(Mapped(lambda index: Profile(), 2,
+                        scatter={"x": "xs"}, prefix="pin_"))
+            .add(Derived(
+                "level",
+                lambda ctx: 1.0 + 0.01 * sum(
+                    float(profile.sum()) for profile in ctx["pin_shape"]
+                ),
+                requires={"pin_shape"},
+            ))
+        )
+        context = twin.run({"xs": (1.0, 2.0), "level": 1.0, "pin_shape": ()})
+        # level = 1 + 0.01 * 6 * level * (1 + 2), so level = 1 / 0.82.
+        assert context["level"] == pytest.approx(1.0 / 0.82)
+
+    def test_a_gathered_profile_is_scored_elementwise(self) -> None:
+        """It used to report a change of 1.0 whatever the values did."""
+        old = {"k": ([1.0, 2.0], [3.0])}
+        error, _, delta, _ = _convergence_metric(
+            old, {"k": ([1.0, 2.0], [3.0])}, 1e-9, 1e-8
+        )
+        assert error == 0.0
+        assert delta == 0.0
+        _, _, delta, _ = _convergence_metric(
+            old, {"k": ([1.0, 2.0], [3.5])}, 1e-9, 1e-8
+        )
+        assert delta == pytest.approx(0.5)
+
+
+class TestDuplicateNames:
+    """A name already in the twin is refused when it is added."""
+
+    def named(self, name, key):
+        """A component with the given name providing the given key."""
+
+        class Named(Component):
+            """A one-key component."""
+
+            def __init__(self):
+                self._name, self._key = name, key
+
+            name = property(lambda self: self._name)
+            requires = property(lambda self: set())
+            provides = property(lambda self: {self._key})
+
+            def execute(self, ctx):
+                """Publish the key."""
+                ctx[self._key] = 1.0
+
+        return Named()
+
+    def test_add_refuses_a_name_already_present(self) -> None:
+        """Rather than dropping the first component at resolve time."""
+        twin = Twin().add(self.named("dup", "a"))
+        with pytest.raises(ValueError, match="dup"):
+            twin.add(self.named("dup", "b"))
+
+    def test_add_all_refuses_one_too(self) -> None:
+        """Both within the batch and against what is already there."""
+        with pytest.raises(ValueError, match="dup"):
+            Twin().add_all([self.named("dup", "a"), self.named("dup", "b")])
+        twin = Twin().add(self.named("dup", "a"))
+        with pytest.raises(ValueError, match="dup"):
+            twin.add_all([self.named("dup", "b")])
+
+    def test_the_message_says_what_to_do(self) -> None:
+        """Two instances of one class is how this happens."""
+        twin = Twin().add(self.named("dup", "a"))
+        try:
+            twin.add(self.named("dup", "b"))
+        except ValueError as error:
+            assert "unique" in str(error)
+
+    def test_the_component_is_not_added(self) -> None:
+        """A refused add leaves the twin as it was."""
+        twin = Twin().add(self.named("dup", "a"))
+        with pytest.raises(ValueError):
+            twin.add(self.named("dup", "b"))
+        assert len(twin.components) == 1
+
+    def test_distinct_names_are_unaffected(self) -> None:
+        """The ordinary path still chains."""
+        twin = Twin().add(self.named("one", "a")).add(self.named("two", "b"))
+        assert twin.run()["a"] == 1.0
+        assert len(twin.components) == 2
+
+
+class Spoiler(Component):
+    """Half a cycle that writes whatever it is told, however unphysical."""
+
+    def __init__(self, value):
+        self.value = value
+
+    name = "spoiler"
+    requires = {"q"}
+    provides = {"p"}
+
+    def execute(self, ctx):
+        """Publish the planted value."""
+        ctx["p"] = self.value
+
+
+class Leg(Component):
+    """The other half, so the two form a cycle."""
+
+    name = "leg"
+    requires = {"p"}
+    provides = {"q"}
+
+    def execute(self, ctx):
+        """An ordinary affine step, over a scalar or a profile."""
+        value = ctx["p"]
+        try:
+            magnitude = float(value)
+        except TypeError:
+            magnitude = sum(float(item) for item in value)
+        ctx["q"] = 0.5 * magnitude + 1.0
+
+
+class TestNonFiniteValues:
+    """A NaN or an infinity fails the solve rather than settling it."""
+
+    def coupled(self, value, **settings):
+        """A two-component cycle whose first leg plants *value*."""
+        settings.setdefault("max_iterations", 50)
+        return Twin(**settings).add(Spoiler(value)).add(Leg())
+
+    def test_a_nan_fails_on_the_first_judged_sweep(self) -> None:
+        """Not after burning the whole iteration budget."""
+        twin = self.coupled(float("nan"))
+        with pytest.raises(NonFiniteError) as caught:
+            twin.run({"p": 1.0, "q": 1.0})
+        assert caught.value.iterations == 1
+
+    def test_the_message_names_the_key_and_the_reason(self) -> None:
+        """Both, because a bare 'did not converge' sends you hunting."""
+        twin = self.coupled(float("nan"))
+        with pytest.raises(NonFiniteError, match="non-finite"):
+            twin.run({"p": 1.0, "q": 1.0})
+        try:
+            twin.run({"p": 1.0, "q": 1.0})
+        except NonFiniteError as error:
+            assert "'p'" in str(error)
+
+    def test_an_infinity_fails_the_same_way(self) -> None:
+        """An overflow is as unjudgeable as a NaN."""
+        with pytest.raises(NonFiniteError):
+            self.coupled(float("inf")).run({"p": 1.0, "q": 1.0})
+
+    def test_it_is_still_a_convergence_error(self) -> None:
+        """So existing handling keeps working."""
+        with pytest.raises(ConvergenceError):
+            self.coupled(float("nan")).run({"p": 1.0, "q": 1.0})
+
+    def test_a_nan_inside_a_sequence_is_caught(self) -> None:
+        """The element decides, and max() would have hidden it."""
+        with pytest.raises(NonFiniteError):
+            self.coupled([1.0, float("nan"), 3.0]).run(
+                {"p": [1.0, 2.0, 3.0], "q": 1.0}
+            )
+
+    def test_a_nan_after_a_finite_element_is_caught(self) -> None:
+        """max() returns the finite one when the NaN is not first."""
+        old = {"k": [1.0, 1.0]}
+        new = {"k": [1.0, float("nan")]}
+        error, key, delta, _ = _convergence_metric(old, new, 1e-9, 1e-8)
+        assert key == "k"
+        assert error == float("inf")
+        assert delta == float("inf")
+
+    def test_the_verdict_does_not_depend_on_key_order(self) -> None:
+        """A NaN compares false either way, so order used to decide it."""
+        finite = ("a", 1.0, 1.0)
+        spoilt = ("b", 1.0, float("nan"))
+        forwards = _convergence_metric(
+            {finite[0]: finite[1], spoilt[0]: spoilt[1]},
+            {finite[0]: finite[2], spoilt[0]: spoilt[2]},
+            1e-9,
+            1e-8,
+        )
+        backwards = _convergence_metric(
+            {spoilt[0]: spoilt[1], finite[0]: finite[1]},
+            {spoilt[0]: spoilt[2], finite[0]: finite[2]},
+            1e-9,
+            1e-8,
+        )
+        # The tuples hold a NaN, which is never equal to itself, so the
+        # verdict is compared rather than the whole payload.
+        assert forwards[0] == backwards[0] == float("inf")
+        assert forwards[1] == backwards[1] == "b"
+        assert forwards[2] == backwards[2] == float("inf")
+
+    def test_two_non_finite_keys_report_the_first_by_name(self) -> None:
+        """So the message is the same whatever order they were visited in."""
+        nan = float("nan")
+        error, key, _, _ = _convergence_metric(
+            {"zulu": 1.0, "alpha": 1.0}, {"zulu": nan, "alpha": nan}, 1e-9, 1e-8
+        )
+        assert error == float("inf")
+        assert key == "alpha"
+
+    def test_a_finite_solve_is_untouched(self) -> None:
+        """The guard costs the ordinary path nothing."""
+        result = self.coupled(2.0).run({"p": 0.0, "q": 0.0})
+        assert result["p"] == 2.0
+        assert result["q"] == pytest.approx(2.0)

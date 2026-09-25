@@ -75,7 +75,11 @@ class Progress:
     The *change* is the worst key's unnormalised movement, and it decides
     :attr:`diverging` only.  Normalising divides by the value as well, so a
     run whose values are growing exponentially reports a normalised rate of
-    exactly one and looks merely stuck rather than divergent.
+    exactly one and looks merely stuck rather than divergent.  Growth alone
+    is not divergence, though: a key climbing towards a fixed point far
+    from where it started moves further every sweep for as long as it takes
+    to get there.  :attr:`diverging` needs the score to have stopped
+    improving on its best as well.
 
     One belongs to one solve: a rate measured across two of them describes
     neither.
@@ -84,10 +88,11 @@ class Progress:
         window: Residual ratios to average the rate over.  More is
             steadier and slower to notice a change; the worst key can move
             between sweeps, so some averaging is needed.
-        patience: Consecutive growing sweeps before the iteration is called
-            divergent.  One is noise; ten in a row is a direction, and the
-            cost of being wrong -- failing a run that would have converged
-            after a transient -- is worse than the sweeps it saves.
+        patience: Consecutive sweeps that both grow and fail to improve
+            the score before the iteration is called divergent.  One is
+            noise; ten in a row is a direction, and the cost of being wrong
+            -- failing a run that would have converged after a transient --
+            is worse than the sweeps it saves.
 
     Raises:
         ValueError: If *window* or *patience* is less than one.
@@ -105,6 +110,7 @@ class Progress:
         self._ratios: list[float] = []
         self._growing = 0
         self._growth: list[float] = []
+        self._best_error = math.inf
 
     def observe(self, error: float, change: float | None = None) -> None:
         """Record one sweep.
@@ -120,9 +126,20 @@ class Progress:
         if self._changes and self._changes[-1] > 0.0:
             growth = change / self._changes[-1]
             self._growth.append(growth)
-            self._growing = self._growing + 1 if growth > 1.0 else 0
+            # Growth alone is not divergence: values climbing towards a
+            # fixed point far from their seed move further every sweep
+            # while the score that measures them comes down.  The score
+            # must have stopped improving as well -- measured against its
+            # best rather than the sweep before, because a divergent
+            # oscillation alternates and would reset any per-sweep test
+            # every other sweep.
+            improved = error < self._best_error
+            self._growing = (
+                self._growing + 1 if growth > 1.0 and not improved else 0
+            )
         self._errors.append(error)
         self._changes.append(change)
+        self._best_error = min(self._best_error, error)
 
     @property
     def error(self) -> float:
@@ -168,7 +185,12 @@ class Progress:
 
     @property
     def diverging(self) -> bool:
-        """Whether the residual has grown *patience* sweeps running."""
+        """Whether the residual has grown *patience* sweeps running.
+
+        Grown *and* not improved on the best normalised score, so a run
+        heading for a distant fixed point is not mistaken for one running
+        away.
+        """
         return self._growing >= self.patience
 
     def remaining(self, target: float = 1.0) -> float | None:
