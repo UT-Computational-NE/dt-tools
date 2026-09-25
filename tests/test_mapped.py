@@ -46,6 +46,19 @@ class Accumulate(Component):
         self._total += ctx["x"]
 
 
+class Profile(Component):
+    """A member publishing a short profile rather than a single number."""
+
+    name = "profile"
+    requires = {"x", "level"}
+    provides = {"shape"}
+
+    def execute(self, ctx):
+        """Publish three points scaled by the shared level."""
+        base = ctx["x"] * ctx["level"]
+        ctx["shape"] = [base, 2.0 * base, 3.0 * base]
+
+
 class TestFansOut:
     """One component becomes many, and their outputs come back together."""
 
@@ -406,6 +419,29 @@ class TestInATwin:
         )
         context = twin.run({"xs": (1.0, 2.0, 3.0), "gain": 2.0})
         assert context["mean_y"] == pytest.approx(4.0)
+
+    def test_gathered_profiles_converge_inside_a_cycle(self) -> None:
+        """The gather is a tuple of lists, and it is a feedback key.
+
+        Scored element by element, so the group converges on its
+        tolerances rather than on the gather comparing exactly equal.
+        """
+        twin = (
+            Twin(max_iterations=50)
+            .add(Mapped(lambda index: Profile(), 2,
+                        scatter={"x": "xs"}, prefix="pin_"))
+            .add(Derived(
+                "level",
+                lambda ctx: 1.0 + 0.01 * sum(
+                    sum(profile) for profile in ctx["pin_shape"]
+                ),
+                requires={"pin_shape"},
+            ))
+        )
+        context = twin.run({"xs": (1.0, 2.0), "level": 1.0, "pin_shape": ()})
+        # level = 1 + 0.01 * 6 * level * (1 + 2), so level = 1 / 0.82.
+        assert context["level"] == pytest.approx(1.0 / 0.82)
+        assert context["pin_shape"][0][2] == pytest.approx(3.0 / 0.82)
 
     def test_a_scattered_finalize_read_makes_no_edge(self) -> None:
         """So an ensemble of chains stays out of the cycle, as one does.
