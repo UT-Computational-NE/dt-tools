@@ -794,8 +794,8 @@ class TestSurfaceCoefficientComponent:
         )
         assert component.requires == {"pin_power", "surface_htc", "dt"}
 
-    def test_memo_distinguishes_the_coefficient(self) -> None:
-        """A sweep that changes only the film must re-solve."""
+    def test_the_cache_distinguishes_the_coefficient(self) -> None:
+        """A sweep that changes only the coefficient must re-solve."""
         component = FuelTemperature(
             triga_pin(pin_count=1),
             power_key="pin_power",
@@ -888,6 +888,32 @@ class TestEnsembleThroughTheContext:
         )
 
 
+class TestLiveCoolant:
+    """A pool that warms is the sink the fuel sees, if asked for."""
+
+    def test_coolant_key_is_required_and_moves_the_profile(self) -> None:
+        """Ten kelvin on the pool is ten kelvin on the clad surface."""
+        component = FuelTemperature(triga_pin(), steady_state=True,
+                                    coolant_key="pool")
+        assert "pool" in component.requires
+        cold = {"power": 1.0e5, "pool": 293.15}
+        warm = {"power": 1.0e5, "pool": 303.15}
+        component.execute(cold)
+        component.execute(warm)
+        assert warm["clad_surface_temp"] - cold["clad_surface_temp"] == (
+            pytest.approx(10.0, abs=0.05)
+        )
+        assert warm["fuel_temp"] > cold["fuel_temp"]
+
+    def test_without_the_key_the_construction_value_holds(self) -> None:
+        """The default is the pin's own coolant, and nothing is read."""
+        component = FuelTemperature(triga_pin(), steady_state=True)
+        assert "pool" not in component.requires
+        ctx = {"power": 1.0e5}
+        component.execute(ctx)
+        assert component.pin.coolant_temperature == 293.15
+
+
 class TestPropertyRangeGuards:
     """A correlation evaluated outside its range must be caught."""
 
@@ -916,6 +942,78 @@ class TestPropertyRangeGuards:
         assert info.value.iterations == 1
         assert info.value.residual > 0.0
         assert "after 1 sweeps" in str(info.value)
+
+    def test_the_band_brackets_the_coolant(self) -> None:
+        """Each layer's positive interval, found from its own correlations.
+
+        The fuel fit has roots at 78 K and 1474 K and its heat capacity one
+        at 175 K, so the band the properties are read on is 175 to 1473 K;
+        the zirconium and clad fits are positive over the whole scan.
+        """
+        pin = triga_pin()
+        bands = {
+            (float(lo), float(hi))
+            for lo, hi in zip(pin._band_lo, pin._band_hi)  # pylint: disable=protected-access
+            if not np.isnan(lo)
+        }
+        assert bands == {(175.0, 1473.0), (1.0, 5999.0)}
+
+    def test_a_trial_excursion_returns_rather_than_raising(self) -> None:
+        """The power a coupled group actually handed the solver once.
+
+        Committed at 252 kW and tracking, the group's next trial was
+        -1.19e8 W.  A sweep must return something finite for the group to
+        pull back from; only a committed profile is judged.
+        """
+        pin = triga_pin()
+        previous = np.full(pin.cells, 273.15 + 77.5)
+        profile = pin.solve(-1.189e8, previous, 0.1, strict=False)
+        assert profile.shape == (pin.cells,)
+        assert np.all(np.isfinite(profile))
+        with pytest.raises(ValueError, match="conductivity is"):
+            pin.solve(-1.189e8, previous, 0.1)
+
+    def test_strict_refuses_a_converged_profile_outside_the_fit(self) -> None:
+        """Reading properties at the band's edge does not widen the fit.
+
+        At 20 kW per element the centreline sits inside the range and the
+        solve is accepted; at 22.5 kW it converges to a centreline above
+        the 1474 K root, which is not an answer, and strict says so.
+        """
+        pin = triga_pin(pin_count=1)
+        inside = pin.solve(20.0e3)
+        assert inside[0] < 1473.0
+        with pytest.raises(ValueError, match="outside its valid range"):
+            pin.solve(22.5e3)
+        outside = pin.solve(22.5e3, strict=False)
+        assert outside[0] > 1473.0
+
+    def test_a_stalled_trial_returns_its_last_iterate(self) -> None:
+        """Non-strict, an unconverged sweep hands back where it got to.
+
+        Strict, the same call raises, which is what a commit does.
+        """
+        pin = triga_pin(max_iterations=1, atol=1e-30)
+        profile = pin.solve(5.0e5, strict=False)
+        assert profile.shape == (pin.cells,)
+        assert np.all(np.isfinite(profile))
+        with pytest.raises(ThermalConvergenceError):
+            pin.solve(5.0e5)
+
+    def test_fuel_temperature_judges_at_commit_not_in_a_sweep(self) -> None:
+        """execute publishes whatever a trial gives; finalize_step refuses it.
+
+        The same split PointKinetics makes for its prompt-critical guard.
+        """
+        component = FuelTemperature(triga_pin()).initialise(1.0e5)
+        garbage = {"power": -1.189e8, "dt": 0.1}
+        component.execute(garbage)
+        assert "fuel_temp" in garbage
+        with pytest.raises(ValueError, match="conductivity is"):
+            component.finalize_step(garbage)
+        sane = {"power": 1.0e5, "dt": 0.1}
+        component.execute(sane)
+        component.finalize_step(sane)
 
 
 class TestResistanceSplit:
