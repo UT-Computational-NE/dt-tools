@@ -85,8 +85,12 @@ powers, one chain per core region — is that component many times, which
 otherwise means a copy per element to keep in step.
 
 ```python
-twin.add(Mapped(lambda index: FuelTemperature(element(pin_count=1)), 114,
-                scatter={"power": "pin_power"}, prefix="pin_"))
+twin.add(SurfaceHTC(surface_htc))
+twin.add(Mapped(lambda index: FuelTemperature(element(pin_count=1),
+                                              power_key="pin_element_power",
+                                              htc_key="surface_htc"),
+                114, scatter={"pin_element_power": "pin_power"},
+                prefix="pin_"))
 ```
 
 Each member is built by its own call to the factory and carries its own
@@ -103,6 +107,18 @@ where a distribution was meant is a mistake that cannot be seen in the
 output. The same translation applies to
 `finalizes_from`, so a chain that reads its flux at finalize can be scattered
 on it too.
+
+**Which power varies is a physics question, not a plumbing one.** A pin of an
+ensemble is heated by its own power, but it shares a coolant channel with
+every other element, so its surface correlation is a function of the core
+total. So the coefficient is derived once, from that total, by `SurfaceHTC`,
+and published as an ordinary context key; `FuelTemperature` reads it through
+`htc_key`. Leave `htc_key` unset and the pin resolves its own from
+`power_key`, which is right whenever it stands for the whole core. Let each
+member of an ensemble do that instead and every pin gets a channel to itself:
+at 900 kW on a 114-element core the ensemble then misses the averaged pin by
+about a kelvin, in the direction that hides peaking. Split correctly, the two
+agree to the last bit.
 
 **The prefix is what lets two fidelities coexist.** A core-average pin inside
 the feedback loop and a per-pin ensemble beside it both publish `fuel_temp`;
@@ -425,6 +441,15 @@ span. A plant records at 10 Hz; a steady-state model steps by the hour.
 with Averaged(CsvSource("plant.csv", time_column="t"), interval=3600.0,
               spread_suffix="_spread") as src:
     run(twin, src, history)          # power, and power_spread, once an hour
+```
+
+`pipe` is the same loop with no twin in it, and `CsvReporter` writes each
+row as a line of a CSV file, with a wall-clock column accumulated from `dt`
+if given a start. Together they turn a 10 Hz recording into one a model can
+step through by the half hour, once, in the site's own format:
+
+```bash
+python -m dt_tools.io.average_csv --start 01/01/2026 --end 09/19/2026 --interval 30m
 ```
 
 The CSV source and the plain reporters need only the standard library. The

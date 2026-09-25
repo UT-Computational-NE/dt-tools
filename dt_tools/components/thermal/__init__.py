@@ -29,6 +29,7 @@ Layout
                              resistance.
 :class:`FuelPin`             Meshes that stack and solves it.
 :class:`FuelTemperature`     The ``dt_tools`` component wrapping a pin.
+:class:`SurfaceHTC`          The heat transfer coefficient, as a context key.
 ===========================  ==================================================
 
 Nothing here carries a reactor.  A pin is built from its own materials and
@@ -108,7 +109,7 @@ Requires numpy::
     pip install dt_tools[physics]
 """
 
-from dt_tools.components.thermal.component import FuelTemperature
+from dt_tools.components.thermal.component import FuelTemperature, SurfaceHTC
 from dt_tools.components.thermal.materials import Gap, Layer, Material
 from dt_tools.components.thermal.pin import (
     CONVERGENCE_FAILED_MESSAGE,
@@ -128,6 +129,7 @@ __all__ = [
     "Function",
     "FuelPin",
     "FuelTemperature",
+    "SurfaceHTC",
     "Gap",
     "Layer",
     "Material",

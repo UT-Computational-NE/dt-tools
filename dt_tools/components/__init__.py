@@ -56,6 +56,7 @@ from dt_tools.components.chains import (
 from dt_tools.components.thermal import (
     FuelPin,
     FuelTemperature,
+    SurfaceHTC,
     Gap,
     Layer,
     Material,
@@ -81,6 +82,7 @@ __all__ = [
     "FromKey",
     "FuelPin",
     "FuelTemperature",
+    "SurfaceHTC",
     "Function",
     "Gap",
     "Interpolated",

@@ -106,7 +106,16 @@ class ChainedNETLSource(Source):
         dt_key: str = "dt",
         only_mapped: bool = False,
     ) -> None:
-        self.key_map = {**NETL_KEY_MAP, **(key_map or {})}
+        # None takes the site defaults; a non-empty map is merged over them
+        # so a caller adding one column keeps the rod names. An explicit
+        # empty map is the documented way to keep the site's own names --
+        # merging it would silently make it a no-op.
+        if key_map is None:
+            self.key_map = dict(NETL_KEY_MAP)
+        elif key_map:
+            self.key_map = {**NETL_KEY_MAP, **key_map}
+        else:
+            self.key_map = {}
         self._reader_kwargs: dict[str, Any] = {
             "key_map": self.key_map,
             "time_column": TIME_COLUMN,

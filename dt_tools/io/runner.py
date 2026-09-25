@@ -15,7 +15,7 @@ from dt_tools.io.sources import Source
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from dt_tools.core.twin import Twin
 
-__all__ = ["run"]
+__all__ = ["pipe", "run"]
 
 ReporterLike = Union[Reporter, Iterable[Reporter], None]
 
@@ -96,6 +96,53 @@ def run(
                 break
             ctx = twin.step(inputs)
             group.report(MappingProxyType(ctx.data))
+            taken += 1
+    finally:
+        if close:
+            _close_both(source, group)
+    return taken
+
+
+def pipe(
+    source: Source,
+    reporters: ReporterLike = None,
+    *,
+    steps: int | None = None,
+    close: bool = True,
+) -> int:
+    """Hand every row of *source* to *reporters*, with no twin in between.
+
+    The same loop as :func:`run` with the step taken out, for the work that
+    sits beside a model rather than inside one: averaging a recording down
+    to a coarser one, converting a stream to an archive, or checking what a
+    source publishes before a twin is built on it.
+
+    Example:
+        >>> with CsvReporter("hourly.csv", clock=start) as hourly:
+        ...     pipe(Averaged(NETLStreamSource(start, end), interval=3600.0),
+        ...          hourly)
+
+    Args:
+        source: Where each row comes from.
+        reporters: One reporter, several, or none.
+        steps: Stop after this many rows.  None runs to exhaustion.
+        close: Close the source and the reporters on the way out, including
+            when the loop raises.
+
+    Returns:
+        The number of rows handed over.
+
+    Raises:
+        TypeError: If *reporters* holds something that is not a reporter.
+    """
+    group = _as_group(reporters)
+    taken = 0
+    try:
+        while steps is None or taken < steps:
+            inputs = source.read()
+            if inputs is None:
+                break
+            group.report(MappingProxyType(dict(inputs)))
             taken += 1
     finally:
         if close:
