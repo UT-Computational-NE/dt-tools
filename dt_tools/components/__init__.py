@@ -61,11 +61,6 @@ from dt_tools.components.thermal import (
     Layer,
     Material,
     ThermalConvergenceError,
-    triga_clad,
-    triga_fuel,
-    triga_pin,
-    triga_surface_htc,
-    triga_zirconium,
 )
 from dt_tools.components.xs import (
     Constant,
@@ -118,11 +113,6 @@ __all__ = [
     "in_dollars",
     "samarium_chain",
     "solve_scalar",
-    "triga_clad",
-    "triga_fuel",
-    "triga_pin",
-    "triga_surface_htc",
-    "triga_zirconium",
     "xenon_chain",
     "xenon_samarium_chain",
 ]

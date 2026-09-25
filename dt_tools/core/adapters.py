@@ -273,7 +273,7 @@ class Mapped(Component):
     many times, and writing it out is a copy per element that then has to be
     kept in step::
 
-        Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1)), 114,
+        Mapped(lambda index: FuelTemperature(element(pin_count=1)), 114,
                scatter={"power": "pin_power"}, prefix="pin_")
 
     The members share nothing.  Each is built by its own call to *factory*

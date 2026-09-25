@@ -85,9 +85,10 @@ powers, one chain per core region — is that component many times, which
 otherwise means a copy per element to keep in step.
 
 ```python
-twin.add(Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1),
+twin.add(SurfaceHTC(surface_htc))
+twin.add(Mapped(lambda index: FuelTemperature(element(pin_count=1),
                                               power_key="pin_element_power",
-                                              htc_power_key="power"),
+                                              htc_key="surface_htc"),
                 114, scatter={"pin_element_power": "pin_power"},
                 prefix="pin_"))
 ```
@@ -110,11 +111,12 @@ on it too.
 **Which power varies is a physics question, not a plumbing one.** A pin of an
 ensemble is heated by its own power, but it shares a coolant channel with
 every other element, so its surface correlation is a function of the core
-total. `FuelTemperature` takes the two separately — `power_key` for the
-fission source, `htc_power_key` for the correlation — and defaults the second
-to the first, which is right whenever the pin stands for the whole core. Point
-them at the same key for a member of an ensemble and each pin gets a channel
-to itself: on the TRIGA at 900 kW the ensemble then misses the averaged pin by
+total. So the coefficient is derived once, from that total, by `SurfaceHTC`,
+and published as an ordinary context key; `FuelTemperature` reads it through
+`htc_key`. Leave `htc_key` unset and the pin resolves its own from
+`power_key`, which is right whenever it stands for the whole core. Let each
+member of an ensemble do that instead and every pin gets a channel to itself:
+at 900 kW on a 114-element core the ensemble then misses the averaged pin by
 about a kelvin, in the direction that hides peaking. Split correctly, the two
 agree to the last bit.
 

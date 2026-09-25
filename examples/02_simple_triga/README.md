@@ -93,10 +93,12 @@ that implies.
 
 ## Fuel temperature is a real conduction solve
 
-`fuel_temperature` is `FuelTemperature(triga_pin())` from
-`dt_tools.components` — a radial finite-volume solve through the zirconium
-rod, the fuel annulus, the helium gap and the clad, with temperature-dependent
-properties. The example contributes the geometry choice and nothing else:
+`fuel_temperature` is `FuelTemperature(triga_pin())` — a radial
+finite-volume solve through the zirconium rod, the fuel annulus, the helium
+gap and the clad, with temperature-dependent properties. The solver is
+`dt_tools`'; the element is this repository's `fixtures/triga.py`, because
+the library carries no facility's hardware. The example contributes the
+geometry choice and nothing else:
 
 ```python
 FuelTemperature(triga_pin()).initialise(P0)

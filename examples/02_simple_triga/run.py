@@ -22,18 +22,28 @@ and lets the framework integrate them.  See ``dt_tools/components/bateman.py``.
 Run with: python run.py
 """
 
+import sys
+from pathlib import Path
+
 import numpy as np
 
-from dt_tools import Component, Twin
-from dt_tools.components import (U235_THERMAL_6GROUP, ChainBatemanComponent,
+# The reactor this example runs on is repository data, not library data:
+# dt_tools solves clad fuel pins and does not carry any facility's.  See
+# fixtures/triga.py, and netl_triga_dt.facility.element for its real home.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from dt_tools import Component, Twin  # noqa: E402
+from dt_tools.components import (U235_THERMAL_6GROUP,  # noqa: E402
+                                 ChainBatemanComponent,
                                  Function, FuelTemperature,
                                  KineticsParameters, PointKinetics,
-                                 ReactivityFeedback, ReactivitySum, triga_pin,
+                                 ReactivityFeedback, ReactivitySum,
                                  xenon_samarium_chain)
-from dt_tools.components.ml import PredictionComponent
-from dt_tools.core.resolve import CoupledGroup
-from ml_tools.model.feature_processor import NoProcessing
-from ml_tools.model.prediction_strategy import PredictionStrategy
+from fixtures.triga import triga_pin  # noqa: E402
+from dt_tools.components.ml import PredictionComponent  # noqa: E402
+from dt_tools.core.resolve import CoupledGroup  # noqa: E402
+from ml_tools.model.feature_processor import NoProcessing  # noqa: E402
+from ml_tools.model.prediction_strategy import PredictionStrategy  # noqa: E402
 
 # Six-group delayed neutron data now comes from the library rather than
 # being restated here; see U235_THERMAL_6GROUP.

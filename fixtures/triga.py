@@ -1,11 +1,20 @@
-"""Defaults for a UT TRIGA fuel element.
+"""A UT TRIGA fuel element, for this repository's tests and examples.
 
 Correlations and dimensions matching ``rom_refactor/dt_rom.py``.
 Temperatures in kelvin, lengths in metres.
 
-Every one of these is a starting point rather than a fixture: pass different
-materials to :class:`~dt_tools.components.thermal.pin.FuelPin`, or override
-any of them through :func:`triga_pin`.
+**This is data, not library code.**  It described one facility's hardware
+while it shipped as ``dt_tools.components.thermal.triga``, which is the
+wrong place for it: a framework that solves clad fuel pins should not
+carry a particular reactor's material fits and radii.  Its home is the
+facility package that owns that reactor -- see
+``netl_triga_dt.facility.element`` -- and this copy exists only because a
+solver test needs real materials to solve against, and the golden values
+throughout ``tests/test_thermal.py`` are tuned to these.
+
+Nothing here is privileged: pass different materials to
+:class:`~dt_tools.components.thermal.pin.FuelPin`, or override any of them
+through :func:`triga_pin`.
 """
 
 from __future__ import annotations

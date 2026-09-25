@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from dt_tools import Twin
-from dt_tools.components import FuelTemperature, triga_pin
+from dt_tools.components import FuelTemperature
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     DelayedNeutronData,
@@ -35,6 +35,8 @@ from dt_tools.components.multigroup import (
     _growth_rate,
 )
 from dt_tools.components.parameters import Function, Interpolated
+
+from fixtures.triga import triga_pin
 
 BETA = 0.0070
 

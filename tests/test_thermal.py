@@ -14,11 +14,6 @@ from dt_tools.components import (
     Material,
     SurfaceHTC,
     ThermalConvergenceError,
-    triga_clad,
-    triga_fuel,
-    triga_pin,
-    triga_surface_htc,
-    triga_zirconium,
 )
 from dt_tools.components.thermal import (
     Function,
@@ -27,6 +22,16 @@ from dt_tools.components.thermal import (
     as_property,
 )
 from dt_tools.components.thermal.pin import _solve_tridiagonal
+
+# The concrete element these golden values are tuned to.  Repository data,
+# not library data -- see fixtures/triga.py.
+from fixtures.triga import (
+    triga_clad,
+    triga_fuel,
+    triga_pin,
+    triga_surface_htc,
+    triga_zirconium,
+)
 
 
 # --- Analytical reference cases --------------------------------------

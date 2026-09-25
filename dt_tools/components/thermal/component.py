@@ -23,9 +23,9 @@ __all__ = ["FuelTemperature", "SurfaceHTC"]
 class SurfaceHTC(Component):
     """The clad-surface heat transfer coefficient, as a context key.
 
-    On a TRIGA the film is set by natural circulation, and natural
-    circulation is driven by the *core* -- so the coefficient is a property
-    of the coolant channel, not of any one pin.  Deriving it here and
+    Where the film is set by natural circulation, that circulation is
+    driven by the *core* -- so the coefficient is a property of the coolant
+    channel, not of any one pin.  Deriving it here and
     publishing it means a pin is handed the number rather than a power to
     re-derive it from, which is the difference between an ensemble member
     having its own film and sharing the core's.
@@ -36,8 +36,8 @@ class SurfaceHTC(Component):
     keys vary.
 
     Example:
-        >>> from dt_tools.components import SurfaceHTC, triga_surface_htc
-        >>> twin.add(SurfaceHTC(triga_surface_htc))
+        >>> from dt_tools.components import SurfaceHTC
+        >>> twin.add(SurfaceHTC(lambda power: 770.0 + 2.5e-4 * power))
 
     Args:
         correlation: Callable of the total core power in W, returning the
@@ -122,8 +122,8 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
     merely costs a re-solve rather than giving a wrong answer.
 
     Example:
-        >>> from dt_tools.components import FuelTemperature, triga_pin
-        >>> fuel = FuelTemperature(triga_pin()).initialise(power=1.0e5)
+        >>> from dt_tools.components import FuelTemperature
+        >>> fuel = FuelTemperature(pin).initialise(power=1.0e5)
         >>> twin.add(fuel)
 
     Args:
