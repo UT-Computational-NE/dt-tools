@@ -143,6 +143,69 @@ class TestRowStream:
         assert history.history[0]["power"] == pytest.approx(1000.0 * 480.0 * 0.1)
 
 
+class TestKeyMap:
+    """The three ways a caller can name the columns.
+
+    The empty map is the interesting one: it is the documented escape hatch,
+    and merging it over the defaults would silently make it a no-op.
+    """
+
+    def test_none_takes_the_site_defaults(self, run_files):
+        """No map at all renames the rods and nothing else."""
+        with NETLSource(str(run_files / "*.csv")) as source:
+            first = source.read()
+
+        assert first["TR"] == 480.0
+        assert "Tran" not in first
+        # An unnamed column is published untouched.
+        assert first["LinPower"] == 0.0
+
+    def test_an_empty_map_keeps_the_site_names(self, run_files):
+        """``{}`` means no renaming, which is what the docstring promises."""
+        with NETLSource(str(run_files / "*.csv"), key_map={}) as source:
+            first = source.read()
+
+        assert first["Tran"] == 480.0
+        assert first["Shim1"] == 300.0
+        assert first["Shim2"] == 301.0
+        assert first["Reg"] == 200.0
+        assert not {"TR", "S1", "S2", "RR"} & set(first)
+
+    def test_a_partial_map_still_gets_the_rod_names(self, run_files):
+        """Naming one column must not cost the defaults."""
+        with NETLSource(
+            str(run_files / "*.csv"), key_map={"LinPower": "measured_power"}
+        ) as source:
+            first = source.read()
+
+        assert first["measured_power"] == 0.0
+        assert first["TR"] == 480.0
+        assert "Tran" not in first
+
+    def test_a_partial_map_can_override_a_default(self, run_files):
+        """The caller's entry wins over the site default for that column."""
+        with NETLSource(
+            str(run_files / "*.csv"), key_map={"Tran": "rod_TR"}
+        ) as source:
+            first = source.read()
+
+        assert first["rod_TR"] == 480.0
+        assert "TR" not in first
+        # The other three defaults survive.
+        assert first["S1"] == 300.0
+
+    def test_an_empty_map_with_only_mapped_publishes_no_columns(
+        self, run_files
+    ):
+        """Nothing is named, so nothing but the derived step survives."""
+        with NETLSource(
+            str(run_files / "*.csv"), key_map={}, only_mapped=True
+        ) as source:
+            first = source.read()
+
+        assert set(first) == {"dt"}
+
+
 class TestConstructor:
     """What the constructor refuses."""
 
