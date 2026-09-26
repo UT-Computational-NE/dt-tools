@@ -6,6 +6,7 @@ through a real twin.
 """
 
 from datetime import datetime
+from types import MappingProxyType
 
 import numpy as np
 import pytest
@@ -24,8 +25,10 @@ from dt_tools.io import (
     Reporters,
     SeriesSpec,
     SocketReporter,
+    Sampled,
     SocketSource,
     Source,
+    Translated,
     pipe,
     run,
 )
@@ -230,6 +233,122 @@ class TestPlotReporter:
         plotter.close()
 
         assert calls == [(1, "/tmp/plot.png")]
+
+
+class TestPlotReporterKeepsWhatItPlots:
+    """A plot reporter records the keys its spec names, and nothing else."""
+
+    @staticmethod
+    def _plotter(**panel):
+        panel.setdefault("series", [SeriesSpec("power", "model")])
+        return PlotReporter(PlotSpec(
+            file="/tmp/plot.png",
+            panels=[PanelSpec(title="Power", ylabel="W", **panel)],
+        ))
+
+    def test_a_large_array_it_does_not_plot_is_not_kept(self) -> None:
+        """The point: a field in the context costs the plot nothing."""
+        plotter = self._plotter()
+        plotter.report({"dt": 1.0, "power": 5.0, "field": np.ones(100_000)})
+        assert plotter.history.history == [{"dt": 1.0, "power": 5.0}]
+
+    def test_every_series_key_is_kept(self) -> None:
+        """Across panels, as well as within one."""
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[
+            PanelSpec("a", "a", series=[SeriesSpec("power", "p"),
+                                        SeriesSpec("k_eff", "k")]),
+            PanelSpec("b", "b", series=[SeriesSpec("fuel_temp", "T")]),
+        ]))
+        plotter.report({"dt": 1.0, "power": 1.0, "k_eff": 1.0,
+                        "fuel_temp": 300.0, "other": 2.0})
+        assert set(plotter.history.history[0]) == {
+            "dt", "power", "k_eff", "fuel_temp"}
+
+    def test_a_panel_x_key_is_kept(self) -> None:
+        """A panel plotted against a context key needs that key."""
+        plotter = self._plotter(x_key="rod_RR")
+        plotter.report({"dt": 1.0, "power": 1.0, "rod_RR": 500.0})
+        assert plotter.history.history[0]["rod_RR"] == 500.0
+
+
+class TestTranslated:
+    """A reporter handed a reduction of each step."""
+
+    def test_the_reduction_is_what_is_passed_on(self) -> None:
+        """And nothing else from the step."""
+        history = MemoryReporter()
+        reduced = Translated(history, lambda s: {"peak": float(np.max(s["field"]))})
+        reduced.report({"dt": 1.0, "field": np.arange(10.0)})
+        assert history.history == [{"peak": 9.0}]
+
+    def test_the_reduction_is_a_plain_dict(self) -> None:
+        """Whatever mapping translate returns -- here a read-only one."""
+        seen = []
+        reduced = Translated(CallbackReporter(seen.append),
+                             lambda s: MappingProxyType({"x": s["x"]}))
+        reduced.report({"x": 1.0})
+        assert isinstance(seen[0], dict)
+        assert seen[0] == {"x": 1.0}
+
+    def test_it_closes_the_wrapped_reporter(self) -> None:
+        """So a file behind it is flushed."""
+        closed = []
+        reduced = Translated(
+            CallbackReporter(lambda s: None, on_close=lambda: closed.append(1)),
+            lambda s: s,
+        )
+        reduced.close()
+        assert closed == [1]
+
+    def test_a_translator_must_be_callable(self) -> None:
+        """Caught at construction, not on the first step."""
+        with pytest.raises(TypeError, match="callable"):
+            Translated(MemoryReporter(), {"x": 1.0})
+
+    def test_it_reduces_only_the_steps_sampled_keeps(self) -> None:
+        """Sampled outside: the reduction runs on kept steps alone."""
+        calls, history = [], MemoryReporter()
+
+        def translate(state):
+            calls.append(state["step"])
+            return {"step": state["step"]}
+
+        reporter = Sampled(Translated(history, translate), every=2,
+                           final=False)
+        for step in range(1, 6):
+            reporter.report({"step": step})
+        assert calls == [1, 3, 5]
+        assert history.series("step") == [1, 3, 5]
+
+    def test_it_can_reduce_every_step_before_sampling(self) -> None:
+        """Sampled inside: every step is reduced, some are kept."""
+        calls, history = [], MemoryReporter()
+
+        def translate(state):
+            calls.append(state["step"])
+            return {"step": state["step"]}
+
+        reporter = Translated(Sampled(history, every=2, final=False),
+                              translate)
+        for step in range(1, 6):
+            reporter.report({"step": step})
+        assert calls == [1, 2, 3, 4, 5]
+        assert history.series("step") == [1, 3, 5]
+
+    def test_it_feeds_a_plot_something_computed_from_a_field(self) -> None:
+        """The case it exists for: plot a reduction, keep no field."""
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[
+            PanelSpec("Peak", "flux", series=[SeriesSpec("peak", "peak")])]))
+        reporter = Translated(plotter, lambda s: {
+            "dt": s["dt"], "peak": float(np.max(s["field"]))})
+        reporter.report({"dt": 1.0, "field": np.full(1000, 3.0)})
+        assert plotter.history.history == [{"dt": 1.0, "peak": 3.0}]
+
+    def test_repr_names_the_translator(self) -> None:
+        """For a readable run log."""
+        def scalars(state):
+            return state
+        assert "scalars" in repr(Translated(MemoryReporter(), scalars))
 
 
 class ListSource(Source):

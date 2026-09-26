@@ -40,6 +40,7 @@ __all__ = [
     "Sampled",
     "SeriesSpec",
     "SocketReporter",
+    "Translated",
 ]
 
 
@@ -328,14 +329,30 @@ class PlotReporter(Reporter):
     """Collects the run in memory and renders a plot on close.
 
     The reporter is self-contained: it creates its own ``MemoryReporter`` and
-    uses it to keep the history that is rendered.  This keeps reporting simple
-    in the normal case while still allowing a caller to inspect the stored
-    history afterwards.
+    uses it to keep the history that is rendered.  That history holds only
+    the keys the spec names -- each series' key, each panel's ``x_key`` and
+    ``dt`` for the time axis -- so a twin carrying a large array does not
+    have it copied every step for a plot that never reads it.  To plot
+    something computed from such an array, reduce it first with
+    :class:`Translated`.
+
+    The keys are read from the spec when the reporter is built, so a panel
+    added to the spec afterwards is not recorded.
     """
 
     def __init__(self, spec: PlotSpec) -> None:
         self.spec = spec
-        self.history = MemoryReporter()
+        self.history = MemoryReporter(keys=self._plotted_keys(spec))
+
+    @staticmethod
+    def _plotted_keys(spec: PlotSpec) -> set[str]:
+        """Every key rendering the spec reads."""
+        keys = {"dt"}
+        for panel in spec.panels:
+            keys.update(series.key for series in panel.series)
+            if panel.x_key != "time_min":
+                keys.add(panel.x_key)
+        return keys
 
     def report(self, state: Mapping[str, Any]) -> None:
         """Record the step for later rendering."""
@@ -707,3 +724,58 @@ class Sampled(Reporter):
             f"Sampled({self.reporter!r}, {self.rate}, "
             f"kept {self._kept} of {self._steps})"
         )
+
+
+class Translated(Reporter):
+    """One reporter, handed a reduction of each step instead of all of it.
+
+    Wraps any reporter, as :class:`Sampled` does: that decides *when* a
+    reporter sees a step, and this decides *what* it sees.  *translate* is
+    called with each converged context and returns the mapping passed on --
+    the handful of numbers a plot needs, the scalars a CSV can hold, a
+    profile collapsed out of a field -- and nothing else from the step is
+    kept, so a twin publishing a large array costs a reporter only what it
+    reduces the array to.
+
+    The two nest either way round::
+
+        Sampled(Translated(Hdf5Reporter("field.h5"), profiles), interval=86400)
+        Translated(Sampled(CsvReporter("hourly.csv"), every=2), scalars)
+
+    The first reduces only the steps it keeps; the second reduces every
+    step and keeps some.
+
+    Args:
+        reporter: Where the reduced steps go.
+        translate: ``translate(state) -> mapping``.  Called once per step
+            with the read-only context; what it returns is copied into a
+            plain dict before it is passed on.
+
+    Raises:
+        TypeError: If *translate* is not callable.
+    """
+
+    def __init__(
+        self,
+        reporter: Reporter,
+        translate: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+    ) -> None:
+        if not callable(translate):
+            raise TypeError(
+                f"translate must be callable, got {type(translate).__name__}"
+            )
+        self.reporter = reporter
+        self.translate = translate
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Reduce the step and pass the reduction on."""
+        self.reporter.report(dict(self.translate(state)))
+
+    def close(self) -> None:
+        """Close the wrapped reporter."""
+        self.reporter.close()
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        name = getattr(self.translate, "__name__", "...")
+        return f"Translated({self.reporter!r}, {name})"

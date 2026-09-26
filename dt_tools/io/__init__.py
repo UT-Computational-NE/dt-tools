@@ -18,6 +18,8 @@ several times per step.
 :class:`ProgressReporter`   How far the run has got, on one line.
 :class:`CallbackReporter`   Hands each step to a function.
 :class:`CsvReporter`        Writes them as rows of a CSV file.
+:class:`Sampled`            Any reporter, on its own cadence.
+:class:`Translated`         Any reporter, handed a reduction of each step.
 :func:`run`                 The loop: poll, step, report.
 :func:`pipe`                The same loop with no twin: poll, report.
 ==========================  ==============================================
@@ -46,6 +48,7 @@ from dt_tools.io.reporters import (
     Sampled,
     SeriesSpec,
     SocketReporter,
+    Translated,
 )
 from dt_tools.io.netl_fetch import (
     NETLStreamSource,
@@ -76,6 +79,7 @@ __all__ = [
     "SocketReporter",
     "SocketSource",
     "Source",
+    "Translated",
     "available_dates",
     "pipe",
     "run",
