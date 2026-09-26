@@ -6,6 +6,7 @@ through a real twin.
 """
 
 from datetime import datetime
+from types import MappingProxyType
 
 import numpy as np
 import pytest
@@ -281,12 +282,13 @@ class TestTranslated:
         assert history.history == [{"peak": 9.0}]
 
     def test_the_reduction_is_a_plain_dict(self) -> None:
-        """Whatever mapping translate returns."""
+        """Whatever mapping translate returns -- here a read-only one."""
         seen = []
         reduced = Translated(CallbackReporter(seen.append),
-                             lambda s: {"x": s["x"]}.items().mapping)
+                             lambda s: MappingProxyType({"x": s["x"]}))
         reduced.report({"x": 1.0})
-        assert type(seen[0]) is dict
+        assert isinstance(seen[0], dict)
+        assert seen[0] == {"x": 1.0}
 
     def test_it_closes_the_wrapped_reporter(self) -> None:
         """So a file behind it is flushed."""
