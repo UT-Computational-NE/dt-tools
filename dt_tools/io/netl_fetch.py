@@ -333,6 +333,7 @@ class NETLStreamSource(ChainedNETLSource):
             keep the site's own names.
         dt_key: Context key the derived step size is published under.
         only_mapped: Publish only the columns named in *key_map*.
+        time_key: Also publish each row's own stamp, in POSIX seconds.
         skip_missing: Warn about dates the site lacks rather than raising.
         base_url: The site to pull from.
         timeout: Seconds to wait on the socket.
@@ -352,12 +353,14 @@ class NETLStreamSource(ChainedNETLSource):
         key_map: Mapping[str, str] | None = None,
         dt_key: str = "dt",
         only_mapped: bool = False,
+        time_key: str | None = None,
         skip_missing: bool = True,
         base_url: str = BASE_URL,
         timeout: float = 120.0,
     ) -> None:
         super().__init__(
-            key_map=key_map, dt_key=dt_key, only_mapped=only_mapped
+            key_map=key_map, dt_key=dt_key, only_mapped=only_mapped,
+            time_key=time_key,
         )
         self.days = _requested_days(
             start,
