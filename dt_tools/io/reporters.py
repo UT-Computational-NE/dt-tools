@@ -29,6 +29,7 @@ from typing import Any
 from dt_tools.core.rates import Ran, Rate
 
 __all__ = [
+    "AtClose",
     "CallbackReporter",
     "CsvReporter",
     "MemoryReporter",
@@ -779,3 +780,49 @@ class Translated(Reporter):
         """Return a string representation."""
         name = getattr(self.translate, "__name__", "...")
         return f"Translated({self.reporter!r}, {name})"
+
+
+class AtClose(Reporter):
+    """One reporter, handed only the last step, when the run ends.
+
+    The third answer to *when* a reporter hears about a run, beside every
+    step (a reporter on its own) and every so often (:class:`Sampled`): once,
+    at the end.  For a report that summarises the whole run -- written to a
+    file, sent over a socket -- whose content is decided at close::
+
+        AtClose(Translated(CsvReporter("summary.csv"), summarise))
+
+    ``summarise`` then runs once, on the final state, and whatever it reads
+    beyond that state -- a component's accumulated history -- is read as it
+    stands at the end.
+
+    The last step is held by reference rather than copied, as
+    :class:`Sampled` holds its final step: nothing runs between the last
+    step and the close of a :func:`~dt_tools.io.runner.run`, and copying
+    every step to keep one would cost what the wrapper exists to save.
+
+    A run with no steps reports nothing; the wrapped reporter is closed
+    either way.
+
+    Args:
+        reporter: Where the last step goes.
+    """
+
+    def __init__(self, reporter: Reporter) -> None:
+        self.reporter = reporter
+        self._last: Mapping[str, Any] | None = None
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Hold the step; only the last one held is ever passed on."""
+        self._last = state
+
+    def close(self) -> None:
+        """Report the last step, if there was one, and close."""
+        if self._last is not None:
+            last, self._last = self._last, None
+            self.reporter.report(last)
+        self.reporter.close()
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        return f"AtClose({self.reporter!r})"

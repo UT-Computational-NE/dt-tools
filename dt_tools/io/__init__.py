@@ -21,6 +21,7 @@ several times per step.
 :class:`CsvReporter`        Writes them as rows of a CSV file.
 :class:`Sampled`            Any reporter, on its own cadence.
 :class:`Translated`         Any reporter, handed a reduction of each step.
+:class:`AtClose`            Any reporter, handed only the last step, at the end.
 :func:`run`                 The loop: poll, step, report.
 :func:`pipe`                The same loop with no twin: poll, report.
 ==========================  ==============================================
@@ -38,6 +39,7 @@ Example:
 """
 
 from dt_tools.io.reporters import (
+    AtClose,
     CallbackReporter,
     CsvReporter,
     MemoryReporter,
@@ -69,6 +71,7 @@ from dt_tools.io.sources import (
 )
 
 __all__ = [
+    "AtClose",
     "Averaged",
     "CallbackReporter",
     "CsvReporter",
