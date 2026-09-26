@@ -13,6 +13,7 @@ import pytest
 
 from dt_tools import Component, Twin
 from dt_tools.io import (
+    AtClose,
     Averaged,
     CallbackReporter,
     CsvReporter,
@@ -349,6 +350,65 @@ class TestTranslated:
         def scalars(state):
             return state
         assert "scalars" in repr(Translated(MemoryReporter(), scalars))
+
+
+class TestAtClose:
+    """A reporter handed only the last step, when the run ends."""
+
+    def test_only_the_last_step_is_passed_on(self) -> None:
+        """Nothing reaches the wrapped reporter until close."""
+        history = MemoryReporter()
+        reporter = AtClose(history)
+        for step in range(3):
+            reporter.report({"step": step})
+        assert len(history) == 0
+        reporter.close()
+        assert history.series("step") == [2]
+
+    def test_a_run_with_no_steps_reports_nothing(self) -> None:
+        """But the wrapped reporter is still closed."""
+        seen, closed = [], []
+        reporter = AtClose(CallbackReporter(
+            seen.append, on_close=lambda: closed.append(1)))
+        reporter.close()
+        assert not seen
+        assert closed == [1]
+
+    def test_closing_twice_reports_once(self) -> None:
+        """The held step is handed over, not kept."""
+        history = MemoryReporter()
+        reporter = AtClose(history)
+        reporter.report({"step": 1})
+        reporter.close()
+        reporter.close()
+        assert len(history) == 1
+
+    def test_a_translation_runs_once_on_the_final_state(self) -> None:
+        """The summary case: the reduction is computed at the end only."""
+        calls, history = [], MemoryReporter()
+
+        def summarise(state):
+            calls.append(state["step"])
+            return {"last": state["step"]}
+
+        reporter = AtClose(Translated(history, summarise))
+        for step in range(5):
+            reporter.report({"step": step})
+        reporter.close()
+        assert calls == [4]
+        assert history.history == [{"last": 4}]
+
+    def test_it_works_through_run(self) -> None:
+        """The runner closes reporters, which is when this one reports."""
+        history = MemoryReporter()
+        run(Twin().add(Model()), ListSource(
+            [{"rod_TR": 1.0, "dt": 1.0}, {"rod_TR": 2.0, "dt": 1.0}]),
+            AtClose(history))
+        assert history.series("rod_TR") == [2.0]
+
+    def test_repr_names_what_it_wraps(self) -> None:
+        """For a readable run log."""
+        assert "MemoryReporter" in repr(AtClose(MemoryReporter()))
 
 
 class ListSource(Source):
