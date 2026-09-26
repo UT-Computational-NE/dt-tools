@@ -459,6 +459,77 @@ class TestTwoPhase:
         assert [step.name for step in plan] == ["critical_position", "poison"]
 
 
+class TestSameStep:
+    """same_step=True solves in execute, against the step's own state."""
+
+    def test_it_requires_what_the_gauge_reads(self) -> None:
+        """So the resolver orders it after them."""
+        search = critical_search(model=core_twin(poisoned=True),
+                                 same_step=True)
+        assert search.requires == {"poison_bias"}
+        assert search.finalizes_from == set()
+
+    def test_a_state_dependent_target_is_required_too(self) -> None:
+        """The target is read in execute as well."""
+        target = Function(lambda ctx: ctx["demand"], depends_on={"demand"})
+        search = critical_search(target=target, same_step=True)
+        assert search.requires == {"demand"}
+
+    def test_there_is_no_lag(self) -> None:
+        """The first step already publishes a solved position."""
+        search = critical_search(initial=100.0, same_step=True)
+        solved = critical_search().solve_now({})
+        twin = Twin().add(search)
+        assert twin.step({})["rod_position"] == pytest.approx(solved)
+
+    def test_each_step_is_critical_against_its_own_state(self) -> None:
+        """A drifting poison is answered in the step it drifts."""
+        model = core_twin(poisoned=True)
+        search = critical_search(model=model, same_step=True,
+                                 tolerance=1e-6)
+        twin = Twin().add(Poison()).add(search)
+        for _ in range(4):
+            state = twin.step({})
+            k = model.run({"rod_position": state["rod_position"],
+                           "poison_bias": state["poison_bias"]})["k_eff"]
+            assert k == pytest.approx(1.0, abs=1e-6)
+
+    def test_execute_is_repeatable(self) -> None:
+        """It reads only the context and the committed state."""
+        search = critical_search(model=core_twin(poisoned=True),
+                                 same_step=True)
+        first = {"poison_bias": 1.0e-4}
+        second = {"poison_bias": 1.0e-4}
+        search.execute(first)
+        search.execute(second)
+        assert first["rod_position"] == second["rod_position"]
+        assert search.knob == pytest.approx(480.0)  # nothing committed yet
+
+    def test_finalize_commits_rather_than_re_solving(self) -> None:
+        """The answer published is the one warm starts build on."""
+        search = critical_search(same_step=True)
+        ctx = {}
+        search.execute(ctx)
+        evaluations = search._pending[2]  # pylint: disable=protected-access
+        search.finalize_step(ctx)
+        assert search.knob == pytest.approx(ctx["rod_position"])
+        assert search.evaluations == evaluations
+
+    def test_it_is_ordered_after_what_it_reads(self) -> None:
+        """No longer first in the plan, as the lagged search is."""
+        model = core_twin(poisoned=True)
+        twin = Twin().add(critical_search(model=model, same_step=True))
+        twin.add(Poison())
+        plan = twin.validate({})
+        assert [step.name for step in plan] == ["poison", "critical_position"]
+
+    def test_the_default_still_lags(self) -> None:
+        """Opt-in, so a controller keeps its one step."""
+        assert critical_search().same_step is False
+        assert "same_step" not in repr(critical_search())
+        assert "same_step" in repr(critical_search(same_step=True))
+
+
 class TestSaturation:
     """A target the knob cannot reach is a real state, not an error."""
 

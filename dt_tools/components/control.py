@@ -14,7 +14,15 @@ instances with the outer twin.
 
 Two-phase like any stateful component: ``execute`` publishes the committed
 knob position, ``finalize_step`` re-solves once per step.  That keeps the
-search out of the loop beside it, at one step of lag.
+search out of the loop beside it, at one step of lag -- right for a
+controller, whose move answers what it last saw.
+
+``same_step=True`` solves in ``execute`` instead, against the step's own
+context, and ``finalize_step`` only commits that answer.  That is the other
+question a search answers -- where *would* the knob have had to be, this
+step -- and it costs the search its place outside the plan: it requires
+what the gauge reads, so the resolver orders it after them, and a search
+whose gauge reads its own knob's consequences joins a coupled group.
 
 A target the knob cannot reach is a normal state -- rods fully withdrawn and
 still subcritical -- so the knob holds at that bound and a flag says so,
@@ -241,6 +249,9 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         strict: Raise :class:`TargetUnreachableError` instead of saturating.
         saturation_key: Publish whether the knob is against a bound.  A
             saturated knob means the target is not being met.
+        same_step: Solve in ``execute`` against the step's own state, with
+            no lag, rather than at finalize for the next step.  The search
+            then requires what the gauge and target read.
 
     Raises:
         ValueError: If neither or both of *model* and *evaluate* are given,
@@ -266,6 +277,7 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         warm_start: float | None = 0.05,
         strict: bool = False,
         saturation_key: str | None = None,
+        same_step: bool = False,
     ) -> None:
         if (model is None) == (evaluate is None):
             raise ValueError(
@@ -319,6 +331,7 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         self.warm_start = warm_start
         self.strict = bool(strict)
         self.saturation_key = saturation_key
+        self.same_step = bool(same_step)
         # Stored, not resolved: a model built up with chained add() calls
         # after this component is constructed must still be described
         # correctly, so the inference runs on access.
@@ -327,6 +340,9 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         self._saturated = False
         self._evaluations = 0
         self._solved = False
+        # The solve execute made this step, committed at finalize.  None
+        # until one is made, and cleared by the commit.
+        self._pending: tuple[float, bool, int] | None = None
 
     def _model_reads(self) -> frozenset[str]:
         """Keys the model needs from outside itself.
@@ -352,9 +368,10 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
 
     @property
     def requires(self) -> set[str]:
-        """Nothing: the solve happens at finalize, which keeps the search out
-        of the loop beside it."""
-        return set()
+        """Nothing, since the solve happens at finalize and that keeps the
+        search out of the loop beside it -- unless it solves in the same
+        step, when it needs what the gauge and target read."""
+        return self._reads() if self.same_step else set()
 
     @property
     def provides(self) -> set[str]:
@@ -373,25 +390,44 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         declared -- and still checked before the run rather than inside a
         trial evaluation.
         """
+        return set() if self.same_step else self._reads()
+
+    def _reads(self) -> set[str]:
+        """What the gauge and the target read."""
         declared = (
             self._model_reads() if self._declared is None else self._declared
         )
         return set(declared) | set(self.target.depends_on)
 
     def execute(self, ctx: Any) -> None:
-        """Publish the committed knob position.  Repeatable by construction."""
-        ctx[self.knob_key] = self._knob
+        """Publish the knob position.  Repeatable by construction.
+
+        The committed one, or with *same_step* one solved against *ctx*
+        now.  That solve reads only *ctx* and the committed state, so a
+        repeated sweep over the same context gives the same answer.
+        """
+        if self.same_step:
+            self._pending = self._search(ctx)
+            knob, saturated, _ = self._pending
+        else:
+            knob, saturated = self._knob, self._saturated
+        ctx[self.knob_key] = knob
         if self.saturation_key is not None:
-            ctx[self.saturation_key] = self._saturated
+            ctx[self.saturation_key] = saturated
 
     def finalize_step(self, ctx: Mapping[str, Any]) -> None:
-        """Re-solve for the knob, once per step.
+        """Re-solve for the knob, once per step -- or with *same_step*,
+        commit the solve ``execute`` already made.
 
         Raises:
             TargetUnreachableError: If strict and the target is out of range.
             SearchDidNotConvergeError: If the bracket will not close.
         """
-        self._knob, self._saturated, self._evaluations = self._search(ctx)
+        if self.same_step and self._pending is not None:
+            outcome, self._pending = self._pending, None
+        else:
+            outcome = self._search(ctx)
+        self._knob, self._saturated, self._evaluations = outcome
         self._solved = True
 
     # -- Solving ------------------------------------------------------
@@ -554,7 +590,8 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
     def __repr__(self) -> str:
         """Return a string representation of the component."""
         gauge = self.gauge_key if self.gauge_key is not None else "callable"
+        lag = ", same_step" if self.same_step else ""
         return (
             f"ControlSearch(name={self._name!r}, {self.knob_key!r} -> "
-            f"{gauge!r}, knob={self._knob:.6g})"
+            f"{gauge!r}, knob={self._knob:.6g}{lag})"
         )
