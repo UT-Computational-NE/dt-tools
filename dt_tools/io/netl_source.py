@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from dt_tools.io.sources import CsvSource, Source
+from dt_tools.io.sources import CsvSource, Source, as_seconds
 
 __all__ = ["NETLSource", "NETL_KEY_MAP", "TIME_COLUMN"]
 
@@ -81,6 +81,12 @@ class _NETLDayReader(CsvSource):
             row[TIME_COLUMN] = (moment - self._epoch[0]).total_seconds()
         return row
 
+    def _clock(self, row: Mapping[str, Any]) -> float:
+        """The row's own stamp as POSIX seconds: the run's first, plus the
+        seconds elapsed since it."""
+        assert self._epoch[0] is not None  # set by the first row read
+        return as_seconds(self._epoch[0]) + float(row[TIME_COLUMN])
+
 
 class ChainedNETLSource(Source):
     """Several NETL files read as one continuous run, a row at a time.
@@ -97,6 +103,10 @@ class ChainedNETLSource(Source):
             Pass ``{}`` to keep the site's own names.
         dt_key: Context key the derived step size is published under.
         only_mapped: Publish only the columns named in *key_map*.
+        time_key: Also publish each row's own stamp, in POSIX seconds,
+            under this key -- a stamp without a zone read as UTC.  What
+            lets the run be aligned with another stream; see
+            :class:`~dt_tools.io.sources.Joined`.
     """
 
     def __init__(
@@ -105,6 +115,7 @@ class ChainedNETLSource(Source):
         key_map: Mapping[str, str] | None = None,
         dt_key: str = "dt",
         only_mapped: bool = False,
+        time_key: str | None = None,
     ) -> None:
         # None takes the site defaults; a non-empty map is merged over them
         # so a caller adding one column keeps the rod names. An explicit
@@ -121,6 +132,7 @@ class ChainedNETLSource(Source):
             "time_column": TIME_COLUMN,
             "dt_key": dt_key,
             "only_mapped": only_mapped,
+            "time_key": time_key,
         }
         self._epoch: list[datetime | None] = [None]
         self._reader: _NETLDayReader | None = None
@@ -200,6 +212,7 @@ class NETLSource(ChainedNETLSource):
         key_map: Column name to context key, merged over :data:`NETL_KEY_MAP`.
         dt_key: Context key the derived step size is published under.
         only_mapped: Publish only the columns named in *key_map*.
+        time_key: Also publish each row's own stamp, in POSIX seconds.
 
     Raises:
         FileNotFoundError: If *files* matches nothing.
@@ -212,9 +225,11 @@ class NETLSource(ChainedNETLSource):
         key_map: Mapping[str, str] | None = None,
         dt_key: str = "dt",
         only_mapped: bool = False,
+        time_key: str | None = None,
     ) -> None:
         super().__init__(
-            key_map=key_map, dt_key=dt_key, only_mapped=only_mapped
+            key_map=key_map, dt_key=dt_key, only_mapped=only_mapped,
+            time_key=time_key,
         )
 
         if isinstance(files, (str, Path)):
