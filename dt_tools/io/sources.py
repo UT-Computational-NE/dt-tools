@@ -8,7 +8,7 @@ size.  It is deliberately not a component -- see the module docstring of
 
 from __future__ import annotations
 
-import csv, time
+import csv, time, socket
 import math
 import warnings
 from abc import ABC, abstractmethod
@@ -716,37 +716,171 @@ class Joined(Source):  # pylint: disable=too-many-instance-attributes
 
 
 class SocketSource(Source):
-    """Reads a step's inputs from a socket.  **Not implemented.**
+    """Read inputs from a TCP socket.
 
-    The shape is fixed so the rest of the package can be written against it,
-    but the wire format is undecided -- and it determines the dependency as
-    well as the framing.  Three things it leaves open: whether a read blocks
-    when no sample has arrived, how staleness is detected, and what a dropped
-    connection does.
+    Connects as a client to a sender that listens, and reads a stream of
+    MessagePack envelopes. 
+    
+    Any language may implement the sender side
+    
+    Specification of wire format:
 
-    Until then, poll in your own loop and pass the readings to
-    :meth:`~dt_tools.core.twin.Twin.step`.
+    **Framing.** A bare concatenation of MessagePack objects, no length
+    prefix and no delimiter.
+
+    **Envelope.** A map with three required fields::
+
+        {
+            "timestamp_ns": 1789234567123456789,
+            "data": {"dt": 0.05, "TR": 300.0, ...},
+        }
+
+    ``timestamp_ns`` is Unix epoch time in nanoseconds, sender should timestamp when
+    transmits so this source can check for staleness.
+
+    ``data`` maps input names to values. Only this is returned from
+    :meth:`read`.
+
+    Unknown top-level fields are ignored.
 
     Args:
-        host: Address to read from.
-        port: TCP port.
-
+        host: Address of the sender. 
+        port: TCP port of the sender.
+        timeout: Maximum seconds to wait for data, applied per socket.
+            ``None`` blocks indefinitely.
+        max_age: Maximum allowed sample age in seconds. Compares the
+            sender's clock against this host's. 
+            ``None`` disables staleness checking.
+        drain: Return the newest immediately-available envelope, discarding
+            older buffered ones. When off (by default), returns every
+            envelope in order.
+        max_buffer: Cap on buffered bytes
     Raises:
-        NotImplementedError: Always, on construction.
+        ImportError: If msgpack is not installed.
+        TimeoutError: If no data arrives before the configured timeout.
+        StaleSampleError: If a sample is older than ``max_age``.
+        ConnectionError: If the sender disconnects mid-envelope.
+        ValueError: On an unsupported envelope version.
+        TypeError: On an envelope that does not match the shape above.
     """
+    VERSION = 1
 
-    def __init__(self, host: str, port: int) -> None:
-        raise NotImplementedError(
-            f"SocketSource({host!r}, {port}) is a placeholder: the wire "
-            "format has not been chosen, so nothing here would agree with "
-            "the plant. Poll in your own loop and pass the readings to "
-            "twin.step(), or use CsvSource to replay a recorded run."
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        timeout: float | None = None,
+        max_age: float | None = None,
+        drain: bool = False,
+        max_buffer: int = 8 * 1024 * 1024,
+    ) -> None:
+        if msgpack is None:
+            raise ImportError("SocketSource requires msgpack. ")
+
+        if timeout is not None and timeout <= 0.0:
+            raise ValueError(f"timeout must be > 0 or None, got {timeout}")
+
+        if max_age is not None and max_age <= 0.0:
+            raise ValueError(f"max_age must be > 0 or None, got {max_age}")
+
+        self._max_age = max_age
+        self._drain = drain
+        self._unpacker = msgpack.Unpacker(
+            raw=False, max_buffer_size=max_buffer
         )
+        self._fed = 0
+        self._consumed = 0
 
-    def read(self) -> dict[str, Any] | None:  # pragma: no cover - unreachable
-        """Unreachable: construction always raises."""
-        raise NotImplementedError
+        self._socket = socket.create_connection((host, port), timeout=timeout)
+        try:
+            self._socket.settimeout(timeout)
+        except OSError:
+            self._socket.close()
+            raise
 
+    def read(self) -> dict[str, Any] | None:
+        """Return the next non-stale input sample, or None at end of stream."""
+        message = self._next_message()
+        if message is None:
+            return None
+        if self._drain:
+            while (newer := self._buffered_message()) is not None:
+                message = newer
+        return self._unwrap(message)
+
+    def _next_message(self) -> Any | None:
+        """Read until one complete envelope decodes, or the sender closes."""
+        while True:
+            message = self._buffered_message()
+            if message is not None:
+                return message
+            try:
+                chunk = self._socket.recv(65536)
+            except TimeoutError as exc:
+                raise TimeoutError(
+                    "Timed out waiting for socket input"
+                ) from exc
+            if not chunk:
+                if self._fed > self._consumed:
+                    raise ConnectionError(
+                        "Sender closed mid-envelope; stream is truncated"
+                    )
+                return None
+            self._fed += len(chunk)
+            self._unpacker.feed(chunk)
+
+    def _buffered_message(self) -> Any | None:
+        """Return a complete envelope already buffered, else None."""
+        try:
+            message = next(self._unpacker)
+        except StopIteration:
+            return None
+        self._consumed = self._unpacker.tell()
+        return message
+
+    def _unwrap(self, message: Any) -> dict[str, Any]:
+        """Validate one envelope and return its data."""
+        if not isinstance(message, dict):
+            raise TypeError(
+                "SocketSource expected a MessagePack map, got "
+                f"{type(message).__name__}"
+            )
+
+        version = message.get("v")
+        if version != self.VERSION:
+            raise ValueError(
+                f"SocketSource speaks envelope version {self.VERSION}, "
+                f"sender sent {version!r}"
+            )
+
+        timestamp_ns = message.get("timestamp_ns")
+        if not isinstance(timestamp_ns, int) or isinstance(timestamp_ns, bool):
+            raise TypeError(
+                "SocketSource envelope requires integer 'timestamp_ns', "
+                f"got {type(timestamp_ns).__name__}"
+            )
+
+        data = message.get("data")
+        if not isinstance(data, dict):
+            raise TypeError(
+                "SocketSource envelope requires map 'data', got "
+                f"{type(data).__name__}"
+            )
+
+        if self._max_age is not None:
+            age = (time.time_ns() - timestamp_ns) / 1e9
+            if age > self._max_age:
+                raise StaleSampleError(
+                    f"Socket sample is {age:.3f} s old; maximum allowed "
+                    f"age is {self._max_age:.3f} s"
+                )
+
+        return data
+
+    def close(self) -> None:
+        """Close the socket."""
+        self._socket.close()
 class StaleSampleError(RuntimeError):
     """Raised when a received sample is older than allowed."""
 

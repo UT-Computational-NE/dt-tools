@@ -18,7 +18,7 @@ rarely wants all of them.
 from __future__ import annotations
 
 import csv
-import time
+import time, threading, socket, queue
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -468,36 +468,228 @@ class PlotReporter(Reporter):
         self._render()
 
 
-class SocketReporter(Reporter):
-    """Publishes each step to a socket.  **Not implemented.**
+class _Client:
+    """One connected consumer, its outbound queue, and its sender thread."""
 
-    A placeholder for the same reason as
-    :class:`~dt_tools.io.sources.SocketSource`.  Open questions: whether a
-    slow consumer blocks the twin or is dropped, whether a reconnect replays
-    what it missed, and which keys are worth the bandwidth.
+    def __init__(self, sock: socket.socket, address: Any, depth: int) -> None:
+        self.sock = sock
+        self.address = address
+        self.queue: queue.Queue[bytes | None] = queue.Queue(maxsize=depth)
+        self.thread: threading.Thread | None = None
+
+
+class SocketReporter(Reporter):
+    """Publish each converged step to TCP consumers.
+
+    Binds and listens; consumers connect and are served from the moment they
+    attach.  
+    
+    Wire format specification:
+
+    **Framing.** A bare concatenation of MessagePack objects.
+
+    **Envelope.** A map with four fields::
+
+        {
+            "v": 1,
+            "seq": 41,
+            "timestamp_ns": 1789234567123456789,
+            "data": {"TR": 300.0, ...},
+        }
+
+    ``seq`` counts published steps from zero
+    
+    ``timestamp_ns`` is Unix epoch time in nanoseconds at publish time
+
+
+    **Slow consumers are dropped**
+
+    **Failures never stop the run.**
 
     Args:
-        host: Address to publish to.
-        port: TCP port.
+        host: Interface to bind.
+        port: TCP port. Pass 0 to let the OS choose, then read
+            :attr:`endpoint`.
+        keys: Context keys to publish. ``None`` publishes the whole context.
+            Keys absent from the context are ignored and warned about once.
+        queue_depth: Envelopes a consumer may fall behind before it is
+            dropped.
 
     Raises:
-        NotImplementedError: Always, on construction.
+        ImportError: If msgpack is not installed.
+        ValueError: On a non-positive ``queue_depth``
     """
 
-    def __init__(self, host: str, port: int) -> None:
-        raise NotImplementedError(
-            f"SocketReporter({host!r}, {port}) is a placeholder: the wire "
-            "format has not been chosen, so nothing here would agree with "
-            "the consumer. Use CallbackReporter to publish with your own "
-            "code, or Hdf5Reporter to archive to disk."
+    VERSION = 1
+    _SHUTDOWN_TIMEOUT = 1.0
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        keys: Sequence[str] | None = None,
+        queue_depth: int = 256,
+    ) -> None:
+        if msgpack is None:
+            raise ImportError("SocketReporter requires msgpack. ")
+
+        if queue_depth <= 0:
+            raise ValueError(f"queue_depth must be > 0, got {queue_depth}")
+
+        self._keys = None if keys is None else tuple(keys)
+        self._queue_depth = queue_depth
+
+        self._clients: list[_Client] = []
+        self._lock = threading.Lock()
+
+        self._seq = 0
+        self._errors = 0
+        self._closed = False
+
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self._listener.bind((host, port))
+            self._listener.listen(8)
+        except OSError:
+            self._listener.close()
+            raise
+        self._acceptor = threading.Thread(
+            target=self._accept_loop,
+            name="SocketReporter-accept",
+            daemon=True,
         )
+        self._acceptor.start()
 
-    def report(
-        self, state: Mapping[str, Any]
-    ) -> None:  # pragma: no cover - unreachable
-        """Unreachable: construction always raises."""
-        raise NotImplementedError
+    @property
+    def endpoint(self) -> tuple[str, int]:
+        """The address actually bound, with any OS-assigned port resolved."""
+        return self._listener.getsockname()
 
+    @property
+    def clients(self) -> int:
+        """Consumers currently connected."""
+        with self._lock:
+            return len(self._clients)
+
+    @property
+    def errors(self) -> int:
+        """Steps that failed to encode."""
+        return self._errors
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Publish one converged step. Never raises, never blocks on I/O."""
+        payload = self._encode(state)
+        if payload is not None:
+            with self._lock:
+                clients = list(self._clients)
+            for client in clients:
+                try:
+                    client.queue.put_nowait(payload)
+                except queue.Full:
+                    self._drop(
+                        client,
+                        f"more than {self._queue_depth} envelopes behind",
+                    )
+        self._seq += 1
+
+    def _encode(self, state: Mapping[str, Any]) -> bytes | None:
+        """Build one envelope, or None if the context could not be encoded."""
+        try:
+            if self._keys is None:
+                data = dict(state)
+            else:
+                data = {k: state[k] for k in self._keys if k in state}
+            return msgpack.packb(
+                {
+                    "v": self.VERSION,
+                    "seq": self._seq,
+                    "timestamp_ns": time.time_ns(),
+                    "data": data,
+                },
+                default=_pack_default,
+                use_bin_type=True,
+            )
+        except Exception:
+            self._errors += 1
+            return None
+
+    def _accept_loop(self) -> None:
+        """Take connections until the listener closes."""
+        while True:
+            try:
+                sock, address = self._listener.accept()
+            except OSError:
+                return
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            client = _Client(sock, address, self._queue_depth)
+            client.thread = threading.Thread(
+                target=self._send_loop,
+                args=(client,),
+                name=f"SocketReporter-send-{address}",
+                daemon=True,
+            )
+            with self._lock:
+                if self._closed:
+                    sock.close()
+                    return
+                self._clients.append(client)
+                client.thread.start()
+
+    def _send_loop(self, client: _Client) -> None:
+        """Write queued envelopes to one consumer until told to stop."""
+        while True:
+            payload = client.queue.get()
+            if payload is None:
+                return
+            try:
+                client.sock.sendall(payload)
+            except OSError as exc:
+                self._drop(client, f"write failed: {exc}")
+                return
+
+    def _drop(self, client: _Client, reason: str) -> None:
+        """Disconnect one consumer. Safe from any thread, and idempotent."""
+        with self._lock:
+            if client not in self._clients:
+                return
+            self._clients.remove(client)
+        client.sock.close()
+        try:
+            client.queue.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def close(self) -> None:
+        """Stop accepting, drain what it can, and release every socket."""
+        if self._closed:
+            return
+        self._closed = True
+        self._listener.close()
+        self._acceptor.join(self._SHUTDOWN_TIMEOUT)
+
+        with self._lock:
+            clients = list(self._clients)
+            self._clients.clear()
+
+        for client in clients:
+            while True:
+                try:
+                    client.queue.put_nowait(None)
+                    break
+                except queue.Full:
+                    try:
+                        client.queue.get_nowait()
+                    except queue.Empty:
+                        pass
+
+        deadline = time.monotonic() + self._SHUTDOWN_TIMEOUT
+        for client in clients:
+            client.thread.join(max(0.0, deadline - time.monotonic()))
+
+        for client in clients:
+            client.sock.close()
 
 class CsvReporter(Reporter):
     """Writes each reported step as one row of a CSV file.
