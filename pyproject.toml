@@ -26,7 +26,10 @@ classifiers = [
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
-    "pylint>=3.0",
+    # Capped below 4.1, which starts reporting abstract-method on the
+    # CrossSection and ChainBatemanComponent mixins.  Both are abstract by
+    # design; lift the cap once they carry documented local disables.
+    "pylint>=3.0,<4.1"
     "dt_tools[net]"
 ]
 viz = [
