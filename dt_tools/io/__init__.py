@@ -51,8 +51,8 @@ from dt_tools.io.reporters import (
     Sampled,
     SeriesSpec,
     SocketReporter,
-    ZmqReporter,
     Translated,
+    ZmqReporter,
 )
 from dt_tools.io.netl_fetch import (
     NETLStreamSource,
@@ -69,7 +69,9 @@ from dt_tools.io.sources import (
     SocketSource,
     Source,
     as_seconds,
-), ZmqSource
+    ZmqSource,
+    StaleSampleError,
+)
 
 __all__ = [
     "AtClose",
@@ -98,7 +100,8 @@ __all__ = [
     "as_seconds",
     "available_dates",
     "pipe",
+    "run",
     "ZmqReporter",
     "ZmqSource",
-    "run",
+    "StaleSampleError",
 ]

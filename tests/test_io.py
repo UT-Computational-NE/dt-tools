@@ -25,9 +25,7 @@ from dt_tools.io import (
     Reporter,
     Reporters,
     SeriesSpec,
-    SocketReporter,
     Sampled,
-    SocketSource,
     Source,
     Translated,
     pipe,
@@ -979,29 +977,6 @@ class TestRunner:
         with pytest.raises(TypeError, match="must be Reporter instances"):
             run(self._twin(), source, [lambda state: None])
         source.close()
-
-
-class TestSocketStubs:
-    """Placeholders, honest about being placeholders."""
-
-    def test_the_source_says_what_is_missing(self) -> None:
-        """And what to do instead."""
-        with pytest.raises(NotImplementedError) as info:
-            SocketSource("127.0.0.1", 9000)
-        assert "wire format has not been chosen" in str(info.value)
-        assert "CsvSource" in str(info.value)
-
-    def test_the_reporter_says_what_is_missing(self) -> None:
-        """Likewise."""
-        with pytest.raises(NotImplementedError) as info:
-            SocketReporter("127.0.0.1", 5555)
-        assert "wire format has not been chosen" in str(info.value)
-        assert "Hdf5Reporter" in str(info.value)
-
-    def test_they_are_reporters_and_sources_by_type(self) -> None:
-        """So the shape is fixed even though the body is not."""
-        assert issubclass(SocketReporter, Reporter)
-        assert issubclass(SocketSource, Source)
 
 
 class TestRealWorldCsvFiles:
