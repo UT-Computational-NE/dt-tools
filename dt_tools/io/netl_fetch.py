@@ -11,6 +11,8 @@ moment it is exhausted.  Peak disk is ``(depth + 1) * 70 MB`` however long the
 range, and the download of the next day overlaps the calculation of the
 current one.
 
+:class:`NETLSource` reads the same files from disk instead.
+
 Example:
     >>> from dt_tools.io.netl_fetch import NETLStreamSource
     >>> with NETLStreamSource("2024-11-08", "2024-11-22") as source:
@@ -35,12 +37,127 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
 
-from dt_tools.io.netl_source import ChainedNETLSource
+from dt_tools.io.chained_csv import ChainedCsvSource
 
 __all__ = [
+    "NETLSource",
     "NETLStreamSource",
+    "NETL_KEY_MAP",
+    "TIME_COLUMN",
     "available_dates",
 ]
+
+#: The site's column names, in the notation the twin components use.
+NETL_KEY_MAP = {
+    "Tran": "TR",
+    "Shim1": "S1",
+    "Shim2": "S2",
+    "Reg": "RR",
+}
+
+#: The column holding the wall-clock stamp, which becomes elapsed seconds.
+TIME_COLUMN = "Timestamp"
+
+
+def _site_key_map(key_map: Mapping[str, str] | None) -> dict[str, str]:
+    """*key_map* with the site's names under it.
+
+    None takes the site defaults; a non-empty map is merged over them so a
+    caller adding one column keeps the rod names.  An explicit empty map is
+    the documented way to keep the site's own names -- merging it would
+    silently make it a no-op.
+    """
+    if key_map is None:
+        return dict(NETL_KEY_MAP)
+    if key_map:
+        return {**NETL_KEY_MAP, **key_map}
+    return {}
+
+
+class ChainedNETLSource(ChainedCsvSource):
+    """Several NETL files read as one continuous run, a row at a time.
+
+    :class:`~dt_tools.io.sources.ChainedCsvSource` with the site's time column
+    and column names.  Subclasses say where the files come from by
+    implementing :meth:`_next_file`, and what becomes of one once it is
+    exhausted by overriding :meth:`_release`, which keeps it by default.
+
+    Args:
+        files: A path, a glob pattern, or an iterable of paths; None for a
+            subclass that supplies its own.
+        key_map: Column name to context key, merged over :data:`NETL_KEY_MAP`.
+            Pass ``{}`` to keep the site's own names.
+        dt_key: Context key the derived step size is published under.
+        only_mapped: Publish only the columns named in *key_map*.
+        time_key: Also publish each row's own stamp, in POSIX seconds,
+            under this key -- a stamp without a zone read as UTC.  What
+            lets the run be aligned with another stream; see
+            :class:`~dt_tools.io.sources.Joined`.
+
+    Raises:
+        FileNotFoundError: If *files* matches nothing.
+    """
+
+    def __init__(
+        self,
+        files: str | Path | Iterable[str | Path] | None = None,
+        *,
+        key_map: Mapping[str, str] | None = None,
+        dt_key: str = "dt",
+        only_mapped: bool = False,
+        time_key: str | None = None,
+    ) -> None:
+        try:
+            super().__init__(
+                files, time_column=TIME_COLUMN, key_map=_site_key_map(key_map),
+                dt_key=dt_key, only_mapped=only_mapped, time_key=time_key,
+            )
+        except FileNotFoundError as error:
+            raise FileNotFoundError(
+                f"No NETL CSV files found for {files!r}") from error
+
+
+class NETLSource(ChainedNETLSource):
+    """Replays a NETL run held in one or more CSV files on disk.
+
+    ``files`` accepts a path, a glob pattern, or an iterable of paths.  Files
+    are read in the order given; glob matches are sorted.
+
+    Rows are published as :class:`~dt_tools.io.sources.CsvSource` publishes
+    them -- one dict per row, with ``dt`` forward-differenced from the
+    timestamp -- so the source can be iterated or handed to
+    :func:`~dt_tools.io.runner.run`.
+
+    Example:
+        >>> with NETLSource("data/2024_11_*.csv") as source:
+        ...     for inputs in source:
+        ...         twin.step(inputs)
+
+    Args:
+        files: A path, a glob pattern, or an iterable of paths.
+        key_map: Column name to context key, merged over :data:`NETL_KEY_MAP`.
+        dt_key: Context key the derived step size is published under.
+        only_mapped: Publish only the columns named in *key_map*.
+        time_key: Also publish each row's own stamp, in POSIX seconds.
+
+    Raises:
+        FileNotFoundError: If *files* matches nothing.
+    """
+
+    def __init__(
+        self,
+        files: str | Path | Iterable[str | Path],
+        *,
+        key_map: Mapping[str, str] | None = None,
+        dt_key: str = "dt",
+        only_mapped: bool = False,
+        time_key: str | None = None,
+    ) -> None:
+        super().__init__(
+            files, key_map=key_map, dt_key=dt_key, only_mapped=only_mapped,
+            time_key=time_key,
+        )
+
 
 #: The digital twin site the data is served from.
 BASE_URL = "https://nuclear-twins.tacc.utexas.edu"
@@ -313,7 +430,7 @@ class NETLStreamSource(ChainedNETLSource):
     Days are downloaded ahead of the reader and deleted as they are consumed,
     so a range of any length costs ``(depth + 1) * 70 MB`` of disk and one row
     of memory.  Rows are published as
-    :class:`~dt_tools.io.netl_source.NETLSource` publishes them, with the
+    :class:`NETLSource` publishes them, with the
     site's column names mapped to the twin's and ``dt`` derived from the
     timestamp.
 
@@ -329,7 +446,7 @@ class NETLStreamSource(ChainedNETLSource):
         directory: Where files land.  A temporary directory by default, which
             is removed on close.
         key_map: Column name to context key, merged over
-            :data:`~dt_tools.io.netl_source.NETL_KEY_MAP`.  Pass ``{}`` to
+            :data:`NETL_KEY_MAP`.  Pass ``{}`` to
             keep the site's own names.
         dt_key: Context key the derived step size is published under.
         only_mapped: Publish only the columns named in *key_map*.

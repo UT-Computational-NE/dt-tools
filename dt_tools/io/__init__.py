@@ -55,15 +55,16 @@ from dt_tools.io.reporters import (
     Translated,
 )
 from dt_tools.io.netl_fetch import (
+    NETL_KEY_MAP,
+    NETLSource,
     NETLStreamSource,
     available_dates,
 )
-from dt_tools.io.netl_source import NETL_KEY_MAP, NETLSource
+from dt_tools.io.chained_csv import ChainedCsvSource
 from dt_tools.io.progress import ProgressReporter
 from dt_tools.io.runner import pipe, run
 from dt_tools.io.sources import (
     Averaged,
-    ChainedCsvSource,
     CsvSource,
     Joined,
     LateEventError,

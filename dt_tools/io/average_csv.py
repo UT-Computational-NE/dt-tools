@@ -30,8 +30,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-from dt_tools.io.netl_fetch import NETLStreamSource
-from dt_tools.io.netl_source import NETLSource
+from dt_tools.io.netl_fetch import NETLSource, NETLStreamSource
 from dt_tools.io.reporters import CsvReporter
 from dt_tools.io.runner import pipe
 from dt_tools.io.sources import Averaged, Source
