@@ -48,7 +48,7 @@ Requires numpy, which core ``dt_tools`` does not::
 
 from __future__ import annotations
 
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -706,7 +706,7 @@ class BatemanComponent(Component):
         return self
 
 
-class ChainBatemanComponent(BatemanComponent):
+class ChainBatemanComponent(BatemanComponent, ABC):
     """A :class:`BatemanComponent` driven by a :class:`DecayChain`.
 
     The usual case: the matrix and source come from a declared chain,
