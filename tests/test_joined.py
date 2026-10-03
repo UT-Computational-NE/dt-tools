@@ -12,10 +12,10 @@ import pytest
 
 from dt_tools.io import (
     Averaged,
+    ChainedCsvSource,
     CsvSource,
     Joined,
     LateEventError,
-    NETLSource,
     Source,
     as_seconds,
 )
@@ -157,8 +157,8 @@ class TestCsvTimeKey:
             CsvSource(path, time_key="time")
 
 
-class TestNetlTimeKey:
-    """A NETL run publishes absolute time, continuous across its files."""
+class TestChainedTimeKey:
+    """A run split across files publishes absolute time, continuous across them."""
 
     @staticmethod
     def _write_day(directory, day: date):
@@ -172,7 +172,8 @@ class TestNetlTimeKey:
         first = date(2026, 8, 11)
         for offset in (0, 1):
             self._write_day(tmp_path, first + timedelta(days=offset))
-        with NETLSource(str(tmp_path / "*.csv"), time_key="time") as source:
+        with ChainedCsvSource(str(tmp_path / "*.csv"), time_column="Timestamp",
+                              time_key="time") as source:
             times = [row["time"] for row in source]
         assert times[:3] == [MIDNIGHT, MIDNIGHT + 1, MIDNIGHT + 2]
         assert times[3] == MIDNIGHT + 86400.0
@@ -180,7 +181,8 @@ class TestNetlTimeKey:
     def test_without_a_time_key_nothing_changes(self, tmp_path) -> None:
         """Opt-in: existing readers see no new key."""
         self._write_day(tmp_path, date(2026, 8, 11))
-        with NETLSource(str(tmp_path / "*.csv")) as source:
+        with ChainedCsvSource(str(tmp_path / "*.csv"),
+                              time_column="Timestamp") as source:
             assert "time" not in next(iter(source))
 
 
