@@ -9,6 +9,7 @@ several times per step.
 ==========================  ==============================================
 :class:`Source`             Produces one step's inputs.
 :class:`CsvSource`          Replays a recorded run from a file.
+:class:`ChainedCsvSource`   Replays a run split across several files.
 :class:`Averaged`           Any source, one window's mean at a time.
 :class:`Joined`             A stepped source, with a second stream's events.
 :class:`NETLSource`         Replays a NETL run spread over several files.
@@ -62,6 +63,7 @@ from dt_tools.io.progress import ProgressReporter
 from dt_tools.io.runner import pipe, run
 from dt_tools.io.sources import (
     Averaged,
+    ChainedCsvSource,
     CsvSource,
     Joined,
     LateEventError,
@@ -75,6 +77,7 @@ __all__ = [
     "Averaged",
     "CallbackReporter",
     "CsvReporter",
+    "ChainedCsvSource",
     "CsvSource",
     "Joined",
     "LateEventError",
