@@ -32,9 +32,9 @@ from dt_tools.components import (
     ReactivityFeedback,
     ReactivitySum,
     U235_THERMAL_6GROUP,
-    triga_pin,
 )
 
+from tests.reference.pin import reference_pin
 from tests.reference.affine import GAIN_A, GAIN_B, SHIFT_C, SHIFT_D
 from tests.reference.kinetics import BETA, GENERATION
 
@@ -159,17 +159,16 @@ def gauss_seidel_predicted_sweeps(tolerance: float, product: float) -> float:
 
 # -- The thermal feedback loop, kinetics closed through a fuel pin --------
 
-#: TRIGA-like fuel temperature coefficient, Delta k/k per K.  Published UT
-#: TRIGA values run about -1.2 cents/K at beta_eff = 0.007, i.e. about
-#: -8e-5/K; this is a round number of the same order, chosen for the
-#: benchmark rather than fitted to measured data -- the benchmark's
-#: correctness does not depend on the value, only its sign and scale.
+#: Fuel temperature coefficient, Delta k/k per K.  A round number of the
+#: order a strongly self-limiting core has, chosen for the benchmark rather
+#: than fitted to any reactor -- the benchmark's correctness does not
+#: depend on the value, only its sign and scale.
 THERMAL_ALPHA = -1.0e-4
 #: Reference power the loop is built around, W (100 kW).
 THERMAL_POWER_REF = 1.0e5
 #: The pin the closed-form reference solves against, independent of any
 #: twin built from it.
-_THERMAL_PIN = triga_pin()
+_THERMAL_PIN = reference_pin()
 
 
 def fuel_temperature_at(pin, power: float) -> float:
@@ -279,9 +278,8 @@ def thermal_loop_twin(*, alpha: float = THERMAL_ALPHA,
     twin.add(PointKinetics(
         KineticsParameters(U235_THERMAL_6GROUP, beta_eff=BETA,
                            generation_time=GENERATION),
-        guard_prompt_critical=False,
     ).initialise(power=power_ref))
-    twin.add(FuelTemperature(triga_pin()).initialise(power_ref))
+    twin.add(FuelTemperature(reference_pin()).initialise(power_ref))
     twin.add(ReactivityFeedback(
         value_key="fuel_temp", coefficient=alpha, reference=reference_temp,
         reactivity_key="rho_fb", name="fuel_feedback",

@@ -45,8 +45,8 @@ rather than duplicated.
 |---|---|---|
 | `PointKinetics` | `initialise` puts precursors at `C_i = β_i n / (λ_i Λ)` | `test_verification.py` |
 | `PointKinetics` | exact transient `x(t) = e^{At}(x₀ + A⁻¹S) − A⁻¹S`, all 7 modes | `test_verification.py` |
-| `PointKinetics` | implicit Euler is **1st order in dt** (4 reactivities) | `test_verification.py` |
-| `PointKinetics` | inhour equation `ρ = ωΛ + Σ β_i ω/(ω+λ_i)` | `test_verification.py`, `test_kinetics.py` |
+| `PointKinetics` | **no step error**: 1 to 1000 steps agree to 1e-9, from −0.5$ to 2$ (above prompt critical) | `test_verification.py` |
+| `PointKinetics` | inhour equation `ρ = ωΛ + Σ β_i ω/(ω+λ_i)`, to 2$ | `test_verification.py`, `test_kinetics.py` |
 | `PointKinetics` | prompt jump `P/P₀ = β/(β−ρ)` in its valid window | `test_kinetics.py` |
 | `PointKinetics` | source-driven equilibrium `A x = −S` | both |
 | `PointKinetics` | exact path between two source-driven equilibria, pointwise | `test_transitions.py` |
@@ -55,7 +55,7 @@ rather than duplicated.
 | `FuelPin` | implicit Euler **1st order in dt** | `test_thermal.py` |
 | `FuelPin` | lumped-capacitance limit (`hR/k ~ 1e-4`): cooling `T_∞+(T₀−T_∞)e^{−t/τ}` and a heat step `T_ss−(T_ss−T₀)e^{−t/τ}`, `τ=ρc_pR/2h`, **1st order in dt** | `test_thermal_verification.py` |
 | `FuelPin` | composite fuel/gap/clad steady closed form (three series resistances at once), **2nd order in mesh** | `test_thermal_verification.py` |
-| `FuelPin` | Richardson-extrapolated reference for the TRIGA transient (no closed form): two extrapolations from three step sizes agree to `O(dt²)`, and the raw traces are **1st order in dt** against the finest extrapolation | `test_thermal_verification.py` |
+| `FuelPin` | Richardson-extrapolated reference for the four-layer pin's transient (no closed form): two extrapolations from three step sizes agree to `O(dt²)`, and the raw traces are **1st order in dt** against the finest extrapolation | `test_thermal_verification.py` |
 | `DecayChain` | single nuclide `N = N₀e^{−λt}`, **1st order in dt** | both |
 | `DecayChain` | two-nuclide Bateman `N_b = N_a(0)λ_a/(λ_b−λ_a)(e^{−λ_a t} − e^{−λ_b t})`, **1st order in dt** | `test_verification.py`, `test_bateman.py` |
 | `DecayChain` | saturation `N = N_eq(1 − e^{−(λ+σφ)t})` | `test_bateman.py` |
@@ -90,9 +90,10 @@ rather than duplicated.
 ## Null transients
 
 A model that is not being driven must not move. The sharp form is that it
-must not move *at any step size*: implicit Euler at a state where
-`A x + S = 0` returns `x` identically, so a null transient that decays away
-for large steps is a balance bug rather than discretisation error.
+must not move *at any step size*: implicit Euler, and point kinetics'
+exact step, at a state where `A x + S = 0` return `x` identically, so a
+null transient that decays away for large steps is a balance bug rather
+than discretisation error.
 
 | component | benchmark | where |
 |---|---|---|
@@ -146,13 +147,14 @@ holds are what the state needs to catch up — and having caught up it must
 be the state it left, not merely close to it.
 
 Where the path itself is asserted the tolerance is derived rather than
-chosen: implicit Euler is first order, so its error on a mode of time
-constant `τ` is `O(dt/τ)`, and the bound is `dt/τ` for the fastest mode
-present at the step that resolves it — 0.6 to 1.5% for the point kinetics
-prompt jump at 10 µs, 2% for the one-group prompt collapse at 1 µs, 3% for
-the two-group one at 100 ns. The `1−1/e` times carry looser bounds because the
-level is crossed where the path is steepest, so the trace's `O(dt)` error
-in the value becomes an `O(dt)` error in the time.
+chosen. Point kinetics steps exactly, so its path is held to roundoff,
+1e-9, through the prompt jump. Implicit Euler is first order, so its error
+on a mode of time constant `τ` is `O(dt/τ)`, and the bound is `dt/τ` for
+the fastest mode present at the step that resolves it — 2% for the
+one-group prompt collapse at 1 µs, 3% for the two-group one at 100 ns. The
+`1−1/e` times carry looser bounds: the crossing is located only to within
+a step, and under implicit Euler the `O(dt)` error in the value becomes an
+`O(dt)` error in the time.
 
 The reference generator is the one thing in the multigroup chapters that
 could be built wrong without anything failing, so it is asserted directly:
@@ -169,10 +171,10 @@ it is what says the remaining gap is the scheme's rather than the model's.
 
 ### One place the envelope is genuinely violated
 
-Stepping the pin's power up makes the **cladding cool**, by up to 0.23 K,
-briefly dipping below its own cold steady profile. `triga_surface_htc` is a
-function of total core power, so the film coefficient improves the instant
-the power is applied — 800 to 957 W/m²/K — while the extra heat has not yet
+Stepping the pin's power up makes the **cladding cool**, by about 0.5 K,
+briefly dipping below its own cold steady profile. `surface_htc` is a
+function of total power, so the film coefficient improves the instant
+the power is applied — 800 to 1025 W/m²/K — while the extra heat has not yet
 crossed the gap. The fuel is bounded and monotone to machine precision; the
 clad is not, and asserting the dip is the only way a regression to a
 constant film coefficient would be caught.

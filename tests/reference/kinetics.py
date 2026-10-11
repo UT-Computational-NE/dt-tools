@@ -15,7 +15,8 @@ from dt_tools.components import (
     U235_THERMAL_6GROUP,
 )
 
-#: The TRIGA parameters the benchmarks are written against.
+#: The parameters the benchmarks are written against: typical thermal-core
+#: values, not any one reactor's.
 BETA = 0.0070
 GENERATION = 46e-6
 SOURCE = 0.15
@@ -132,7 +133,7 @@ def inhour(reactivity: float) -> float:
 
 
 def point_kinetics(source: float = 0.0) -> PointKinetics:
-    """A bare point-kinetics component at the TRIGA parameters.
+    """A bare point-kinetics component at the benchmark parameters.
 
     Args:
         source: External neutron source, in the power's units.
@@ -145,7 +146,7 @@ def point_kinetics(source: float = 0.0) -> PointKinetics:
             U235_THERMAL_6GROUP, beta_eff=BETA,
             generation_time=GENERATION, source=source,
         ),
-        guard_prompt_critical=False,
+        step_limit=None,
     )
 
 

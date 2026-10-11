@@ -124,48 +124,41 @@ class TestPointKineticsAgainstTheExactTransient:
                  "fixed point of $e^{At}$.",
         ))
 
-    @pytest.mark.parametrize("dollars", [-0.5, -0.1, 0.1, 0.5])
-    def test_converges_at_first_order_in_the_step(self, dollars,
-                                                  verify) -> None:
-        """Halving dt must halve the error: implicit Euler is first order.
+    #: Reactivity, and the time the error is measured at: 10 s below prompt
+    #: critical, 50 ms above it, where the power e-folds every 7-13 ms.
+    STEP_CASES = ((-0.5, 10.0), (-0.1, 10.0), (0.1, 10.0), (0.5, 10.0),
+                  (1.5, 0.05), (2.0, 0.05))
 
-        Both forms of the statement are asserted: the pairwise error ratio,
-        which is what a single refinement gives, and the least-squares slope
-        over the whole study, which is the order itself and cannot be
-        satisfied by two points that happen to line up.
-        """
+    @pytest.mark.parametrize("dollars,total", STEP_CASES)
+    def test_is_exact_at_any_step(self, dollars, total, verify) -> None:
+        """One step or a thousand, the same answer: each step is the exact
+        flow at the step's reactivity, so there is no step error to
+        converge.  Above prompt critical too."""
         reactivity = dollars * BETA
-        exact = kinetics_exact(reactivity, critical_state(100.0), 10.0)[0]
+        exact = kinetics_exact(reactivity, critical_state(100.0), total)[0]
 
-        dts = [0.05, 0.025, 0.0125, 0.00625]
+        counts = [1, 10, 100, 1000]
         errors = []
-        for dt in dts:
-            got = run_kinetics(reactivity, 100.0, dt, int(round(10.0 / dt)))
+        for count in counts:
+            got = run_kinetics(reactivity, 100.0, total / count, count)
             errors.append(abs(got - exact) / exact)
 
-        for coarse, fine in zip(errors, errors[1:]):
-            assert coarse / fine == pytest.approx(2.0, rel=0.1)
-
-        if dollars == 0.1:
-            for dt, error in zip(dts, errors):
+        if dollars == 2.0:
+            for count, error in zip(counts, errors):
                 verify(Check.reported(
-                    key=f"pke/order/error/dt={dt:g}",
-                    quantity=rf"error at \(\Delta t = {dt:g}\,\)s, "
-                             rf"\(0.1\,\$\)",
+                    key=f"pke/step/error/dt={total / count:g}",
+                    quantity=rf"error at \(\Delta t = {total / count:g}\,\)"
+                             rf"s, \(2\,\$\)",
                     computed=error,
                 ))
         verify(Check(
-            key=f"pke/order/ratio/rho={dollars}$",
-            quantity=rf"worst error ratio per halving, \({dollars}\,\$\)",
-            reference=2.0, computed=worst_ratio(errors), tolerance=0.1,
-        ))
-        verify(Check(
-            key=f"pke/order/slope/rho={dollars}$",
-            quantity=rf"observed order, \({dollars}\,\$\)",
-            reference=1.0, computed=observed_order(dts, errors),
-            tolerance=0.1,
-            note="Design order one, from the least-squares slope over four "
-                 "step sizes." if dollars == 0.5 else "",
+            key=f"pke/step/worst/rho={dollars}$",
+            quantity=rf"worst error over 1 to 1000 steps, \({dollars}\,\$\)",
+            reference=0.0, computed=max(errors), tolerance=1e-9,
+            absolute=True,
+            note=rf"At $t = {total:g}\,$s. The exact flow composes, so the "
+                 rf"step count changes only the roundoff."
+                 if dollars == 2.0 else "",
         ))
 
     @pytest.mark.parametrize("seconds", [0.1, 1.0, 10.0, 100.0])
@@ -180,7 +173,7 @@ class TestPointKineticsAgainstTheExactTransient:
         verify(Check(
             key=f"pke/exact/n/t={seconds:g}",
             quantity=rf"\(n({seconds:g}\,\mathrm{{s}})\), \(0.25\,\$\)",
-            reference=exact, computed=got, tolerance=2e-3,
+            reference=exact, computed=got, tolerance=1e-9,
             note="Four decades of elapsed time at one step size, so the "
                  "prompt jump, the precursor turnover and the asymptotic "
                  "growth are each covered." if seconds == 100.0 else "",
@@ -197,7 +190,7 @@ class TestPointKineticsAgainstTheExactTransient:
         verify(Check(
             key="pke/exact/source-driven/t=50",
             quantity=r"\(n(50\,\mathrm{s})\), \(-5\,\$\) with a source",
-            reference=exact, computed=got, tolerance=2e-3,
+            reference=exact, computed=got, tolerance=1e-9,
             note=r"The inhomogeneous case: $x(t) = e^{At}(x_0 + A^{-1}s) "
                  r"- A^{-1}s$, started from a critical state that is not an "
                  r"equilibrium of this generator at all.",
@@ -218,12 +211,12 @@ class TestPointKineticsAsymptoticRate:
     """
 
     #: Reactivity, window and step.  The window is set by how long the
-    #: asymptote takes to establish, which is several precursor lifetimes
-    #: for a negative insertion and a few seconds for a large positive one;
-    #: the step is then chosen so that implicit Euler's own bias on the
-    #: rate, omega dt / 2, stays under the tolerance.
+    #: asymptote takes to establish: several precursor lifetimes for a
+    #: negative insertion, seconds for a large positive one, and tens of
+    #: milliseconds above prompt critical.  The step only samples the trace;
+    #: it adds no bias, because each step is exact.
     CASES = ((-0.5, 10.0 / DECAY[0], 0.05), (0.1, 400.0, 0.05),
-             (0.5, 100.0, 0.01))
+             (0.5, 100.0, 0.01), (1.5, 0.4, 1e-3), (2.0, 0.2, 1e-3))
 
     @pytest.mark.parametrize("dollars,total,dt", CASES)
     def test_the_power_grows_at_the_inhour_rate(self, dollars, total, dt,
@@ -243,10 +236,10 @@ class TestPointKineticsAsymptoticRate:
             quantity=rf"\(\omega\) (1/s), \({dollars}\,\$\)",
             reference=omega, computed=measured, tolerance=3e-3,
             note=rf"Fitted over the last quarter of a "
-                 rf"{total:.0f}\,s march at "
+                 rf"{total:g}\,s march at "
                  rf"$\Delta t = {dt}\,$s. What is left of the gap is the "
-                 rf"scheme's first-order bias on the rate, "
-                 rf"$\omega\Delta t/2$." if dollars == 0.5 else "",
+                 rf"faster modes not yet fully decayed."
+                 if dollars == 0.5 else "",
         ))
 
         rate = np.gradient(np.log(trace), times)
@@ -461,7 +454,6 @@ class TestClosedLoopSteadyStateIsAnalytic:
         twin.add(PointKinetics(
             KineticsParameters(U235_THERMAL_6GROUP, beta_eff=BETA,
                                generation_time=GENERATION),
-            guard_prompt_critical=False,
         ).initialise(power=reference))
         twin.add(ReactivityFeedback(
             value_key="power", coefficient=alpha, reference=reference,

@@ -7,7 +7,7 @@ import numpy as np
 
 from harness import Section, Test, recorded, save
 
-from dt_tools.components.thermal import triga_pin
+from tests.reference.pin import reference_pin
 
 # pylint: disable=import-error
 from tests.reference import (
@@ -68,10 +68,10 @@ convective surface, the steady solution is closed-form:
 \end{equation}
 
 Reference case: $R = %g\,$cm, $k = %g\,$W/m/K, $h = %g\,$W/m$^2$/K,
-$q''' = 10^{6}\,$W/m$^3$, $T_\infty = %g\,$K. The TRIGA element used for
-the transition tests is the real four-layer geometry --- Zr centre rod,
-UZrH meat, helium gap, steel clad --- with temperature-dependent
-properties, for which no closed form exists.
+$q''' = 10^{6}\,$W/m$^3$, $T_\infty = %g\,$K. The pin used for the
+transition tests has four layers --- centre rod, heated fuel, gap, clad
+--- with temperature-dependent properties, for which no closed form
+exists.
 """ % (PIN_RADIUS * 100, PIN_COND, PIN_HTC, PIN_COOLANT)
     discretisation = r"""
 Finite volume in space on a non-uniform radial mesh with nodes at material
@@ -171,10 +171,10 @@ def _thermal_lumped() -> Test:
 
 
 def _thermal_richardson() -> Test:
-    """Richardson extrapolation, where the TRIGA transient has no closed form."""
+    """Richardson extrapolation, where the four-layer transient has no closed form."""
     low, high = 1.0e5, 4.0e5
     dt, window = 0.5, 40.0
-    pin = triga_pin()
+    pin = reference_pin()
     cold = pin.solve(low)
 
     def march(step):
@@ -220,7 +220,7 @@ def _thermal_richardson() -> Test:
     figure = save("thermal_richardson")
 
     return Test(
-        "Richardson-extrapolated reference for the TRIGA transient",
+        "Richardson-extrapolated reference for the four-layer transient",
         r"""The real four-layer element has no closed-form transient, so
         the same $100\,\mathrm{kW}\to400\,\mathrm{kW}$ step used in the
         transition test is marched at three step sizes and combined,
@@ -363,7 +363,7 @@ def _thermal_steady() -> Test:
 def _thermal_transition() -> Test:
     """Between two steady states, and the clad excursion."""
     low, high = 1.0e5, 4.0e5
-    pin = triga_pin()
+    pin = reference_pin()
     cold, hot = pin.solve(low), pin.solve(high)
     fuel = pin.heated
     dt, steps = 0.25, 8_000
@@ -393,7 +393,7 @@ def _thermal_transition() -> Test:
 
     return Test(
         "Transition between steady states",
-        r"""The TRIGA element is started at its steady profile for
+        r"""The four-layer pin is started at its steady profile for
         $100\,\mathrm{kW}$, marched at $400\,\mathrm{kW}$, and marched back.
         No closed form exists for this geometry, so the steady solve
         provides the endpoints and the transient is checked against them.""",

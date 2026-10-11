@@ -25,7 +25,7 @@ from dt_tools.components import (
     U235_THERMAL_6GROUP,
 )
 from dt_tools.components.multigroup import MultigroupBalance
-from dt_tools.components.thermal import triga_pin, triga_surface_htc
+from tests.reference.pin import reference_pin, surface_htc
 from tests.reference import (
     BETA,
     Check,
@@ -83,30 +83,30 @@ class TestPointKineticsNullTransient:
     """A model that is not being driven must not move.
 
     The sharpest form of this is that it must not move *at any step size*.
-    Implicit Euler solves ``(I - dt A) x_new = x + dt S``, and at a state
-    where ``A x + S = 0`` that returns ``x`` identically, however large dt
-    is -- so a null transient that decays away for large steps is a bug in
-    the balance rather than discretisation error.
+    Each step is the exact flow ``e^{A dt}``, and at a state where ``A x + S
+    = 0`` that flow returns ``x`` for any dt -- so a null transient that
+    moves for large steps is a bug in the balance, not step error.
 
-    In floating point it drifts anyway, by roundoff in the solve, and the
-    bound on that is the conditioning of ``I - dt A``.  Since ``A`` carries
-    ``1/Lambda ~ 2e4`` on its diagonal the condition number grows linearly
-    in dt -- about 2.7e6 at dt = 1e4 -- so the tolerance is written against
-    the conditioning instead of being picked.  Asserting a flat tolerance
-    here would either fail at large dt or be vacuous at small.
+    In floating point it drifts anyway, two ways.  Each step adds roundoff
+    of order ``eps kappa(V)``, with ``V`` the eigenvectors of ``A``.  And at
+    critical the zero eigenvalue is zero only to roundoff, which Bauer-Fike
+    bounds by ``eps ||A|| kappa(V)``; that drift grows with elapsed time,
+    to about 2e-10 after 200 steps of 1e4 s.  The tolerance is written
+    against both instead of being picked.
     """
 
-    #: Roundoff allowance, in units of eps * cond.  The observed drift over
-    #: 200 steps runs an order of magnitude under this at every step size.
-    SLACK = 100.0
+    #: Roundoff allowance, in units of the bound.  The observed drift runs
+    #: at least an order of magnitude under it at every step size.
+    SLACK = 10.0
     STEPS = 200
 
     def roundoff_bound(self, reactivity: float, dt: float) -> float:
-        """The relative drift attributable to the solve, at this step."""
-        conditioning = np.linalg.cond(
-            np.eye(len(FRACTIONS) + 1) - dt * kinetics_matrix(reactivity)
-        )
-        return self.SLACK * sys.float_info.epsilon * conditioning
+        """The relative drift attributable to roundoff, after STEPS steps."""
+        matrix = kinetics_matrix(reactivity)
+        conditioning = np.linalg.cond(np.linalg.eig(matrix)[1])
+        elapsed = self.STEPS * dt
+        return (self.SLACK * sys.float_info.epsilon * conditioning
+                * (self.STEPS + np.linalg.norm(matrix, 2) * elapsed))
 
     @pytest.mark.parametrize("dt", [1e-3, 1e-1, 1.0, 1e2, 1e4])
     def test_critical_equilibrium_holds_at_any_step(self, dt, verify) -> None:
@@ -121,8 +121,9 @@ class TestPointKineticsNullTransient:
             quantity=rf"drift, \(\rho = 0\), \(\Delta t = {dt:g}\,\)s",
             reference=0.0, computed=abs(power / 1.0e5 - 1.0),
             tolerance=self.roundoff_bound(0.0, dt), absolute=True,
-            note=r"Bound is $100\,\varepsilon\,\kappa(I - \Delta t A)$, "
-                 r"not a chosen number." if dt == 1e4 else "",
+            note=r"Bound is $10\,\varepsilon\,\kappa(V)\,(N + \|A\|\,N"
+                 r"\Delta t)$ over $N$ steps, not a chosen number."
+                 if dt == 1e4 else "",
         ))
 
     @pytest.mark.parametrize("dt", [1e-3, 1e-1, 1.0, 1e2, 1e4])
@@ -288,19 +289,14 @@ class TestPointKineticsBetweenSteadyStates:
                  r"$[n(t)-n_1]/(n_2-n_1) = 1-1/e$ on the exact solution, "
                  "found by bisection. It is milliseconds rather than the "
                  r"$\tau$ above: the faster modes carry the bulk of the "
-                 "excursion. The bound is loose because the level is "
-                 "crossed where the path is steepest, so the trace's own "
-                 r"$O(\Delta t)$ error becomes an $O(\Delta t)$ error in "
-                 "the time." if second < first else "",
+                 "excursion. The bound is loose because the trace is "
+                 "sampled once per step, so the crossing is located only "
+                 "to within a step: 10 us against a crossing of 0.8 ms "
+                 r"is 1.3\%." if second < first else "",
         ))
 
-        # Implicit Euler is first order, so its error on a mode of time
-        # constant tau is O(dt/tau); the fastest mode present is the
-        # prompt one, tau_p = Lambda/(beta - rho_2), and the step that
-        # resolves it is the first stage's. That ratio is the bound --
-        # 0.6% here -- rather than a number chosen to pass.
-        prompt = GENERATION / (BETA - end)
-        tolerance = self.STAGES[0][0] / prompt
+        # Each step is the exact flow, so the path is exact to roundoff at
+        # every sample, through the prompt jump as much as the tail.
         for sample in self.SAMPLES:
             index = int(np.argmin(np.abs(times - sample)))
             moment = float(times[index])
@@ -309,14 +305,11 @@ class TestPointKineticsBetweenSteadyStates:
                 key=f"pke/transition/exact/{case}/t={sample:g}",
                 quantity=rf"\(n({moment:.4g}\,\)s\()\), {dollars(end)}",
                 reference=float(exact), computed=float(trace[index]),
-                tolerance=tolerance,
-                note=rf"Pointwise against $e^{{At}}(x_0+A^{{-1}}s) - "
-                     rf"A^{{-1}}s$ over five decades of elapsed time. The "
-                     rf"bound is $\Delta t/\tau_p = "
-                     rf"{tolerance:.2g}$ at $\Delta t = "
-                     rf"{self.STAGES[0][0]:g}\,$s and $\tau_p = "
-                     rf"{prompt * 1e3:.2f}\,$ms, which is the first-order "
-                     rf"error on the fastest mode present."
+                tolerance=1e-9,
+                note=r"Pointwise against $e^{At}(x_0+A^{-1}s) - "
+                     r"A^{-1}s$ over five decades of elapsed time, "
+                     r"including inside the prompt jump. Each step is "
+                     r"exact, so the gap is roundoff."
                      if (second < first and sample == self.SAMPLES[0])
                      else "",
             ))
@@ -390,7 +383,7 @@ class TestFuelPinBetweenSteadyStates:
         reason in
         :meth:`test_the_clad_dips_below_the_cold_profile_as_the_film_improves`.
         """
-        pin = triga_pin()
+        pin = reference_pin()
         cold, hot = pin.solve(self.LOW), pin.solve(self.HIGH)
         fuel = pin.heated
         trace = march_pin(pin, cold, self.HIGH, self.DT, 400)
@@ -413,9 +406,9 @@ class TestFuelPinBetweenSteadyStates:
     ) -> None:
         """The one place the envelope is genuinely violated, and why.
 
-        ``triga_surface_htc`` is a function of *total core power*, so a
-        power step improves the film coefficient at the instant it is
-        applied -- 800 to 957 W/m^2/K here -- while the extra heat has not
+        ``surface_htc`` is a function of *total power*, so a power step
+        improves the film coefficient at the instant it is applied -- 800
+        to 1025 W/m^2/K here -- while the extra heat has not
         yet crossed the gap.  For a moment the clad is better cooled at the
         same heat flux, so it cools.
 
@@ -423,7 +416,7 @@ class TestFuelPinBetweenSteadyStates:
         unheated clad, and it is a fraction of a kelvin.  A regression that
         made the film coefficient constant would remove it.
         """
-        pin = triga_pin()
+        pin = reference_pin()
         cold = pin.solve(self.LOW)
         trace = march_pin(pin, cold, self.HIGH, self.DT, 400)
         floor = np.minimum(trace.min(axis=0), cold)
@@ -440,8 +433,8 @@ class TestFuelPinBetweenSteadyStates:
             quantity=r"min clad excursion below \(T_{\mathrm{cold}}\) (K)",
             computed=float(excursion.min()),
             note=rf"The clad is \emph{{not}} bounded, and this is physical: "
-                 rf"$h(P)$ rises from {triga_surface_htc(self.LOW):.0f} to "
-                 rf"{triga_surface_htc(self.HIGH):.0f}\,W/m$^2$/K the "
+                 rf"$h(P)$ rises from {surface_htc(self.LOW):.0f} to "
+                 rf"{surface_htc(self.HIGH):.0f}\,W/m$^2$/K the "
                  rf"instant the power is applied, while the extra heat has "
                  rf"not yet crossed the gap, so for a moment the clad is "
                  rf"better cooled at the same heat flux.",
@@ -461,7 +454,7 @@ class TestFuelPinBetweenSteadyStates:
         The stored energy that went in has to come back out.  Nothing about
         the path is prescribed, but the destination is, twice over.
         """
-        pin = triga_pin()
+        pin = reference_pin()
         cold, hot = pin.solve(self.LOW), pin.solve(self.HIGH)
 
         trace = march_pin(pin, cold, self.HIGH, self.DT, self.STEPS)

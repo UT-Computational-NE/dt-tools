@@ -162,27 +162,30 @@ appears $S = %.2f$.
 """ % (BETA, GENERATION * 1e6, SOURCE)
 
     discretisation = r"""
-Implicit (backward) Euler, optionally in substeps:
+The exact flow at the step's reactivity, by eigendecomposition of $A$:
 \begin{equation}
-  (I - \Delta t\, A)\, x^{n+1} = x^{n} + \Delta t\, s .
+  x^{n+1} = e^{\Delta t A} x^{n} + \Delta t\, \varphi(\Delta t A)\, s ,
+  \qquad \varphi(z) = \frac{e^{z} - 1}{z} .
 \end{equation}
-Implicit because the prompt term $(\rho-\beta)/\Lambda \approx -1.5\times
-10^{2}\,\mathrm{s}^{-1}$ per dollar makes the system stiff at any step a
-plant model would use --- $\Delta t / \Lambda \approx 10^{3}$ at
-$\Delta t = 50\,\mathrm{ms}$ --- so an explicit scheme would be pinned to
-$\Lambda$ rather than to the physics.
+With $\rho$ held across the step this is the solution of the differential
+equations, not an approximation to it, at any $\Delta t$ and on either side
+of prompt critical. The prompt term $(\rho-\beta)/\Lambda$ is stiff ---
+$\Delta t/\Lambda \approx 10^{3}$ at $\Delta t = 50\,\mathrm{ms}$ --- but
+stiffness costs an exponential nothing.
 
-Two consequences the tests below rely on. The scheme is unconditionally
-stable, so $\Delta t$ may be chosen for accuracy alone; and its fixed point
-is \emph{exactly} the fixed point of the differential equations, since
-$A x + s = 0$ makes the update return $x$ for any $\Delta t$ whatsoever.
+Two consequences the tests below rely on. There is no step error, so the
+answer at a time is the same in one step or a thousand; and a fixed point of
+the differential equations is a fixed point of every step, since $A x + s =
+0$ makes the update return $x$. What a step cannot do is follow feedback
+inside itself, since $\rho$ is constant across it; that limit belongs to the
+coupling, and \texttt{step\_limit} enforces it, not this chapter.
 """
 
     section = Section("Point kinetics", equations, discretisation)
     section.tests.append(_pke_null_transient())
     section.tests.append(_pke_source_equilibrium())
     section.tests.append(_pke_exact_transient())
-    section.tests.append(_pke_order())
+    section.tests.append(_pke_step())
     section.tests.append(_pke_asymptotic())
     section.tests.append(_pke_transition())
     section.tests.append(_pke_ramp())
@@ -203,7 +206,7 @@ def _pke_null_transient() -> Test:
     plt.loglog(dts, np.maximum(driven, 1e-17), "s-",
                label=r"measured, source-driven")
     plt.loglog(dts, bounds, "k--",
-               label=r"$100\,\varepsilon\,\kappa(I-\Delta t A)$")
+               label=r"$10\,\varepsilon\,\kappa(V)(N + \|A\|N\Delta t)$")
     plt.xlabel(r"$\Delta t$ (s)")
     plt.ylabel("relative drift after 200 steps")
     plt.legend()
@@ -222,17 +225,19 @@ def _pke_null_transient() -> Test:
         itself.""",
         expectation=r"""In exact arithmetic the drift is zero. In floating
         point it is bounded by roundoff in the linear solve, and the bound
-        is the conditioning of $I - \Delta t A$. Since $A$ carries
-        $1/\Lambda \approx 2\times10^{4}$ on its diagonal, that grows
-        linearly in $\Delta t$, so the tolerance is written against
-        $\kappa$ rather than chosen --- which is why the bound in the
-        table differs from row to row.""",
+        is set by the eigenvectors $V$ of $A$: each step adds roundoff of
+        order $\varepsilon\,\kappa(V)$, and at critical the zero eigenvalue
+        is zero only to $\varepsilon\,\|A\|\,\kappa(V)$ (Bauer--Fike), a
+        drift that grows with elapsed time. So the tolerance over $N$ steps
+        is $10\,\varepsilon\,\kappa(V)(N + \|A\|N\Delta t)$, written against
+        the conditioning rather than chosen --- which is why the bound in
+        the table differs from row to row.""",
         checks=checks,
         figure=figure,
         caption=r"""Null-transient drift against step size, for both
-        equilibria, with the conditioning bound. The measured drift tracks
-        $\kappa(I-\Delta t A)$ over seven decades, confirming it is
-        roundoff in the solve and not a defect in the balance.""",
+        equilibria, with the roundoff bound. The critical drift grows with
+        elapsed time, as the roundoff in its zero eigenvalue predicts; the
+        source-driven state, with no zero eigenvalue, stays at roundoff.""",
     )
 
 
@@ -304,39 +309,37 @@ def _pke_exact_transient() -> Test:
     )
 
 
-def _pke_order() -> Test:
-    """Order of accuracy in time."""
-    checks = recorded("pke/order/")
-    dts = step_sizes("pke/order/error/dt=")
-    errors = computed("pke/order/error/dt=")
-    slope = recorded("pke/order/slope/rho=0.1$")[0].computed
+def _pke_step() -> Test:
+    """No step error, below and above prompt critical."""
+    checks = recorded("pke/step/")
+    dts = step_sizes("pke/step/error/dt=")
+    errors = computed("pke/step/error/dt=")
 
     plt.figure()
-    plt.loglog(dts, errors, "o-", label=r"measured, $0.1\,\$$")
-    reference = errors[0] * np.asarray(dts) / dts[0]
-    plt.loglog(dts, reference, "k--", label=r"first order")
+    plt.loglog(dts, np.maximum(errors, 1e-17), "o-", label=r"measured, $2\,\$$")
+    plt.loglog(dts, np.full(len(dts), 1e-9), "k--", label="tolerance")
     plt.xlabel(r"$\Delta t$ (s)")
-    plt.ylabel(r"relative error at $t=10\,$s")
+    plt.ylabel(r"relative error at $t=50\,$ms")
     plt.legend()
-    figure = save("pke_order")
+    figure = save("pke_step")
 
     return Test(
-        "Order of accuracy in time",
-        r"""The error at $t = 10\,\mathrm{s}$ after a reactivity step, as
-        the step is halved three times from $50\,\mathrm{ms}$, at four
-        reactivities between $-0.5\,\$$ and $0.5\,\$$. Implicit Euler is
-        first order, so each halving must halve the error.""",
-        expectation=r"""$\|x_{\Delta t}(T) - x(T)\| = O(\Delta t)$, giving
-        an error ratio of two per halving and a slope of one on log--log.
-        Both are asserted: the ratio furthest from two over the study, and
-        the least-squares slope, which two points that happen to line up
-        cannot satisfy. The per-step errors are listed for the
-        $0.1\,\$$ case, which is the one plotted.""",
+        "No step error",
+        r"""The power at a fixed time after a reactivity step, reached in
+        1, 10, 100 and 1000 steps, against the exact solution. Four
+        reactivities between $-0.5\,\$$ and $0.5\,\$$ are measured at
+        $t = 10\,\mathrm{s}$, and $1.5\,\$$ and $2\,\$$, above prompt
+        critical, at $t = 50\,\mathrm{ms}$, where the power e-folds every
+        7 to 13 ms.""",
+        expectation=r"""The exact flow composes, $e^{(t_1+t_2)A} =
+        e^{t_1 A} e^{t_2 A}$, so the step count changes only the roundoff:
+        the worst error over the study must sit at roundoff, here under
+        $10^{-9}$, at every reactivity. The per-step errors are listed for
+        the $2\,\$$ case, which is the one plotted.""",
         checks=checks,
         figure=figure,
-        caption=r"Temporal convergence against the exact solution. The "
-                rf"observed order is {slope:.3f} against a design order "
-                r"of one.",
+        caption=r"Error against step size at $2\,\$$. Flat, at roundoff: "
+                r"there is no order of accuracy to measure.",
     )
 
 
@@ -358,9 +361,9 @@ def _pke_asymptotic() -> Test:
         quarter of the march, once the short-lived precursor groups have
         turned over. The window is set by how long that takes --- several
         precursor lifetimes for a negative insertion, a few seconds for a
-        large positive one --- and the step is then chosen so that the
-        scheme's own bias on the rate, $\omega\Delta t/2$, stays inside the
-        tolerance. Also reported is how long the local rate takes to come
+        large positive one, tens of milliseconds above prompt critical at
+        $1.5\,\$$ and $2\,\$$. The step only samples the trace; being exact,
+        it adds no bias to the rate. Also reported is how long the local rate takes to come
         within one percent of the asymptote, which is the time the
         asymptotic description becomes valid at all.""",
         checks=recorded("pke/inhour/"),
@@ -451,11 +454,9 @@ def _pke_transition() -> Test:
         prompt jump is milliseconds and the approach is hundreds of
         seconds.""",
         expectation=r"""The approach is a sum of the seven modes of
-        $A(\rho_2)$. The pointwise bound is
-        $\Delta t/\tau_p$ with $\tau_p = \Lambda/(\beta-\rho_2)$ the
-        fastest mode present and $\Delta t$ the step that resolves it,
-        which is the first-order error on that mode rather than a
-        tolerance chosen to pass. The bulk of the excursion is carried by
+        $A(\rho_2)$. Each step is the exact flow, so the pointwise bound
+        is roundoff, $10^{-9}$, even inside the prompt jump; the stages
+        only sample the path. The bulk of the excursion is carried by
         the fast modes, so the $1-1/e$ time is milliseconds, and it is
         asserted against the root of
         $[n(t)-n_1]/(n_2-n_1) = 1-1/e$ on the exact solution. The
@@ -626,10 +627,11 @@ Anderson acceleration and \texttt{Progress} on the two-leg affine loop
 an actual fuel pin instead of a linear stand-in.
 """
     discretisation = r"""
-Implicit Euler on the kinetics, with the loop converged by Gauss--Seidel
-at every step. Taken at $\Delta t = 5\,$s, far too coarse to resolve the
-approach and costing nothing here, because the fixed point of implicit
-Euler is exactly the fixed point of the equations. The march runs until the
+The exact step on the kinetics and implicit Euler on the pin, with the
+loop converged by Gauss--Seidel at every step. Taken at $\Delta t = 5\,$s,
+far too coarse to resolve the approach and costing nothing here, because
+the fixed point of either scheme is exactly the fixed point of the
+equations. The march runs until the
 power stops moving rather than for a fixed number of steps: the restoring
 force near the fixed point is $\alpha P$, so a case that lands at a lower
 power takes proportionally longer to get there.

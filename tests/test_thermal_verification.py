@@ -1,16 +1,16 @@
 """Radial conduction, transient side: lumped limit, Richardson, composite.
 
 ``test_verification.py`` already covers the solid cylinder's steady state
-exactly, and ``test_transitions.py`` covers the real TRIGA transient by an
+exactly, and ``test_transitions.py`` covers the four-layer pin's transient by an
 envelope -- bounded by two steady states, with no closed form of its own.
 Neither is a closed-form check of a *transient*.  This module adds three:
 
 * the lumped-capacitance limit, the one case where the transient itself has
   a closed form (:class:`TestLumpedCapacitanceLimit`);
-* a Richardson-extrapolated reference for the real four-layer TRIGA
+* a Richardson-extrapolated reference for the four-layer pin's
   transient, which has no closed form but does have a smooth first-order
   scheme, so extrapolation from two step sizes estimates the exact
-  transient to ``O(dt^2)`` (:class:`TestRichardsonReferenceForTheTrigaPin`);
+  transient to ``O(dt^2)`` (:class:`TestRichardsonReferenceForTheFourLayerPin`);
 * the steady closed form for a heated fuel region, a gap, and an unheated
   clad annulus -- exercising the whole series of resistances at once
   (:class:`TestCompositeTwoRegionSteadyState`).
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from dt_tools.components.thermal import triga_pin
+from tests.reference.pin import reference_pin
 from tests.reference import Check, error_ratios, observed_order
 from tests.reference.thermal import (
     composite_pin,
@@ -127,7 +127,7 @@ class TestLumpedCapacitanceLimit:
     def test_converges_at_first_order_in_the_step(self, verify) -> None:
         """Halving dt must halve the error against the closed form itself.
 
-        No reference march is needed here, unlike the TRIGA case: the
+        No reference march is needed here, unlike the four-layer case: the
         lumped closed form is exact, so the error at every step size is
         measured directly against it.
         """
@@ -165,11 +165,11 @@ class TestLumpedCapacitanceLimit:
         ))
 
 
-class TestRichardsonReferenceForTheTrigaPin:
+class TestRichardsonReferenceForTheFourLayerPin:
     """A Richardson-extrapolated reference where no closed form exists.
 
-    The real four-layer TRIGA element -- Zr rod, UZrH fuel, helium gap,
-    steel clad, all with temperature-dependent properties -- has no
+    The four-layer pin -- centre rod, heated fuel, gap and clad, all with
+    temperature-dependent properties -- has no
     closed-form transient.  ``test_transitions.py`` therefore only bounds
     it between two steady states.  For a first-order scheme, Richardson
     extrapolation from two step sizes,
@@ -177,8 +177,8 @@ class TestRichardsonReferenceForTheTrigaPin:
         T_R = 2 T(dt/2) - T(dt) ,
 
     cancels the leading ``O(dt)`` error term and estimates the exact
-    transient to ``O(dt^2)``.  ``triga_surface_htc`` makes the film
-    coefficient a function of total core power, so the problem is
+    transient to ``O(dt^2)``.  ``surface_htc`` makes the film
+    coefficient a function of total power, so the problem is
     nonlinear in the state -- but Richardson extrapolation only assumes a
     smooth first-order local truncation error, which a Newton-converged
     step of a smooth nonlinear scheme still has, so it applies here too.
@@ -193,7 +193,7 @@ class TestRichardsonReferenceForTheTrigaPin:
 
     def _traces(self):
         """The fuel volume-average trace at dt, dt/2 and dt/4."""
-        pin = triga_pin()
+        pin = reference_pin()
         cold = pin.solve(self.LOW)
 
         def march(dt):
