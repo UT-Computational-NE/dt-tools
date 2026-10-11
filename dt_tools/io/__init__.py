@@ -26,8 +26,8 @@ several times per step.
 ==========================  ==============================================
 
 Everything here is standard library only.
-:class:`~dt_tools.io.hdf5.Hdf5Reporter` needs ``h5py`` and is imported from
-its own module.
+:class:`~dt_tools.io.hdf5.Hdf5Reporter` and :mod:`dt_tools.io.checkpoint`
+need ``h5py`` and are imported from their own modules.
 
 Example:
     >>> from dt_tools.io import CsvSource, MemoryReporter, run
