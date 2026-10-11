@@ -26,6 +26,7 @@ from dt_tools.components.kinetics import (
     KineticsParameters,
     PointKinetics,
     PromptCriticalError,
+    UnresolvedStepError,
 )
 from dt_tools.components.multigroup import (
     MultigroupBalance,
@@ -108,6 +109,7 @@ __all__ = [
     "ThermalConvergenceError",
     "Transition",
     "U235_THERMAL_6GROUP",
+    "UnresolvedStepError",
     "as_cross_section",
     "as_parameter",
     "in_dollars",
