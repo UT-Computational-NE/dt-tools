@@ -43,6 +43,14 @@ def triga_zirconium() -> Material:
     )
 
 
+def uzrh_heat_capacity(t: Any) -> Any:
+    """UZrH volumetric heat capacity, J/m^3/K.
+
+    Named rather than a lambda so a checkpoint can store it.
+    """
+    return 5982.0 * (330.407 + 0.348 * t + 8.65e-6 * t**2 - 1.194e7 / t**2)
+
+
 def triga_fuel() -> Material:
     """Uranium-zirconium-hydride fuel.
 
@@ -52,10 +60,7 @@ def triga_fuel() -> Material:
     return Material(
         name="uzrh_fuel",
         conductivity=[-9.86, 0.148, -2.95e-4, 2.62e-7, -8.61e-11],
-        heat_capacity=Function(
-            lambda t: 5982.0
-            * (330.407 + 0.348 * t + 8.65e-6 * t**2 - 1.194e7 / t**2)
-        ),
+        heat_capacity=Function(uzrh_heat_capacity),
     )
 
 

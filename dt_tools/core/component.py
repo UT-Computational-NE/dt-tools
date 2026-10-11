@@ -7,15 +7,18 @@ to determine execution order.
 
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
+
+from dt_tools.core.checkpoint import Checkpointable
 
 if TYPE_CHECKING:
     from dt_tools.core.context import Context
 
 
-class Component(ABC):
+class Component(Checkpointable, ABC):
     """Abstract base class for all digital twin components.
 
     Subclasses must implement:
@@ -27,6 +30,8 @@ class Component(ABC):
     Subclasses that carry state between time steps may also supply:
         - finalizes_from: keys read by finalize_step
         - finalize_step: advances that state once per step
+        - state_attrs: the attributes finalize_step advances, so a
+          checkpoint saves them (see :mod:`dt_tools.core.checkpoint`)
 
     ``execute`` is called repeatedly while a coupled group iterates, so it
     must be free of side effects: reading the context and writing its
@@ -137,6 +142,28 @@ class Component(ABC):
             None.  The default implementation does nothing.
         """
         return None
+
+    def state_dict(self) -> dict[str, Any]:
+        """What has changed since construction, copied.
+
+        Warns if the component advances itself in ``finalize_step`` but
+        declares nothing to save: a restart would then begin it from the
+        state it was built in, without saying so.
+
+        Returns:
+            One entry per :attr:`state_attrs`.
+        """
+        if (
+            not self.state_attrs
+            and type(self).finalize_step is not Component.finalize_step
+        ):
+            warnings.warn(
+                f"{self.name}: {type(self).__name__} overrides finalize_step "
+                "but declares no state_attrs, so a checkpoint saves none of "
+                "its state and a restart begins it as constructed",
+                stacklevel=2,
+            )
+        return super().state_dict()
 
     def __repr__(self) -> str:
         """Return a string representation of the component."""

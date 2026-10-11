@@ -250,6 +250,8 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
             power was asked for without an energy release to convert it.
     """
 
+    state_attrs = ("_state",)
+
     def __init__(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         cross_sections: MultigroupCrossSections,

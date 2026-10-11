@@ -130,6 +130,9 @@ class XenonSamarium(ChainBatemanComponent):
 
     name = "xenon_samarium"
     derived_provides = {"rho_xenon"}
+    # The worth is state too: finalize_step advances it, so a checkpoint
+    # has to save it alongside the inventory.
+    state_attrs = ChainBatemanComponent.state_attrs + ("_worth",)
 
     def __init__(self, chain, initial=None, state=None):
         super().__init__(chain, initial)

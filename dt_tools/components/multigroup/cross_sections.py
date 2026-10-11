@@ -12,6 +12,7 @@ from dt_tools.components.multigroup.shapes import (
     _vector,
 )
 from dt_tools.components.parameters import ParameterLike, as_parameter
+from dt_tools.core.checkpoint import Checkpointable
 
 try:
     import numpy as np
@@ -24,7 +25,7 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
 
 # Eleven attributes, each one physical quantity of the group structure.
 # There is no grouping of them that is not arbitrary.
-class MultigroupCrossSections:  # pylint: disable=too-many-instance-attributes
+class MultigroupCrossSections(Checkpointable):  # pylint: disable=too-many-instance-attributes
     """The group constants, any of which may depend on the state.
 
     Scattering is given as a full matrix with ``scatter[g][g_from]`` the cross

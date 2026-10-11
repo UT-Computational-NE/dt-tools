@@ -22,6 +22,7 @@ from collections.abc import Callable, Sequence
 from typing import Union
 
 from dt_tools.components.thermal.materials import Gap, Layer, Material
+from dt_tools.core.checkpoint import Checkpointable
 
 try:
     import numpy as np
@@ -115,7 +116,7 @@ def _solve_tridiagonal(
 # A mesh is a bundle of parallel arrays -- radii, widths, volumes, face
 # radii, face resistances -- and the constructor is all keyword-only
 # configuration with defaults. Both counts are the shape of the problem.
-class FuelPin:  # pylint: disable=too-many-instance-attributes
+class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
     """A meshed radial stack, solvable at steady state or in time.
 
     Args:
