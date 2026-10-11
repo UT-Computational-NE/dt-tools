@@ -22,6 +22,7 @@ from collections.abc import Callable, Sequence
 from typing import Union
 
 from dt_tools.components.thermal.materials import Gap, Layer, Material
+from dt_tools.core.checkpoint import Checkpointable
 
 try:
     import numpy as np
@@ -115,7 +116,7 @@ def _solve_tridiagonal(
 # A mesh is a bundle of parallel arrays -- radii, widths, volumes, face
 # radii, face resistances -- and the constructor is all keyword-only
 # configuration with defaults. Both counts are the shape of the problem.
-class FuelPin:  # pylint: disable=too-many-instance-attributes
+class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
     """A meshed radial stack, solvable at steady state or in time.
 
     Args:
@@ -258,6 +259,7 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         self.width = self.r_out - self.r_in
         self.heated = np.array(heated, dtype=bool)
         self._slices = tuple(slices)
+        self._band_lo, self._band_hi = self._property_band()
         self._face_resistance = np.array(face_resistance)
         self._face_is_gap = np.array(face_is_gap, dtype=bool)
         self.outer_radius = float(self.r_out[-1])
@@ -303,6 +305,82 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
             for cell_slice, material in self._slices
             if bool(self.heated[cell_slice].any())
         )
+
+    def _property_band(self) -> tuple[np.ndarray, np.ndarray]:
+        """Per cell, the temperature interval both correlations are positive on.
+
+        A conductivity or heat-capacity fit is a polynomial over an operating
+        range, and outside it the polynomial does what polynomials do: the
+        TRIGA fuel conductivity has real roots at 78 K and 1474 K.  The
+        Thomas solve in :func:`_solve_tridiagonal` needs every conductance
+        positive to be an M-matrix, so one Picard iterate that strays past a
+        root makes the next sweep's system indefinite and the iteration runs
+        away -- throwing cells to thousands of kelvin and to 90 K in the same
+        sweep, which is how a solve that was converging at 1400 K ends with a
+        complaint about a negative temperature.
+
+        The band is found by scanning each material's correlations on a
+        1 K grid and keeping the contiguous positive run that contains the
+        coolant temperature.  Where there is none -- the coolant itself is
+        outside the fit -- the band is NaN and nothing is clipped, so the
+        correlation's own error is raised exactly as before.
+
+        Returns:
+            ``(lo, hi)``, one per cell, K; NaN where undefined.
+        """
+        grid = np.arange(1.0, 6000.0, 1.0)
+        lo = np.full(self.cells, np.nan)
+        hi = np.full(self.cells, np.nan)
+        anchor = int(np.argmin(np.abs(grid - self.coolant_temperature)))
+        for cell_slice, material in self._slices:
+            positive = (np.asarray(material.conductivity(grid)) > 0.0) & (
+                np.asarray(material.heat_capacity(grid)) > 0.0
+            )
+            if not positive[anchor]:
+                continue
+            below = np.flatnonzero(~positive[:anchor])
+            above = np.flatnonzero(~positive[anchor:])
+            start = grid[below[-1] + 1] if below.size else grid[0]
+            stop = grid[anchor + above[0] - 1] if above.size else grid[-1]
+            lo[cell_slice] = start
+            hi[cell_slice] = stop
+        return lo, hi
+
+    def _probe(self, temperature: np.ndarray) -> np.ndarray:
+        """The temperature the properties are evaluated at during a sweep.
+
+        The iterate itself is never altered -- only where the correlations
+        are read.  This keeps every conductance positive between sweeps, so
+        the system stays an M-matrix and Picard converges through a
+        transient excursion instead of diverging on it.  The converged
+        profile is then judged unclipped by :meth:`check_range`.
+        """
+        defined = ~np.isnan(self._band_lo)
+        probe = temperature.copy()
+        probe[defined] = np.clip(
+            temperature[defined], self._band_lo[defined], self._band_hi[defined]
+        )
+        return probe
+
+    def check_range(self, temperature: np.ndarray, transient: bool) -> None:
+        """Raise if the profile is outside the correlations' valid range.
+
+        This is the strict check, applied to a *converged* profile: an
+        answer that only exists because the properties were read at the
+        edge of their fit is not an answer.  It is the same check the
+        property methods make, so the message is the same.
+
+        Args:
+            temperature: The converged profile, K.
+            transient: Whether the heat capacity was used, and so is checked.
+
+        Raises:
+            ValueError: If a conductivity or, for a transient solve, a heat
+                capacity is not positive at the converged temperature.
+        """
+        self.conductivity(temperature)
+        if transient:
+            self.heat_capacity(temperature)
 
     def _evaluate(self, temperature: np.ndarray, which: str) -> np.ndarray:
         """Evaluate one property over every cell, layer by layer."""
@@ -385,27 +463,61 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         half_outer = self.width[1:] / (2.0 * k[1:])
         return 1.0 / (half_inner + self._face_resistance + half_outer)
 
-    def _surface_coefficient(self, power: float) -> float:
-        """Clad-surface heat transfer coefficient at this power."""
-        if callable(self.surface_htc):
-            value = float(self.surface_htc(power))
-            if value <= 0:
-                raise ValueError(
-                    f"surface_htc returned {value} W/m^2/K at {power} W; it "
-                    "must be > 0"
-                )
-            return value
-        return float(self.surface_htc)
+    def _surface_coefficient(
+        self, power: float | None = None, *, surface_htc: float | None = None
+    ) -> float:
+        """Clad-surface heat transfer coefficient, W/m^2/K.
 
-    def _outer_conductance(self, k: np.ndarray, power: float) -> float:
+        An explicit *surface_htc* is taken as given; that is how a coolant
+        condition set by something other than this pin -- the core total
+        driving natural circulation, say -- reaches the film.  Otherwise the
+        pin's own ``surface_htc`` is resolved, a number as itself and a
+        callable at *power*.
+
+        Args:
+            power: Power to evaluate a callable ``surface_htc`` at, W.
+            surface_htc: The coefficient itself, W/m^2/K.
+
+        Returns:
+            The coefficient.
+
+        Raises:
+            ValueError: If the coefficient is not positive, or if the pin's
+                own is a callable and no *power* is given to evaluate it at.
+        """
+        if surface_htc is not None:
+            value = float(surface_htc)
+            where = f"surface_htc={value}"
+        elif callable(self.surface_htc):
+            if power is None:
+                raise ValueError(
+                    "this pin's surface_htc is a callable, so it needs a "
+                    "power to evaluate at; pass power, or pass the "
+                    "coefficient itself as surface_htc"
+                )
+            value = float(self.surface_htc(power))
+            where = f"surface_htc returned {value} W/m^2/K at {power} W"
+        else:
+            value = float(self.surface_htc)
+            where = f"surface_htc={value}"
+
+        if value <= 0:
+            raise ValueError(f"{where}; it must be > 0")
+        return value
+
+    def _outer_conductance(self, k: np.ndarray, coefficient: float) -> float:
         """Clad-centre-to-coolant coefficient, W/m^2/K.
 
-        The film coefficient in series with the outer half-cell, for the
-        same reason the internal faces carry their half-cells: the cell
-        value sits at the cell centre, not on the wall.
+        The heat transfer coefficient in series with the outer half-cell,
+        for the same reason the internal faces carry their half-cells: the
+        cell value sits at the cell centre, not on the wall.
+
+        Args:
+            k: Conductivity per cell, W/m/K.
+            coefficient: The resolved heat transfer coefficient, W/m^2/K.
         """
         half_cell = self.width[-1] / (2.0 * k[-1])
-        return 1.0 / (1.0 / self._surface_coefficient(power) + half_cell)
+        return 1.0 / (1.0 / coefficient + half_cell)
 
     def volumetric_source(self, power: float) -> float:
         """Fission power density in the heat-generating layers, W/m^3.
@@ -428,17 +540,23 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         power: float,
         previous: np.ndarray | None,
         dt: float | None,
+        coefficient: float,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Build the tridiagonal system for one Picard sweep.
 
         The steady and transient forms differ only by a capacitance on the
         diagonal and the old profile on the right-hand side, so they share
         this assembly.
+
+        *power* drives the fission source and *coefficient* the film,
+        resolved once by the caller: the two are independent, since a pin of
+        an ensemble makes its own power but shares a coolant channel.
         """
         n = self.cells
-        k = self.conductivity(temperature)
+        probe = self._probe(temperature)
+        k = self.conductivity(probe)
         face = self._face_conductance(k) * self._face_radius
-        outer = self._outer_conductance(k, power) * self.outer_radius
+        outer = self._outer_conductance(k, coefficient) * self.outer_radius
 
         lower = np.zeros(n)
         upper = np.zeros(n)
@@ -458,7 +576,7 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
 
         if previous is not None:
             capacitance = (
-                self.heat_capacity(temperature) * self.volume_factor / dt
+                self.heat_capacity(probe) * self.volume_factor / dt
             )
             diag += capacitance
             rhs = rhs + capacitance * previous
@@ -472,6 +590,8 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         dt: float | None = None,
         *,
         guess: np.ndarray | None = None,
+        surface_htc: float | None = None,
+        strict: bool = True,
     ) -> np.ndarray:
         """Solve for the radial temperature profile.
 
@@ -486,7 +606,24 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
             guess: Starting profile for the iteration.  Defaults to
                 *previous* if given, else a uniform coolant temperature.
                 A good guess mostly determines the sweep count.
+            surface_htc: Clad-surface heat transfer coefficient, W/m^2/K.
+                Overrides the pin's own for this solve, which is how an
+                ensemble gives every member the same coefficient: the pins
+                share a coolant channel, so natural circulation is set by
+                the core rather than by any one pin's power.
+                :class:`~dt_tools.components.thermal.component.SurfaceHTC`
+                publishes it as a context key.
 
+            strict: Judge the result: raise if the iteration did not
+                converge, and if the converged profile puts a correlation
+                outside its valid range.  Within a Picard sweep the
+                properties are read at a temperature clipped to that range,
+                so a transient excursion past a root cannot make the system
+                indefinite; this is the check on where the iteration
+                actually landed.  False returns the last iterate either
+                way: a caller sweeping a coupled group passes it for trial
+                solves and judges the committed one with strict True or
+                :meth:`check_range`.
         Returns:
             The profile, K, one entry per cell.
 
@@ -495,6 +632,8 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
                 *dt* is not positive, or if a property leaves its valid
                 range.
             ThermalConvergenceError: If the iteration does not converge.
+            ValueError: If *strict* and the converged profile puts a
+                correlation outside its valid range.
         """
         transient = previous is not None or dt is not None
         if transient and (previous is None or dt is None):
@@ -524,19 +663,32 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
         else:
             temperature = np.full(self.cells, self.coolant_temperature)
 
+        # Resolved once rather than per sweep: the coefficient does not
+        # depend on the profile, and re-deriving it each pass invites the two
+        # call sites to disagree.
+        coefficient = self._surface_coefficient(power, surface_htc=surface_htc)
+
         residual = np.inf
         for _ in range(self.max_iterations):
             lower, diag, upper, rhs = self._assemble(
-                temperature, power, previous, dt
+                temperature, power, previous, dt, coefficient
             )
             updated = _solve_tridiagonal(lower, diag, upper, rhs)
             change = np.abs(updated - temperature)
             residual = float(change.max())
             temperature = updated
             if np.all(change <= self.atol + self.rtol * np.abs(updated)):
+                if strict:
+                    self.check_range(temperature, transient)
                 return temperature
 
-        raise ThermalConvergenceError(self.max_iterations, residual)
+        if strict:
+            raise ThermalConvergenceError(self.max_iterations, residual)
+        # A trial sweep that has not settled hands back where it got to.
+        # The caller is a coupled group hunting its own fixed point, and a
+        # profile that is still moving under a power the group will retract
+        # is not an answer it needs; the committed solve is the one judged.
+        return temperature
 
     # -- Reductions ---------------------------------------------------
 
@@ -592,27 +744,47 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
             raise ValueError("the selected region has no volume")
         return float((temperature[mask] * weights).sum() / total)
 
-    def surface_heat_flow(self, temperature: np.ndarray, power: float) -> float:
+    def surface_heat_flow(
+        self,
+        temperature: np.ndarray,
+        power: float | None = None,
+        *,
+        surface_htc: float | None = None,
+    ) -> float:
         """Heat leaving one pin's clad surface, W.
 
         At steady state this must equal the pin's share of the power, which
-        is the cheapest check that an assembled mesh conserves energy.
+        is the cheapest check that an assembled mesh conserves energy.  That
+        check only holds if the coefficient here matches the one the profile
+        was solved with, so an ensemble member must be given the same
+        *surface_htc* its solve used.
 
         Args:
             temperature: Profile, K.
-            power: Total power, W, which sets the surface coefficient.
+            power: Power to evaluate a callable ``surface_htc`` at, W.
+            surface_htc: The coefficient itself, W/m^2/K.
 
         Returns:
             The heat flow out of one pin, W.
         """
         temperature = np.asarray(temperature, dtype=float).ravel()
+        # Read where the solve read, so a reduction of a trial profile
+        # cannot raise where the solve that produced it did not.  Whether
+        # the profile is inside the fit is check_range's question, at commit.
         coefficient = self._outer_conductance(
-            self.conductivity(temperature), power
+            self.conductivity(self._probe(temperature)),
+            self._surface_coefficient(power, surface_htc=surface_htc),
         )
         area = 2.0 * np.pi * self.outer_radius * self.length
         return coefficient * area * (temperature[-1] - self.coolant_temperature)
 
-    def wall_temperature(self, temperature: np.ndarray, power: float) -> float:
+    def wall_temperature(
+        self,
+        temperature: np.ndarray,
+        power: float | None = None,
+        *,
+        surface_htc: float | None = None,
+    ) -> float:
         """Clad outer *surface* temperature, K.
 
         The outermost cell value sits at that cell's centre, so the wall is
@@ -621,16 +793,19 @@ class FuelPin:  # pylint: disable=too-many-instance-attributes
 
         Args:
             temperature: Profile, K.
-            power: Total power, W, which sets the film coefficient.
+            power: Power to evaluate a callable ``surface_htc`` at, W.
+            surface_htc: The coefficient itself, W/m^2/K.  Must be the one
+                the profile was solved with, or the film drop will not match
+                the profile it is added to.
 
         Returns:
             The wall temperature.
         """
         temperature = np.asarray(temperature, dtype=float).ravel()
-        flow = self.surface_heat_flow(temperature, power)
+        htc = self._surface_coefficient(power, surface_htc=surface_htc)
+        flow = self.surface_heat_flow(temperature, surface_htc=htc)
         area = 2.0 * np.pi * self.outer_radius * self.length
-        film = self._surface_coefficient(power)
-        return self.coolant_temperature + flow / (area * film)
+        return self.coolant_temperature + flow / (area * htc)
 
     def stored_energy(self, temperature: np.ndarray, *, nodes: int = 8) -> float:
         r"""Thermal energy in one pin above the coolant temperature, J.

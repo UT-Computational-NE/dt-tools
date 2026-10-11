@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from dt_tools import Twin
-from dt_tools.components import FuelTemperature, triga_pin
+from dt_tools.components import FuelTemperature
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     DelayedNeutronData,
@@ -35,6 +35,8 @@ from dt_tools.components.multigroup import (
     _growth_rate,
 )
 from dt_tools.components.parameters import Function, Interpolated
+
+from fixtures.triga import triga_pin
 
 BETA = 0.0070
 
@@ -415,11 +417,10 @@ class TestBuckling:
 class TestReductionToPointKinetics:
     """At one group this *is* point kinetics, so the two must agree.
 
-    The strongest test in the suite: ``PointKinetics`` is independently
-    validated against the point-kinetics inhour equation, so agreement here
-    validates the whole multigroup transient -- generator assembly, delayed
-    coupling, velocities and time integration -- against something that was
-    checked against a closed form by a separate route.
+    ``PointKinetics`` is independently validated against the inhour equation
+    and steps exactly, so agreement here validates the multigroup generator
+    -- assembly, delayed coupling and velocities -- to machine precision, and
+    its implicit-Euler time integration to first order.
 
     The mapping is ``Lambda = 1 / (v nu_sig_f)`` and ``rho = (k - 1) / k``.
     """
@@ -440,35 +441,18 @@ class TestReductionToPointKinetics:
                 beta_eff=BETA,
                 generation_time=1.0 / (ONE_V * nu_fission),
             ),
-            guard_prompt_critical=False,
         )
         return (k_target - 1.0) / k_target, multigroup, point
 
-    @pytest.mark.parametrize("k_target", [0.999, 1.0, 1.0005, 1.003])
-    @pytest.mark.parametrize(
-        "duration,step",
-        [
-            pytest.param(1.0, 1.0e-3, id="1s"),
-            # Coarser deliberately: this compares two implementations of the
-            # same scheme, so they agree at any step size, and 50 s at 1 ms
-            # buys nothing but 50,000 iterations.
-            pytest.param(50.0, 1.0e-2, id="50s"),
-        ],
-    )
-    def test_the_flux_tracks_the_power(self, k_target, duration, step) -> None:
-        """To machine precision, over a growth of three orders of magnitude."""
-        reactivity, multigroup, point = self._pair(k_target)
+    @staticmethod
+    def _march(multigroup, point, reactivity, duration, step):
+        """Step both from the same critical start."""
         multigroup.initialise(1.0)
         point.initialise(power=1.0)
         spectral, lumped = Twin().add(multigroup), Twin().add(point)
-        for _ in range(int(duration / step)):
+        for _ in range(int(round(duration / step))):
             spectral.step({"dt": step})
             lumped.step({"dt": step, "rho_total": reactivity})
-        assert multigroup.flux[0] == pytest.approx(point.power, rel=1e-10)
-        # The 50 s case must actually have gone somewhere, or the agreement
-        # is only telling us that both solvers can sit still.
-        if duration > 1.0 and k_target > 1.001:
-            assert multigroup.flux[0] > 100.0
 
     @pytest.mark.parametrize(
         "data",
@@ -478,36 +462,49 @@ class TestReductionToPointKinetics:
             pytest.param(SYNTHETIC_8GROUP, id="8precursor"),
         ],
     )
-    def test_at_any_precursor_count(self, data) -> None:
-        """The precursor count is as free as the energy group count."""
-        reactivity, multigroup, point = self._pair(1.001, data)
-        multigroup.initialise(1.0)
-        point.initialise(power=1.0)
-        spectral, lumped = Twin().add(multigroup), Twin().add(point)
-        for _ in range(2000):
-            spectral.step({"dt": 5.0e-3})
-            lumped.step({"dt": 5.0e-3, "rho_total": reactivity})
-        assert multigroup.flux[0] == pytest.approx(point.power, rel=1e-10)
-        assert multigroup.precursors.size == data.groups
-
-    def test_the_precursor_inventories_agree(self) -> None:
-        """Not just the amplitude: the delayed state matches too.
+    @pytest.mark.parametrize("k_target", [0.999, 1.0, 1.003])
+    def test_the_generators_are_the_same_system(self, data, k_target) -> None:
+        """To machine precision, with no time step in the comparison.
 
         The two conventions differ by exactly the neutron speed. Precursor
         production is ``beta_i nu_sig_f^T phi`` here against ``beta_i n /
         Lambda`` in point kinetics, and with ``Lambda = 1/(v nu_sig_f)`` the
         latter is ``beta_i n v nu_sig_f`` -- a factor of *v* larger at equal
-        amplitude.
+        amplitude. So the generators are similar under ``diag(1, 1/v, ...)``.
         """
+        reactivity, multigroup, point = self._pair(k_target, data)
+        _, generator, _ = multigroup._system({})  # pylint: disable=protected-access
+        matrix = point.parameters.evaluate({}).matrix(reactivity)
+        scale = np.diag([1.0] + [1.0 / ONE_V] * data.groups)
+        assert generator == pytest.approx(
+            scale @ matrix @ np.linalg.inv(scale), rel=1e-10
+        )
+
+    @pytest.mark.parametrize("k_target", [0.999, 1.0005, 1.003])
+    def test_the_transient_converges_at_first_order(self, k_target) -> None:
+        """Implicit Euler against the exact point-kinetics step: halving the
+        step halves the gap."""
+        gaps = []
+        for step in (2.0e-3, 1.0e-3):
+            reactivity, multigroup, point = self._pair(k_target)
+            self._march(multigroup, point, reactivity, 1.0, step)
+            gaps.append(multigroup.flux[0] / point.power - 1.0)
+        assert gaps[1] == pytest.approx(gaps[0] / 2.0, rel=0.05)
+
+    def test_a_long_transient_stays_close(self) -> None:
+        """50 s and three orders of magnitude, within implicit Euler's error."""
+        reactivity, multigroup, point = self._pair(1.003)
+        self._march(multigroup, point, reactivity, 50.0, 1.0e-2)
+        assert multigroup.flux[0] > 100.0
+        assert multigroup.flux[0] == pytest.approx(point.power, rel=5e-3)
+
+    def test_the_precursor_inventories_agree(self) -> None:
+        """Not just the amplitude: the delayed state matches too, a factor
+        of *v* apart."""
         reactivity, multigroup, point = self._pair(1.0008)
-        multigroup.initialise(1.0)
-        point.initialise(power=1.0)
-        spectral, lumped = Twin().add(multigroup), Twin().add(point)
-        for _ in range(500):
-            spectral.step({"dt": 1.0e-2})
-            lumped.step({"dt": 1.0e-2, "rho_total": reactivity})
+        self._march(multigroup, point, reactivity, 5.0, 1.0e-2)
         assert multigroup.precursors == pytest.approx(
-            point.state[1:] / ONE_V, rel=1e-10
+            point.state[1:] / ONE_V, rel=1e-3
         )
 
 

@@ -1,0 +1,532 @@
+"""Tests for checkpointing a twin to HDF5 and restarting from the file.
+
+The test that matters is the first: a coupled model stepped, saved, rebuilt
+from the file alone and stepped on must give exactly what the original
+gives.  The rest pin down the pieces that test relies on.
+"""
+
+import enum
+import functools
+import math
+import warnings
+from collections import namedtuple
+from dataclasses import dataclass
+
+import numpy as np
+import pytest
+
+from dt_tools import (
+    Component,
+    Derived,
+    Estimator,
+    Mapped,
+    ScalarKalman,
+    Twin,
+)
+from dt_tools.components import (
+    U235_THERMAL_6GROUP,
+    ChainBatemanComponent,
+    ControlSearch,
+    FuelTemperature,
+    KineticsParameters,
+    Material,
+    PointKinetics,
+    ReactivityFeedback,
+    ReactivitySum,
+    xenon_samarium_chain,
+)
+from dt_tools.io import MemoryReporter, Source, run
+from fixtures.triga import triga_pin
+
+h5py = pytest.importorskip("h5py", reason="the hdf5 extra is not installed")
+
+# pylint: disable=wrong-import-position,import-error,ungrouped-imports
+from dt_tools.io.checkpoint import (  # noqa: E402
+    CheckpointError,
+    CheckpointReporter,
+    checkpoint_metadata,
+    load_checkpoint,
+    restore_checkpoint,
+    save_checkpoint,
+)
+
+DT = 0.5
+P0 = 1.0e5
+
+
+class Poisons(ChainBatemanComponent):
+    """Xenon and samarium, driven by the flux."""
+
+    name = "poisons"
+
+
+def flux_from_power(ctx):
+    """Core-average flux, n/cm^2/s."""
+    return ctx["power"] * 1.0e7
+
+
+def reactor() -> Twin:
+    """Kinetics and fuel temperature in a feedback loop, with everything a
+    checkpoint has to carry beside it: a lagged chain on its own rate, a
+    filter in the loop, an estimator outside it, and a pin ensemble."""
+    kinetics = PointKinetics(
+        KineticsParameters(
+            U235_THERMAL_6GROUP, beta_eff=0.007, generation_time=4.6e-5
+        )
+    )
+    kinetics.initialise(P0)
+    fuel = FuelTemperature(triga_pin(cells=4))
+    fuel.initialise(P0)
+    twin = Twin()
+    twin.add(kinetics)
+    twin.add(fuel)
+    twin.add(ReactivityFeedback(
+        value_key="fuel_temp", coefficient=-1.05e-4,
+        reference=float(fuel.profile.mean()),
+    ))
+    twin.add(ReactivitySum(["rho_feedback", "rho_external"]))
+    twin.add(Derived("flux", flux_from_power, requires={"power"}))
+    twin.add(Poisons(xenon_samarium_chain(0.13)), every=3)
+    twin.add(Estimator(
+        "power_estimate", ScalarKalman("power"), estimate_key="power_est"
+    ))
+    twin.add(Mapped(
+        lambda index: FuelTemperature(triga_pin(cells=3, pin_count=1)), 3,
+        scatter={"power": "pin_power"}, prefix="pin_",
+    ))
+    twin.add(Derived("pin_power", pin_powers, requires={"power"}))
+    twin.add_filter(ScalarKalman("fuel_temp", measurement_variance=0.1))
+    twin.set_initial("fuel_temp", float(fuel.profile.mean()))
+    twin.set_initial("power", P0)
+    return twin
+
+
+def pin_powers(ctx):
+    """Three pins at slightly different powers."""
+    return tuple(ctx["power"] / 114.0 * f for f in (0.9, 1.0, 1.1))
+
+
+def inputs(step: int) -> dict:
+    """A reactivity insertion that changes partway through."""
+    return {"dt": DT, "rho_external": 2e-4 if step < 6 else -1e-4}
+
+
+def march(twin: Twin, start: int, stop: int) -> list[dict]:
+    """Step *twin* and keep every context."""
+    return [dict(twin.step(inputs(step)).data) for step in range(start, stop)]
+
+
+def assert_same(left: list[dict], right: list[dict]) -> None:
+    """Exactly equal contexts, step by step."""
+    assert len(left) == len(right)
+    for a, b in zip(left, right):
+        assert set(a) == set(b)
+        for key in a:
+            np.testing.assert_array_equal(
+                np.asarray(a[key]), np.asarray(b[key]), err_msg=key
+            )
+
+
+class TestRestart:
+    def test_a_rebuilt_twin_steps_on_exactly_as_the_original(self, tmp_path):
+        """Bit for bit, from the file alone."""
+        reference = reactor()
+        expected = march(reference, 0, 10)
+
+        original = reactor()
+        march(original, 0, 4)
+        save_checkpoint(original, tmp_path / "restart.h5")
+        del original
+
+        restarted = load_checkpoint(tmp_path / "restart.h5")
+        assert_same(march(restarted, 4, 10), expected[4:])
+
+    def test_restore_into_a_twin_built_by_hand(self, tmp_path):
+        """The path for a twin that cannot be rebuilt: the state alone."""
+        reference = reactor()
+        expected = march(reference, 0, 8)
+
+        original = reactor()
+        march(original, 0, 5)
+        save_checkpoint(original, tmp_path / "state.h5", rebuild=False)
+
+        fresh = restore_checkpoint(reactor(), tmp_path / "state.h5")
+        assert_same(march(fresh, 5, 8), expected[5:])
+
+    def test_a_state_only_file_says_how_to_load_it(self, tmp_path):
+        """Pointing at restore_checkpoint rather than failing on a missing group."""
+        save_checkpoint(reactor(), tmp_path / "state.h5", rebuild=False)
+        with pytest.raises(CheckpointError, match="restore_checkpoint"):
+            load_checkpoint(tmp_path / "state.h5")
+
+    def test_restoring_into_a_different_twin_is_refused(self, tmp_path):
+        """Before anything is loaded."""
+        save_checkpoint(reactor(), tmp_path / "restart.h5")
+        other = Twin().add(Derived("flux", flux_from_power, requires={"power"}))
+        with pytest.raises(KeyError, match="missing"):
+            restore_checkpoint(other, tmp_path / "restart.h5")
+
+
+def gauge(ctx):
+    """What the search drives to its target."""
+    return 2.0 * ctx["knob"] + ctx["load"]
+
+
+class TestSharing:
+    def test_a_component_shared_with_a_search_model_comes_back_shared(
+        self, tmp_path
+    ):
+        """Identity survives, so the search still drives the outer twin's."""
+        shared = Derived("gauge", gauge, requires={"knob", "load"})
+        twin = Twin().add(ControlSearch(
+            "search", knob_key="knob", gauge_key="gauge", target=1.0,
+            bounds=(-10.0, 10.0), model=Twin().add(shared),
+        )).add(shared)
+        knobs = [twin.step({"load": load})["knob"] for load in (0.0, 1.0)]
+        save_checkpoint(twin, tmp_path / "restart.h5")
+
+        loaded = load_checkpoint(tmp_path / "restart.h5")
+        search, derived = loaded.components
+        assert search.model.components[0] is derived
+        assert loaded.step({"load": 3.0})["knob"] == pytest.approx(
+            twin.step({"load": 3.0})["knob"]
+        )
+        assert knobs[1] == pytest.approx(0.5)
+
+
+class TestWhatCannotBeStored:
+    def test_a_lambda_is_named_where_it_is(self, tmp_path):
+        """The message carries the path to the offending value."""
+        twin = Twin().add(Derived("y", lambda ctx: 2 * ctx["x"], requires={"x"}))
+        with pytest.raises(CheckpointError, match=r"components/0.*lambda"):
+            save_checkpoint(twin, tmp_path / "restart.h5")
+
+    def test_a_failed_write_leaves_the_last_checkpoint(self, tmp_path):
+        """And no partial file beside it."""
+        path = tmp_path / "restart.h5"
+        save_checkpoint(Twin(initial_data={"x": 1.0}), path)
+        with pytest.raises(CheckpointError):
+            save_checkpoint(Twin(initial_data={"x": lambda: 0}), path)
+        assert load_checkpoint(path).initial_data == {"x": 1.0}
+        assert list(tmp_path.iterdir()) == [path]
+
+    def test_a_component_that_advances_but_saves_nothing_warns(self):
+        """A restart would silently begin it as constructed."""
+        with pytest.warns(UserWarning, match="declares no state_attrs"):
+            Twin().add(Forgetful()).state_dict()
+
+    def test_a_stateless_component_does_not_warn(self):
+        """No finalize_step, nothing to save."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            Twin().add(Derived("y", flux_from_power, requires={"power"})).state_dict()
+
+    def test_only_checkpointable_classes_are_built(self, tmp_path):
+        """A file naming any other class is refused, not called."""
+        path = tmp_path / "restart.h5"
+        save_checkpoint(Twin(initial_data={"p": Point(1, 2)}), path)
+        with h5py.File(path, "a") as handle:
+            handle["twin/kwargs/initial_data/p"].attrs["class"] = "subprocess:Popen"
+        with pytest.raises(CheckpointError, match="will not build"):
+            load_checkpoint(path)
+
+
+    @pytest.mark.parametrize("value, match", [
+        (object(), "cannot store 'object'"),
+        (np.array([None]), "dtype object"),
+        (2**70, "64 bits"),
+    ])
+    def test_an_unstorable_value_is_refused(self, tmp_path, value, match):
+        """Named, rather than pickled or flattened."""
+        with pytest.raises(CheckpointError, match=match):
+            save_checkpoint(Twin(initial_data={"v": value}), tmp_path / "c.h5")
+
+    def test_an_object_inside_its_own_arguments_is_refused(self, tmp_path):
+        """It could not be constructed before itself."""
+        box = Box([])
+        box.items.append(box)
+        with pytest.raises(CheckpointError, match="its own constructor"):
+            save_checkpoint(Twin(initial_data={"b": box}), tmp_path / "c.h5")
+
+    def test_a_function_stored_under_another_name_is_refused(self, tmp_path):
+        """Its name would import something else, or nothing."""
+        with pytest.raises(CheckpointError, match="does not import back"):
+            save_checkpoint(Twin(initial_data={"f": renamed}), tmp_path / "c.h5")
+
+    def test_a_different_filter_count_is_refused(self, tmp_path):
+        """Filters are matched by position, so the count must agree."""
+        save_checkpoint(Twin().add_filter(ScalarKalman("x")), tmp_path / "c.h5")
+        with pytest.raises(KeyError, match="1 filters"):
+            restore_checkpoint(Twin(), tmp_path / "c.h5")
+
+    def test_a_constructor_that_fails_says_what_it_was_building(self, tmp_path):
+        """The note carries the node and the class."""
+        path = tmp_path / "c.h5"
+        save_checkpoint(Twin(initial_data={"p": Point(1, 2)}), path)
+        with h5py.File(path, "a") as handle:
+            del handle["twin/kwargs/initial_data/p/kwargs/y"]
+        with pytest.raises(TypeError) as caught:
+            load_checkpoint(path)
+        assert "Point" in "".join(caught.value.__notes__)
+
+
+@dataclass
+class Box:
+    """A mutable dataclass, which can be made to contain itself."""
+
+    items: list
+
+
+def renamed(ctx):
+    """A function whose name no longer finds it."""
+    return ctx
+
+
+renamed.__qualname__ = "not_here"
+
+
+class Forgetful(Component):
+    """Counts steps, and declares nothing to save."""
+
+    name = "forgetful"
+    requires: set = set()
+    provides = {"count"}
+
+    def __init__(self):
+        self.count = 0
+
+    def execute(self, ctx):
+        ctx["count"] = self.count
+
+    def finalize_step(self, ctx):
+        self.count += 1
+
+
+class Colour(enum.Enum):
+    """An enum to round-trip."""
+
+    RED = 1
+
+
+@dataclass(frozen=True)
+class Point:
+    """A dataclass to round-trip."""
+
+    x: float
+    y: float
+
+    def norm(self):
+        """A bound method to round-trip."""
+        return math.hypot(self.x, self.y)
+
+
+Pair = namedtuple("Pair", ["a", "b"])
+
+
+class TestEncoding:
+    """Values carried as a twin's initial data, so the whole path is used."""
+
+    def round_trip(self, tmp_path, data):
+        """Save *data* as initial data, and read it back."""
+        save_checkpoint(Twin(initial_data=data), tmp_path / "c.h5")
+        return load_checkpoint(tmp_path / "c.h5").initial_data
+
+    def test_scalars_keep_their_type(self, tmp_path):
+        """An int stays an int, bytes stay bytes."""
+        data = {"n": None, "b": True, "i": 3, "f": 0.5, "c": 1 + 2j,
+                "s": "text", "y": b"\x00\x01"}
+        back = self.round_trip(tmp_path, data)
+        assert back == data
+        assert [type(v) for v in back.values()] == [type(v) for v in data.values()]
+
+    def test_arrays(self, tmp_path):
+        """Dtype kind and shape, including a 0-d array."""
+        data = {"f": np.arange(6.0).reshape(2, 3), "i": np.arange(3),
+                "b": np.array([True, False]), "s": np.array(["a", "bc"]),
+                "z": np.array(2.5)}
+        back = self.round_trip(tmp_path, data)
+        for key, value in data.items():
+            np.testing.assert_array_equal(back[key], value)
+            assert back[key].dtype.kind == value.dtype.kind
+            assert back[key].shape == value.shape
+
+    def test_containers(self, tmp_path):
+        """Including keys HDF5 cannot use as names."""
+        data = {"l": [1, [2.0]], "t": (1, "a"), "s": {3, 1}, "fs": frozenset("ab"),
+                "awkward keys": {"a/b": 1, "": 2, 3: "three"},
+                "nested": {"inner": {"x": (1.0,)}}}
+        assert self.round_trip(tmp_path, data) == data
+
+    def test_references(self, tmp_path):
+        """Stored by import path, and the same object comes back."""
+        point = Point(3.0, 4.0)
+        data = {"func": flux_from_power, "builtin": math.sqrt,
+                "ufunc": np.sin, "cls": Point, "enum": Colour.RED,
+                "method": point.norm, "partial": functools.partial(round, ndigits=1),
+                "pair": Pair(1, 2), "point": point}
+        back = self.round_trip(tmp_path, data)
+        assert back["func"] is flux_from_power
+        assert back["builtin"] is math.sqrt
+        assert back["ufunc"] is np.sin
+        assert back["cls"] is Point
+        assert back["enum"] is Colour.RED
+        assert back["method"]() == 5.0
+        assert back["method"].__self__ is back["point"]
+        assert back["partial"](1.26) == 1.3
+        assert back["pair"] == Pair(1, 2) and isinstance(back["pair"], Pair)
+
+    def test_material_from_density_is_storable(self, tmp_path):
+        """Its heat capacity was a lambda; it must not be."""
+        steel = Material.from_density("ss", 15.0, 8000.0, 500.0)
+        back = self.round_trip(tmp_path, {"m": steel})["m"]
+        temperature = np.array([300.0, 600.0])
+        np.testing.assert_array_equal(
+            back.heat_capacity(temperature), steel.heat_capacity(temperature)
+        )
+
+
+class TestFile:
+    def test_metadata_round_trips(self, tmp_path):
+        """Beside the format's own attributes."""
+        save_checkpoint(Twin(), tmp_path / "c.h5", metadata={"steps": 7})
+        meta = checkpoint_metadata(tmp_path / "c.h5")
+        assert meta["steps"] == 7
+        assert meta["format"] == "dt_tools.checkpoint"
+
+    def test_reserved_metadata_is_refused(self, tmp_path):
+        """The format's attributes cannot be overwritten."""
+        with pytest.raises(CheckpointError, match="reserved"):
+            save_checkpoint(Twin(), tmp_path / "c.h5", metadata={"version": 2})
+
+    def test_a_file_that_is_not_a_checkpoint_is_refused(self, tmp_path):
+        """An empty HDF5 file, say."""
+        with h5py.File(tmp_path / "other.h5", "w"):
+            pass
+        with pytest.raises(CheckpointError, match="not a dt_tools checkpoint"):
+            load_checkpoint(tmp_path / "other.h5")
+
+    def test_a_newer_version_is_refused(self, tmp_path):
+        """Rather than misread."""
+        save_checkpoint(Twin(), tmp_path / "c.h5")
+        with h5py.File(tmp_path / "c.h5", "a") as handle:
+            handle.attrs["version"] = 99
+        with pytest.raises(CheckpointError, match="version 99"):
+            load_checkpoint(tmp_path / "c.h5")
+
+    def test_state_is_readable_by_name(self, tmp_path):
+        """The layout is inspectable without dt_tools."""
+        twin = reactor()
+        march(twin, 0, 2)
+        save_checkpoint(twin, tmp_path / "c.h5")
+        with h5py.File(tmp_path / "c.h5", "r") as handle:
+            np.testing.assert_array_equal(
+                handle["state/components/point_kinetics/state"][()],
+                twin.components[0].state,
+            )
+
+
+class Steps(Source):
+    """The reactor's inputs, for a fixed number of steps."""
+
+    def __init__(self, count):
+        self.remaining = iter(range(count))
+
+    def read(self):
+        step = next(self.remaining, None)
+        return None if step is None else inputs(step)
+
+
+class TestReporter:
+    def test_writes_on_its_cadence_and_at_the_end(self, tmp_path):
+        """Seven steps on a cadence of three still leaves step seven."""
+        path = tmp_path / "restart.h5"
+        twin = reactor()
+        reporter = CheckpointReporter(twin, path, every=3)
+        run(twin, Steps(7), [MemoryReporter(), reporter])
+        assert checkpoint_metadata(path)["steps"] == 7
+
+        reference = reactor()
+        expected = march(reference, 0, 9)
+        assert_same(march(load_checkpoint(path), 7, 9), expected[7:])
+
+    def test_every_must_be_positive(self, tmp_path):
+        """Zero would never write."""
+        with pytest.raises(ValueError, match="every"):
+            CheckpointReporter(Twin(), tmp_path / "c.h5", every=0)
+
+
+class FileStrategy:
+    """Shaped like an ml_tools strategy, down to its HDF5 reader and writer."""
+
+    def __init__(self, slope=1.0):
+        self.slope = slope
+        self.input_features = {"x": None}
+        self.predicted_feature_names = ["y"]
+
+    def write_model_to_hdf5(self, group):
+        """Write the one parameter."""
+        group.create_dataset("slope", data=self.slope)
+
+    @classmethod
+    def read_from_file(cls, file_name):
+        """Read it back from a file of its own."""
+        with h5py.File(file_name, "r") as handle:
+            return cls(float(handle["slope"][()]))
+
+
+def predict_with_slope(strategy, values):
+    """The predict seam, for FileStrategy."""
+    return {"y": np.array([strategy.slope * values["x"]])}
+
+
+class TestThirdParty:
+    def test_a_strategy_is_written_by_its_own_writer(self, tmp_path):
+        """And read back by its own reader."""
+        from dt_tools.components.ml import PredictionComponent
+
+        twin = Twin().add(PredictionComponent(
+            FileStrategy(2.5), predict=predict_with_slope
+        ))
+        save_checkpoint(twin, tmp_path / "c.h5")
+        loaded = load_checkpoint(tmp_path / "c.h5")
+        assert loaded.run({"x": 2.0})["y"] == 5.0
+
+    def test_an_xs_set_round_trips(self, tmp_path):
+        """Entries in order, with its group-count key."""
+        xs_set = pytest.importorskip("xs_tools.model.xs_set")
+        original = xs_set.XSSet(num_groups_key="XSTR")
+        original["XSTR"] = np.array([0.2, 0.9])
+        original["XSF"] = np.array([0.01, 0.1])
+        save_checkpoint(Twin(initial_data={"xs": original}), tmp_path / "c.h5")
+        back = load_checkpoint(tmp_path / "c.h5").initial_data["xs"]
+        assert back.keys() == original.keys()
+        assert back == original
+
+    def test_a_real_strategy_round_trips(self, tmp_path):
+        """End to end against ml_tools itself, when it is available."""
+        pytest.importorskip("ml_tools")
+        # pylint: disable=import-error,import-outside-toplevel
+        from sklearn.linear_model import LinearRegression
+
+        from ml_tools import SeriesCollection, State, StateSeries
+        from ml_tools.model.feature_processor import NoProcessing
+        from ml_tools.model.sklearn_strategy import SklearnStrategy
+
+        from dt_tools.components.ml import PredictionComponent
+
+        rng = np.random.default_rng(0)
+        series = [
+            StateSeries([State({
+                "a": np.array([a]), "b": np.array([b]),
+                "y": np.array([3.0 * a - 2.0 * b]),
+            })])
+            for a, b in rng.uniform(0, 5, size=(60, 2))
+        ]
+        strategy = SklearnStrategy(
+            {"a": NoProcessing(), "b": NoProcessing()}, "y", LinearRegression
+        )
+        strategy.train(SeriesCollection(series))
+        save_checkpoint(Twin().add(PredictionComponent(strategy)), tmp_path / "c.h5")
+
+        loaded = load_checkpoint(tmp_path / "c.h5")
+        assert loaded.run({"a": 2.0, "b": 1.0})["y"] == pytest.approx(4.0, abs=1e-3)

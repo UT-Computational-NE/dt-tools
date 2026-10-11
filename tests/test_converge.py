@@ -4,6 +4,40 @@ import pytest
 
 from dt_tools import Component, ConvergenceError, DivergenceError, Twin
 from dt_tools.core.converge import ESTIMATE, RESIDUAL, Progress
+from dt_tools.core.sweep import JACOBI
+
+
+class Coupled(Component):
+    """One key of a cycle that reads every key, including its own."""
+
+    def __init__(self, name, writes, function):
+        self._name, self._writes, self.function = name, {writes}, function
+
+    name = property(lambda self: self._name)
+    requires = property(lambda self: {"x1", "x2"})
+    provides = property(lambda self: self._writes)
+
+    def execute(self, ctx):
+        """Publish this component's key."""
+        (write,) = self._writes
+        ctx[write] = self.function(float(ctx["x1"]), float(ctx["x2"]))
+
+
+def non_normal(**settings):
+    """A convergent cycle whose worst key grows for many sweeps.
+
+    ``x1 <- 0.9 x1 + 60 x2``, ``x2 <- 0.9 x2 + 1e-4 x1 + 1``.  The spectral
+    radius is 0.977, so it converges -- on (15000, 25), a long way from the
+    seed, which is why x1 moves further every sweep on the way there.
+    """
+    settings.setdefault("atol", 1e-6)
+    settings.setdefault("rtol", 1e-8)
+    settings.setdefault("max_iterations", 2000)
+    return (
+        Twin(**settings)
+        .add(Coupled("a", "x1", lambda x1, x2: 0.9 * x1 + 60.0 * x2))
+        .add(Coupled("b", "x2", lambda x1, x2: 0.9 * x2 + 1e-4 * x1 + 1.0))
+    )
 
 
 class Leg(Component):
@@ -135,6 +169,36 @@ class TestDivergence:
         """End to end, on the slow cycle."""
         twin, _, _ = cycle()
         twin.run({"p": 0.0, "q": 0.0})
+
+    def test_growth_towards_a_distant_answer_is_not_divergence(self) -> None:
+        """Growth alone was enough, and this run is converging.
+
+        The score comes down every sweep while the raw change climbs, which
+        is what a key heading for a fixed point far from its seed does.
+        """
+        progress = Progress(patience=3)
+        for step in range(8):
+            progress.observe(100.0 * 0.5 ** step, 0.2 * 1.05 ** step)
+        assert not progress.diverging
+
+    def test_a_non_normal_cycle_still_converges(self) -> None:
+        """End to end: this used to raise after eleven sweeps."""
+        result = non_normal().run({"x1": 0.0, "x2": 0.0})
+        assert result["x1"] == pytest.approx(15000.0, rel=1e-6)
+        assert result["x2"] == pytest.approx(25.0, rel=1e-6)
+
+    def test_it_converges_under_jacobi_too(self) -> None:
+        """The sweep order is not what the heuristic was tripping on."""
+        result = non_normal(sweep=JACOBI).run({"x1": 0.0, "x2": 0.0})
+        assert result["x1"] == pytest.approx(15000.0, rel=1e-6)
+        assert result["x2"] == pytest.approx(25.0, rel=1e-6)
+
+    def test_a_growing_score_still_diverges(self) -> None:
+        """Growth with the score getting worse is the real thing."""
+        progress = Progress(patience=3)
+        for step in range(6):
+            progress.observe(1.0 * 1.05 ** step, 0.2 * 1.05 ** step)
+        assert progress.diverging
 
 
 class TestTheMessage:

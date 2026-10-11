@@ -85,8 +85,12 @@ powers, one chain per core region — is that component many times, which
 otherwise means a copy per element to keep in step.
 
 ```python
-twin.add(Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1)), 114,
-                scatter={"power": "pin_power"}, prefix="pin_"))
+twin.add(SurfaceHTC(surface_htc))
+twin.add(Mapped(lambda index: FuelTemperature(element(pin_count=1),
+                                              power_key="pin_element_power",
+                                              htc_key="surface_htc"),
+                114, scatter={"pin_element_power": "pin_power"},
+                prefix="pin_"))
 ```
 
 Each member is built by its own call to the factory and carries its own
@@ -103,6 +107,18 @@ where a distribution was meant is a mistake that cannot be seen in the
 output. The same translation applies to
 `finalizes_from`, so a chain that reads its flux at finalize can be scattered
 on it too.
+
+**Which power varies is a physics question, not a plumbing one.** A pin of an
+ensemble is heated by its own power, but it shares a coolant channel with
+every other element, so its surface correlation is a function of the core
+total. So the coefficient is derived once, from that total, by `SurfaceHTC`,
+and published as an ordinary context key; `FuelTemperature` reads it through
+`htc_key`. Leave `htc_key` unset and the pin resolves its own from
+`power_key`, which is right whenever it stands for the whole core. Let each
+member of an ensemble do that instead and every pin gets a channel to itself:
+at 900 kW on a 114-element core the ensemble then misses the averaged pin by
+about a kelvin, in the direction that hides peaking. Split correctly, the two
+agree to the last bit.
 
 **The prefix is what lets two fidelities coexist.** A core-average pin inside
 the feedback loop and a per-pin ensemble beside it both publish `fuel_temp`;
@@ -416,6 +432,26 @@ is registration order; one reporter failing does not stop the others receiving
 the step, and closing reaches every member. Reporters get a read-only view, so
 none can corrupt what the next one sees.
 
+`Averaged` wraps any source and serves it a window at a time: rows are
+pulled until their steps add up to the interval, numeric keys are published
+as their time-weighted mean, strings as the last value seen, and `dt` as the
+span. A plant records at 10 Hz; a steady-state model steps by the hour.
+
+```python
+with Averaged(CsvSource("plant.csv", time_column="t"), interval=3600.0,
+              spread_suffix="_spread") as src:
+    run(twin, src, history)          # power, and power_spread, once an hour
+```
+
+`pipe` is the same loop with no twin in it, and `CsvReporter` writes each
+row as a line of a CSV file, with a wall-clock column accumulated from `dt`
+if given a start. Together they turn a 10 Hz recording into one a model can
+step through by the half hour, once, in the site's own format:
+
+```bash
+python -m dt_tools.io.average_csv --start 01/01/2026 --end 09/19/2026 --interval 30m
+```
+
 The CSV source and the plain reporters need only the standard library. The
 socket classes are deliberate placeholders: the wire format is not decided,
 and it determines the dependency as well as the framing.
@@ -448,6 +484,54 @@ archive.
 
 The trade is on reading — one key's time series means walking every group,
 which `read_series(path, key)` does. It needs `pip install dt_tools[hdf5]`.
+
+## Checkpoints
+
+`save_checkpoint` writes a twin to HDF5: each component's state, and the
+constructor calls that rebuild it. `load_checkpoint` rebuilds the twin from
+the file alone, at the state it was saved in:
+
+```python
+from dt_tools.io.checkpoint import save_checkpoint, load_checkpoint
+
+save_checkpoint(twin, "restart.h5")
+twin = load_checkpoint("restart.h5")       # steps on exactly as the original
+```
+
+```
+/twin                                      constructor calls
+/state/components/point_kinetics/state     (7,)
+/state/components/fuel_temperature/temperature
+/state/schedule/clock
+```
+
+A component records its constructor arguments without doing anything. What
+changes after construction it lists in `state_attrs`, or saves through
+`state_dict` / `load_state_dict` when its state lives in children:
+
+```python
+class Xenon(Component):
+    state_attrs = ("_inventory", "_worth")   # saved as "inventory", "worth"
+```
+
+A component that overrides `finalize_step` but lists nothing warns when
+saved.
+
+A lambda cannot be stored. Name it at module level, or save with
+`rebuild=False` and restore the state into a twin you build:
+
+```python
+save_checkpoint(twin, "restart.h5", rebuild=False)
+restore_checkpoint(build_twin(), "restart.h5")
+```
+
+`CheckpointReporter(twin, path, every=100)` checkpoints during a `run`, and
+at its end. Each write replaces the last, through a temporary file, and
+`checkpoint_metadata(path)["steps"]` says how far it got — the source is not
+in the checkpoint, so start it from there.
+
+Loading imports and constructs the classes the file names: only load
+checkpoints you trust.
 
 ## Errors
 

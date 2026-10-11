@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.core.component import Component
 
 __all__ = ["Derived", "Mapped", "Rename"]
@@ -197,6 +198,20 @@ class Derived(Component):
         )
 
 
+class _Members(Checkpointable):  # pylint: disable=too-few-public-methods
+    """A factory that hands back members already built, by index.
+
+    What a :class:`Mapped` is rebuilt with from a checkpoint.
+    """
+
+    def __init__(self, members: Iterable[Component]) -> None:
+        self.members = tuple(members)
+
+    def __call__(self, index: int) -> Component:
+        """The member at *index*."""
+        return self.members[index]
+
+
 class _MemberView(Mapping):
     """One member's view of the shared context.
 
@@ -273,7 +288,7 @@ class Mapped(Component):
     many times, and writing it out is a copy per element that then has to be
     kept in step::
 
-        Mapped(lambda index: FuelTemperature(triga_pin(pin_count=1)), 114,
+        Mapped(lambda index: FuelTemperature(element(pin_count=1)), 114,
                scatter={"power": "pin_power"}, prefix="pin_")
 
     The members share nothing.  Each is built by its own call to *factory*
@@ -518,6 +533,37 @@ class Mapped(Component):
             except Exception as exc:
                 exc.add_note(f"{self._name}: raised by member [{index}]")
                 raise
+
+    def checkpoint_args(self) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """Rebuild from the members themselves rather than from *factory*.
+
+        A factory is usually a lambda, which cannot be stored, and the
+        members it built are exactly what it would build again.
+        """
+        args, kwargs = super().checkpoint_args()
+        return (_Members(self._members), len(self._members), *args[2:]), {
+            key: value for key, value in kwargs.items()
+            if key not in ("factory", "count")
+        }
+
+    def state_dict(self) -> dict[str, Any]:
+        """Each member's state, in member order."""
+        return {"members": [member.state_dict() for member in self._members]}
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Put back each member's state.
+
+        Raises:
+            ValueError: If the saved state has a different member count.
+        """
+        members = list(state["members"])
+        if len(members) != len(self._members):
+            raise ValueError(
+                f"{self._name}: the saved state has {len(members)} members "
+                f"but this ensemble has {len(self._members)}"
+            )
+        for member, saved in zip(self._members, members):
+            member.load_state_dict(saved)
 
     def __repr__(self) -> str:
         """Return a string representation of the component."""

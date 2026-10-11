@@ -18,6 +18,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from dt_tools.core.checkpoint import Checkpointable
+
 if TYPE_CHECKING:
     from dt_tools.core.component import Component
 
@@ -137,12 +139,14 @@ class Rate:
 
 
 
-class Schedule:
+class Schedule(Checkpointable):
     """The rates, model time, and what a component last published.
 
     A twin owns one.  Empty by default, and an empty schedule changes
     nothing.
     """
+
+    state_attrs = ("rates", "clock", "steps", "_last_ran", "_held")
 
     def __init__(self) -> None:
         self.rates: dict[str, Rate] = {}

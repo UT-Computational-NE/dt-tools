@@ -6,6 +6,11 @@ graph contains cycles (coupled components), the runner iterates the coupled
 group using a Gauss-Seidel scheme until convergence.
 """
 
+# Past the 1000-line cap. The convergence numerics (_flatten, _equal,
+# _convergence_metric) and the filter plumbing each want their own module;
+# that is a move, not a change, and not this module's to make here.
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 import math
@@ -17,6 +22,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from dt_tools.core.checkpoint import check_state_keys
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
 from dt_tools.core.filters import (
@@ -41,6 +47,7 @@ from dt_tools.core.resolve import (
     CoupledGroup,
     DependencyResolver,
     ExecutionStep,
+    NonFiniteError,
 )
 
 
@@ -52,20 +59,26 @@ def _provided(components: list[Component]) -> set[str]:
 def _flatten(value: Any) -> tuple[float, ...] | None:
     """Return *value* as a flat tuple of floats, or None if it is not numeric.
 
-    Handles a scalar, an array of any shape, and a flat sequence, without
+    Handles a scalar, an array of any shape, and a sequence, without
     importing numpy -- core ``dt_tools`` has no third-party dependencies.
     Anything exposing a no-argument ``ravel`` is taken through it, so an
     n-dimensional array is flattened rather than iterated a row at a time.
 
-    Mappings are rejected rather than iterated: iterating one yields its
-    keys, so a dict keyed by numbers would report those keys as its value
-    and appear converged however much the values moved.
+    A mapping is read by *value* in sorted key order rather than iterated,
+    since iterating one yields its keys: a dict keyed by numbers would
+    otherwise report those keys as its value and appear converged however
+    much the values moved.
+
+    A sequence whose items are themselves numeric -- a ``Mapped`` gather of
+    one profile per member -- is flattened through them.  Only a leaf that
+    is not a number refuses.
 
     Args:
-        value: The value to reduce.
+        value: The value to reduce.  Iterated more than once, so a one-shot
+            iterator is not a valid argument.
 
     Returns:
-        Its elements as floats, or None if any of them is not a number.
+        Its elements as floats, or None if any leaf is not a number.
     """
     try:
         return (float(value),)
@@ -97,7 +110,39 @@ def _flatten(value: Any) -> tuple[float, ...] | None:
     try:
         return tuple(float(item) for item in value)
     except (TypeError, ValueError, LookupError):
+        pass
+
+    # One element at a time, for a sequence of sequences. Kept off the path
+    # above because that one converts a whole array in a single pass.
+    return _flatten_items(value)
+
+
+def _flatten_items(value: Any) -> tuple[float, ...] | None:
+    """Flatten a sequence whose items need flattening themselves.
+
+    Args:
+        value: A sequence none of whose items converted directly.
+
+    Returns:
+        Every leaf as a float, or None if one of them is not a number.
+    """
+    try:
+        items = list(value)
+    except (TypeError, LookupError):
         return None
+
+    flattened: list[float] = []
+    for item in items:
+        # Iterating a one-character string yields that string again, so
+        # following one would recurse forever. A numeric string has already
+        # been converted by the caller's first attempt.
+        if isinstance(item, (str, bytes, bytearray)):
+            return None
+        part = _flatten(item)
+        if part is None:
+            return None
+        flattened.extend(part)
+    return tuple(flattened)
 
 
 def _flatten_mapping(value: Any) -> tuple[float, ...] | None:
@@ -124,6 +169,11 @@ def _flatten_mapping(value: Any) -> tuple[float, ...] | None:
             return None
         flattened += part
     return flattened
+
+
+def _all_finite(values: tuple[float, ...]) -> bool:
+    """Whether every element is a real number rather than a NaN or infinity."""
+    return all(map(math.isfinite, values))
 
 
 def _equal(left: Any, right: Any) -> bool:
@@ -167,6 +217,13 @@ def _convergence_metric(
     Non-numeric values contribute 0 when unchanged and 1 otherwise, so a
     flipped flag counts as not-yet-converged.
 
+    A key holding a non-finite value scores infinity and reports an
+    *infinite* change, which is how the caller tells it apart from a merely
+    large one.  It cannot be scored: NaN compares false against everything,
+    so both ``max`` and the worst-key test below would otherwise settle it
+    by the order the keys are visited in.  The alphabetically first such key
+    is reported, so the failure does not move with the iteration order.
+
     Args:
         old: Feedback-key values before the sweep.
         new: Feedback-key values after the sweep.
@@ -181,6 +238,7 @@ def _convergence_metric(
     worst_key: str | None = None
     worst_delta = 0.0
     worst_value = 0.0
+    nonfinite: dict[str, float] = {}
 
     for key in old:
         o, n = old[key], new[key]
@@ -189,6 +247,9 @@ def _convergence_metric(
             delta = 0.0 if _equal(o, n) else 1.0
             value = 0.0
         else:
+            if not _all_finite(before) or not _all_finite(after):
+                nonfinite[key] = max((abs(b) for b in after), default=0.0)
+                continue
             # Worst element decides, so one unconverged entry of a profile
             # holds the whole key back.  An empty array is trivially
             # converged.
@@ -197,6 +258,10 @@ def _convergence_metric(
         error = delta / (atol + rtol * value)
         if worst_key is None or error > worst:
             worst, worst_key, worst_delta, worst_value = error, key, delta, value
+
+    if nonfinite:
+        key = min(nonfinite)
+        return math.inf, key, math.inf, nonfinite[key]
 
     return worst, worst_key, worst_delta, worst_value
 
@@ -368,10 +433,12 @@ class Twin:  # pylint: disable=too-many-instance-attributes
             Self for method chaining.
 
         Raises:
-            ValueError: If the cadence is malformed, or if *dt_key* names a
+            ValueError: If the cadence is malformed, if *dt_key* names a
                 key the component does not read -- which would look like it
-                worked while the component kept using the twin's ``dt``.
+                worked while the component kept using the twin's ``dt`` --
+                or if another component already has this one's name.
         """
+        self._check_name(component)
         self.components.append(component)
         if every is not None or interval is not None or dt_key is not None:
             self.schedule.add(component, every, interval, dt_key)
@@ -385,9 +452,40 @@ class Twin:  # pylint: disable=too-many-instance-attributes
 
         Returns:
             Self for method chaining.
+
+        Raises:
+            ValueError: If two of them share a name, or one takes the name
+                of a component already added.
         """
-        self.components.extend(components)
+        for component in components:
+            self._check_name(component)
+            self.components.append(component)
         return self
+
+    def _check_name(self, component: Component) -> None:
+        """Refuse a component whose name is already taken.
+
+        The resolver keys components, their dependencies and their rates by
+        name, so a second component answering to one already present
+        replaces the first in the plan while its keys still look provided.
+        The run then fails on a missing key that nothing appears to be
+        missing.
+
+        Args:
+            component: The component about to be added.
+
+        Raises:
+            ValueError: If the name is already in use.
+        """
+        name = component.name
+        if any(existing.name == name for existing in self.components):
+            raise ValueError(
+                f"a component named {name!r} is already in this twin. "
+                "Names identify components to the resolver, the schedule "
+                "and the graph, so they have to be unique -- give one of "
+                "them its own name, which for two instances of the same "
+                "class usually means making the name a constructor argument"
+            )
 
     def add_filter(self, filter_: Filter) -> "Twin":
         """Register a signal conditioner.
@@ -863,6 +961,7 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         Raises:
             DivergenceError: If the residual grows sweep after sweep, which
                 more sweeps cannot fix.
+            NonFiniteError: If a watched key holds a NaN or an infinity.
         """
         error = math.inf
         worst_key: str | None = None
@@ -896,6 +995,21 @@ class Twin:  # pylint: disable=too-many-instance-attributes
             error, worst_key, worst_delta, worst_value = _convergence_metric(
                 old_values, new_values, atol, rtol
             )
+
+            # Before Progress sees it: a non-finite residual has no rate to
+            # measure, and no number of further sweeps recovers from one.
+            if not math.isfinite(worst_delta):
+                raise NonFiniteError(
+                    group_names=group.names,
+                    iterations=iteration,
+                    residual=error,
+                    worst_key=worst_key,
+                    worst_delta=worst_delta,
+                    worst_value=worst_value,
+                    atol=atol,
+                    rtol=rtol,
+                )
+
             progress.observe(error, worst_delta)
             judged = (
                 progress.estimate if self.criterion == ESTIMATE else error
@@ -948,6 +1062,56 @@ class Twin:  # pylint: disable=too-many-instance-attributes
 
         resolver = DependencyResolver(initial_keys=initial_keys)
         return resolver.resolve(self.components)
+
+    def state_dict(self) -> dict[str, Any]:
+        """Everything that has moved since the twin was built, copied.
+
+        Each component's state under its name, each filter's in order, and
+        the schedule's model time, rates and held values.  Restoring it into
+        a twin built the same way puts that twin exactly where this one is.
+        See :mod:`dt_tools.io.checkpoint` for writing it to a file.
+
+        Returns:
+            ``{"components": {name: state}, "filters": [state],
+            "schedule": state}``.
+        """
+        return {
+            "components": {c.name: c.state_dict() for c in self.components},
+            "filters": [f.state_dict() for f in self.filters],
+            "schedule": self.schedule.state_dict(),
+        }
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> "Twin":
+        """Put back what :meth:`state_dict` saved.
+
+        Components are matched by name and filters by position.  Both sets
+        are checked before anything is loaded, so a twin built differently
+        is refused rather than half restored.
+
+        Args:
+            state: As :meth:`state_dict` returned it.
+
+        Returns:
+            Self for method chaining.
+
+        Raises:
+            KeyError: If the components or filters are not the ones saved.
+        """
+        components = {c.name: c for c in self.components}
+        saved = state["components"]
+        check_state_keys(self, saved, components)
+        filters = list(state["filters"])
+        if len(filters) != len(self.filters):
+            raise KeyError(
+                f"the saved state has {len(filters)} filters but this twin "
+                f"has {len(self.filters)}"
+            )
+        for name, component in components.items():
+            component.load_state_dict(saved[name])
+        for filter_, filter_state in zip(self.filters, filters):
+            filter_.load_state_dict(filter_state)
+        self.schedule.load_state_dict(state["schedule"])
+        return self
 
     def clear(self) -> "Twin":
         """Remove all components and initial data.

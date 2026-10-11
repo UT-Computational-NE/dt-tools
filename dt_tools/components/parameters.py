@@ -52,6 +52,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Union
 
+from dt_tools.core.checkpoint import Checkpointable
+
 try:
     import numpy as np
 except ImportError as exc:  # pragma: no cover - exercised by install shape
@@ -73,7 +75,7 @@ __all__ = [
 ]
 
 
-class Parameter(ABC):
+class Parameter(Checkpointable, ABC):
     """A value evaluated against the model state.
 
     Subclasses provide :meth:`_evaluate` and, if they read anything,

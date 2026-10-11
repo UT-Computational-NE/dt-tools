@@ -144,9 +144,9 @@ class Anderson:
             their trace.  Guards the window going linearly dependent, which
             it does as the iteration converges.
         restart: Throw the window away when the residual grows past this
-            multiple of the smallest seen, and take a plain step instead.
-            An extrapolation from a bad window is the way Anderson fails,
-            and starting again costs one sweep.
+            multiple of the smallest seen since the last restart, and take
+            a plain step instead.  An extrapolation from a bad window is
+            the way Anderson fails, and starting again costs one sweep.
 
     Raises:
         ValueError: If *depth* < 1, *relaxation* <= 0, *ridge* < 0, or
@@ -207,7 +207,12 @@ class Anderson:
             self._x.clear()
             self._f.clear()
             self.restarts += 1
-        self._best = min(self._best, size)
+            # The old minimum described the window just discarded. Keeping
+            # it would restart every sweep whose residual is above it,
+            # which is Picard with extra steps.
+            self._best = size
+        else:
+            self._best = min(self._best, size)
 
         self._x.append(list(x))
         self._f.append(residual)

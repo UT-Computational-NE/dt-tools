@@ -5,18 +5,32 @@ tested as such; the CSV source and the reporters are exercised end to end
 through a real twin.
 """
 
+from datetime import datetime
+from types import MappingProxyType
+
 import numpy as np
 import pytest
 
 from dt_tools import Component, Twin
 from dt_tools.io import (
+    AtClose,
+    Averaged,
     CallbackReporter,
+    CsvReporter,
     CsvSource,
     MemoryReporter,
+    PanelSpec,
+    PlotReporter,
+    PlotSpec,
     Reporter,
     Reporters,
+    SeriesSpec,
     SocketReporter,
+    Sampled,
     SocketSource,
+    Source,
+    Translated,
+    pipe,
     run,
 )
 
@@ -180,6 +194,472 @@ class TestCsvSource:
         """Enough to identify it in a traceback."""
         with CsvSource(plant_csv) as source:
             assert "plant.csv" in repr(source)
+
+
+class TestPlotReporter:
+    """A plot reporter should own its own history and render a spec."""
+
+    def test_it_keeps_its_own_memory_history(self) -> None:
+        """A plot reporter is self-contained and records every step it sees."""
+        panel = PanelSpec(
+            title="Power",
+            ylabel="power (kW)",
+            series=[SeriesSpec("power", "model", transform=lambda p: p / 1e3)],
+        )
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[panel]))
+
+        plotter.report({"dt": 1.0, "power": 1.0e3})
+        plotter.report({"dt": 2.0, "power": 2.0e3})
+
+        assert len(plotter.history) == 2
+        assert plotter.history.series("power") == [1.0e3, 2.0e3]
+
+    def test_it_renders_from_its_own_history(self, monkeypatch) -> None:
+        """The close hook should ask the reporter-owned renderer to draw it."""
+        calls = []
+
+        def fake_render(self):
+            calls.append((len(self.history.history), self.spec.file))
+
+        monkeypatch.setattr(PlotReporter, "_render", fake_render)
+
+        panel = PanelSpec(
+            title="Power",
+            ylabel="power (kW)",
+            series=[SeriesSpec("power", "model", transform=lambda p: p / 1e3)],
+        )
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[panel]))
+
+        plotter.report({"dt": 1.0, "power": 4.0e3})
+        plotter.close()
+
+        assert calls == [(1, "/tmp/plot.png")]
+
+
+class TestPlotReporterKeepsWhatItPlots:
+    """A plot reporter records the keys its spec names, and nothing else."""
+
+    @staticmethod
+    def _plotter(**panel):
+        panel.setdefault("series", [SeriesSpec("power", "model")])
+        return PlotReporter(PlotSpec(
+            file="/tmp/plot.png",
+            panels=[PanelSpec(title="Power", ylabel="W", **panel)],
+        ))
+
+    def test_a_large_array_it_does_not_plot_is_not_kept(self) -> None:
+        """The point: a field in the context costs the plot nothing."""
+        plotter = self._plotter()
+        plotter.report({"dt": 1.0, "power": 5.0, "field": np.ones(100_000)})
+        assert plotter.history.history == [{"dt": 1.0, "power": 5.0}]
+
+    def test_every_series_key_is_kept(self) -> None:
+        """Across panels, as well as within one."""
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[
+            PanelSpec("a", "a", series=[SeriesSpec("power", "p"),
+                                        SeriesSpec("k_eff", "k")]),
+            PanelSpec("b", "b", series=[SeriesSpec("fuel_temp", "T")]),
+        ]))
+        plotter.report({"dt": 1.0, "power": 1.0, "k_eff": 1.0,
+                        "fuel_temp": 300.0, "other": 2.0})
+        assert set(plotter.history.history[0]) == {
+            "dt", "power", "k_eff", "fuel_temp"}
+
+    def test_a_panel_x_key_is_kept(self) -> None:
+        """A panel plotted against a context key needs that key."""
+        plotter = self._plotter(x_key="rod_RR")
+        plotter.report({"dt": 1.0, "power": 1.0, "rod_RR": 500.0})
+        assert plotter.history.history[0]["rod_RR"] == 500.0
+
+
+class TestTranslated:
+    """A reporter handed a reduction of each step."""
+
+    def test_the_reduction_is_what_is_passed_on(self) -> None:
+        """And nothing else from the step."""
+        history = MemoryReporter()
+        reduced = Translated(history, lambda s: {"peak": float(np.max(s["field"]))})
+        reduced.report({"dt": 1.0, "field": np.arange(10.0)})
+        assert history.history == [{"peak": 9.0}]
+
+    def test_the_reduction_is_a_plain_dict(self) -> None:
+        """Whatever mapping translate returns -- here a read-only one."""
+        seen = []
+        reduced = Translated(CallbackReporter(seen.append),
+                             lambda s: MappingProxyType({"x": s["x"]}))
+        reduced.report({"x": 1.0})
+        assert isinstance(seen[0], dict)
+        assert seen[0] == {"x": 1.0}
+
+    def test_it_closes_the_wrapped_reporter(self) -> None:
+        """So a file behind it is flushed."""
+        closed = []
+        reduced = Translated(
+            CallbackReporter(lambda s: None, on_close=lambda: closed.append(1)),
+            lambda s: s,
+        )
+        reduced.close()
+        assert closed == [1]
+
+    def test_a_translator_must_be_callable(self) -> None:
+        """Caught at construction, not on the first step."""
+        with pytest.raises(TypeError, match="callable"):
+            Translated(MemoryReporter(), {"x": 1.0})
+
+    def test_it_reduces_only_the_steps_sampled_keeps(self) -> None:
+        """Sampled outside: the reduction runs on kept steps alone."""
+        calls, history = [], MemoryReporter()
+
+        def translate(state):
+            calls.append(state["step"])
+            return {"step": state["step"]}
+
+        reporter = Sampled(Translated(history, translate), every=2,
+                           final=False)
+        for step in range(1, 6):
+            reporter.report({"step": step})
+        assert calls == [1, 3, 5]
+        assert history.series("step") == [1, 3, 5]
+
+    def test_it_can_reduce_every_step_before_sampling(self) -> None:
+        """Sampled inside: every step is reduced, some are kept."""
+        calls, history = [], MemoryReporter()
+
+        def translate(state):
+            calls.append(state["step"])
+            return {"step": state["step"]}
+
+        reporter = Translated(Sampled(history, every=2, final=False),
+                              translate)
+        for step in range(1, 6):
+            reporter.report({"step": step})
+        assert calls == [1, 2, 3, 4, 5]
+        assert history.series("step") == [1, 3, 5]
+
+    def test_it_feeds_a_plot_something_computed_from_a_field(self) -> None:
+        """The case it exists for: plot a reduction, keep no field."""
+        plotter = PlotReporter(PlotSpec(file="/tmp/plot.png", panels=[
+            PanelSpec("Peak", "flux", series=[SeriesSpec("peak", "peak")])]))
+        reporter = Translated(plotter, lambda s: {
+            "dt": s["dt"], "peak": float(np.max(s["field"]))})
+        reporter.report({"dt": 1.0, "field": np.full(1000, 3.0)})
+        assert plotter.history.history == [{"dt": 1.0, "peak": 3.0}]
+
+    def test_repr_names_the_translator(self) -> None:
+        """For a readable run log."""
+        def scalars(state):
+            return state
+        assert "scalars" in repr(Translated(MemoryReporter(), scalars))
+
+
+class TestAtClose:
+    """A reporter handed only the last step, when the run ends."""
+
+    def test_only_the_last_step_is_passed_on(self) -> None:
+        """Nothing reaches the wrapped reporter until close."""
+        history = MemoryReporter()
+        reporter = AtClose(history)
+        for step in range(3):
+            reporter.report({"step": step})
+        assert len(history) == 0
+        reporter.close()
+        assert history.series("step") == [2]
+
+    def test_a_run_with_no_steps_reports_nothing(self) -> None:
+        """But the wrapped reporter is still closed."""
+        seen, closed = [], []
+        reporter = AtClose(CallbackReporter(
+            seen.append, on_close=lambda: closed.append(1)))
+        reporter.close()
+        assert not seen
+        assert closed == [1]
+
+    def test_closing_twice_reports_once(self) -> None:
+        """The held step is handed over, not kept."""
+        history = MemoryReporter()
+        reporter = AtClose(history)
+        reporter.report({"step": 1})
+        reporter.close()
+        reporter.close()
+        assert len(history) == 1
+
+    def test_a_translation_runs_once_on_the_final_state(self) -> None:
+        """The summary case: the reduction is computed at the end only."""
+        calls, history = [], MemoryReporter()
+
+        def summarise(state):
+            calls.append(state["step"])
+            return {"last": state["step"]}
+
+        reporter = AtClose(Translated(history, summarise))
+        for step in range(5):
+            reporter.report({"step": step})
+        reporter.close()
+        assert calls == [4]
+        assert history.history == [{"last": 4}]
+
+    def test_it_works_through_run(self) -> None:
+        """The runner closes reporters, which is when this one reports."""
+        history = MemoryReporter()
+        run(Twin().add(Model()), ListSource(
+            [{"rod_TR": 1.0, "dt": 1.0}, {"rod_TR": 2.0, "dt": 1.0}]),
+            AtClose(history))
+        assert history.series("rod_TR") == [2.0]
+
+    def test_repr_names_what_it_wraps(self) -> None:
+        """For a readable run log."""
+        assert "MemoryReporter" in repr(AtClose(MemoryReporter()))
+
+
+class ListSource(Source):
+    """Serves the rows it was given, in order."""
+
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.closed = False
+
+    def read(self):
+        return self.rows.pop(0) if self.rows else None
+
+    def close(self):
+        self.closed = True
+
+
+class TestAveraged:
+    """A source read an interval at a time, and averaged over it."""
+
+    def test_windows_close_when_the_steps_add_up(self, plant_csv) -> None:
+        """Steps of 0.5, 0.5, 1.0, 1.0 at an interval of one make three windows."""
+        with Averaged(CsvSource(plant_csv, time_column="t"),
+                      interval=1.0) as source:
+            windows = list(source)
+        assert [w["dt"] for w in windows] == pytest.approx([1.0, 1.0, 1.0])
+        assert [w["TR"] for w in windows] == pytest.approx([480.5, 482.0, 483.0])
+
+    def test_the_mean_is_weighted_by_each_step(self, plant_csv) -> None:
+        """An uneven time base is averaged over time, not over rows."""
+        with Averaged(CsvSource(plant_csv, time_column="t"),
+                      interval=10.0) as source:
+            windows = list(source)
+        assert len(windows) == 1
+        window = windows[0]
+        assert window["dt"] == pytest.approx(3.0)
+        expected = (480.0 * 0.5 + 481.0 * 0.5 + 482.0 + 483.0) / 3.0
+        assert window["TR"] == pytest.approx(expected)
+        assert window["S1"] == pytest.approx(480.0)
+
+    def test_a_short_last_window_is_still_published(self) -> None:
+        """Twenty minutes into an hour is twenty minutes the model covers."""
+        rows = [{"x": 1.0, "dt": 1.0}, {"x": 3.0, "dt": 1.0},
+                {"x": 5.0, "dt": 0.5}]
+        source = Averaged(ListSource(rows), interval=2.0)
+        first = source.read()
+        last = source.read()
+        assert first == {"x": 2.0, "dt": 2.0}
+        assert last == {"x": 5.0, "dt": 0.5}
+        assert source.read() is None
+
+    def test_a_window_may_run_over_by_one_step(self) -> None:
+        """The row that crosses the interval is kept whole."""
+        rows = [{"x": 1.0, "dt": 0.6}, {"x": 2.0, "dt": 0.6},
+                {"x": 9.0, "dt": 0.6}]
+        source = Averaged(ListSource(rows), interval=1.0)
+        first = source.read()
+        assert first["dt"] == pytest.approx(1.2)
+        assert first["x"] == pytest.approx(1.5)
+        assert source.read() == {"x": 9.0, "dt": 0.6}
+
+    def test_non_numeric_keys_carry_the_last_value(self) -> None:
+        """A mode string cannot be averaged; the window ends in whatever it ends in."""
+        rows = [{"Mode": "STEADY", "flag": True, "dt": 1.0},
+                {"Mode": "PULSE", "flag": False, "dt": 1.0}]
+        window = Averaged(ListSource(rows), interval=2.0).read()
+        assert window["Mode"] == "PULSE"
+        assert window["flag"] is False
+
+    def test_a_key_some_rows_lack_carries_the_last_value(self) -> None:
+        """Averaging over the rows that have it would weight them wrongly."""
+        rows = [{"x": 1.0, "note": 7.0, "dt": 1.0}, {"x": 3.0, "dt": 1.0}]
+        window = Averaged(ListSource(rows), interval=2.0).read()
+        assert window["x"] == pytest.approx(2.0)
+        assert window["note"] == pytest.approx(7.0)
+
+    def test_the_spread_is_the_time_weighted_standard_deviation(self) -> None:
+        """Asked for, each averaged key gets its spread beside it."""
+        rows = [{"x": 0.0, "dt": 1.0}, {"x": 2.0, "dt": 3.0}]
+        window = Averaged(ListSource(rows), interval=4.0,
+                          spread_suffix="_spread").read()
+        mean = 1.5
+        variance = (1.0 * (0.0 - mean) ** 2 + 3.0 * (2.0 - mean) ** 2) / 4.0
+        assert window["x"] == pytest.approx(mean)
+        assert window["x_spread"] == pytest.approx(variance ** 0.5)
+        assert "dt_spread" not in window
+
+    def test_a_constant_has_no_spread(self) -> None:
+        """Round-off must not turn a constant into a negative variance."""
+        rows = [{"x": 0.1, "dt": 0.1}] * 30
+        window = Averaged(ListSource(rows), interval=3.0,
+                          spread_suffix="_spread").read()
+        assert window["x_spread"] == pytest.approx(0.0, abs=1e-12)
+
+    def test_the_dt_key_is_configurable(self) -> None:
+        """The wrapped source's step key is read, and the span goes back under it."""
+        rows = [{"x": 1.0, "step": 2.0}, {"x": 3.0, "step": 2.0}]
+        window = Averaged(ListSource(rows), interval=4.0, dt_key="step").read()
+        assert window == {"x": 2.0, "step": 4.0}
+
+    def test_a_row_without_a_step_is_rejected(self) -> None:
+        """There is nothing to weight it by."""
+        source = Averaged(ListSource([{"x": 1.0}]), interval=1.0)
+        with pytest.raises(KeyError):
+            source.read()
+
+    def test_a_non_positive_step_is_rejected(self) -> None:
+        """A zero weight would be silently dropped; a negative one is nonsense."""
+        source = Averaged(ListSource([{"x": 1.0, "dt": 0.0}]), interval=1.0)
+        with pytest.raises(ValueError, match="must be > 0"):
+            source.read()
+
+    def test_the_interval_must_be_positive(self) -> None:
+        """A window of no length is not a window."""
+        with pytest.raises(ValueError, match="interval must be > 0"):
+            Averaged(ListSource([]), interval=0.0)
+
+    def test_an_empty_suffix_is_rejected(self) -> None:
+        """It would publish the spread on top of the mean."""
+        with pytest.raises(ValueError, match="spread_suffix"):
+            Averaged(ListSource([]), interval=1.0, spread_suffix="")
+
+    def test_closing_reaches_the_wrapped_source(self) -> None:
+        """The window owns the source it was given."""
+        inner = ListSource([])
+        with Averaged(inner, interval=1.0):
+            pass
+        assert inner.closed
+
+    def test_repr_names_the_source_and_the_interval(self) -> None:
+        """Enough to tell two windows apart in a traceback."""
+        text = repr(Averaged(ListSource([]), interval=3600.0))
+        assert "Averaged(" in text and "3600.0" in text
+
+    def test_drives_a_twin_through_run(self, plant_csv) -> None:
+        """The averaged stream is an ordinary source to the loop."""
+        twin = Twin().add(Model())
+        history = MemoryReporter()
+        source = Averaged(
+            CsvSource(plant_csv, key_map={"TR": "rod_TR"}, time_column="t"),
+            interval=10.0,
+        )
+        assert run(twin, source, history) == 1
+        state = history.history[0]
+        assert state["dt"] == pytest.approx(3.0)
+        assert state["power"] == pytest.approx(1000.0 * state["rod_TR"] * 3.0)
+
+
+class TestCsvReporter:
+    """Steps as rows of a file."""
+
+    def test_the_first_step_fixes_the_header(self, tmp_path) -> None:
+        """Its keys, in order; later steps write only those."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path) as out:
+            out.report({"power": 1.5, "rod": 480.0})
+            out.report({"rod": 481.0, "power": 2.5, "extra": 9.0})
+            out.report({"power": 3.5})
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert lines == ["power,rod", "1.5,480", "2.5,481", "3.5,"]
+
+    def test_keys_choose_and_order_the_columns(self, tmp_path) -> None:
+        """Given, the header is exactly those."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path, keys=["rod", "power"]) as out:
+            out.report({"power": 1.0, "rod": 2.0, "noise": 3.0})
+        assert path.read_text(encoding="utf-8").splitlines() == ["rod,power", "2,1"]
+
+    def test_a_clock_writes_the_step_start_and_drops_dt(self, tmp_path) -> None:
+        """Wall clock first, advanced by each step's dt, which the stamps replace."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path, clock=datetime(2026, 1, 1)) as out:
+            out.report({"dt": 1800.0, "power": 1.0})
+            out.report({"dt": 1800.0, "power": 2.0})
+            out.report({"dt": 0.25, "power": 3.0})
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "Timestamp,power"
+        assert lines[1] == "2026-01-01 00:00:00.000,1"
+        assert lines[2] == "2026-01-01 00:30:00.000,2"
+        assert lines[3] == "2026-01-01 01:00:00.000,3"
+
+    def test_a_clock_needs_a_step_size(self, tmp_path) -> None:
+        """Nothing to advance by is an error, not a stamp that stands still."""
+        with CsvReporter(tmp_path / "out.csv", clock=datetime(2026, 1, 1)) as out:
+            with pytest.raises(KeyError):
+                out.report({"power": 1.0})
+
+    def test_a_non_scalar_is_refused_at_the_first_step(self, tmp_path) -> None:
+        """A CSV row is a line of scalars."""
+        with CsvReporter(tmp_path / "out.csv") as out:
+            with pytest.raises(ValueError, match="scalars"):
+                out.report({"flux": np.zeros(3)})
+
+    def test_strings_and_flags_pass_through(self, tmp_path) -> None:
+        """A mode string is written as it is, a bool as True or False."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path) as out:
+            out.report({"Mode": "PULSE", "ok": True, "gone": None})
+        assert path.read_text(encoding="utf-8").splitlines()[1] == "PULSE,True,"
+
+    def test_precision_is_significant_figures(self, tmp_path) -> None:
+        """Ten by default, and adjustable."""
+        path = tmp_path / "out.csv"
+        with CsvReporter(path, precision=3) as out:
+            out.report({"x": 1234.5678})
+        assert path.read_text(encoding="utf-8").splitlines()[1] == "1.23e+03"
+        with pytest.raises(ValueError, match="precision"):
+            CsvReporter(tmp_path / "other.csv", precision=0)
+
+    def test_rows_and_repr_and_idempotent_close(self, tmp_path) -> None:
+        """Bookkeeping."""
+        out = CsvReporter(tmp_path / "out.csv")
+        out.report({"x": 1.0})
+        assert out.rows == 1
+        assert "rows=1" in repr(out)
+        out.close()
+        out.close()
+
+
+class TestPipe:
+    """The loop with no twin in it."""
+
+    def test_hands_every_row_to_the_reporters(self, plant_csv) -> None:
+        """Rows arrive as they were read, no step in between."""
+        history = MemoryReporter()
+        taken = pipe(CsvSource(plant_csv, time_column="t"), history)
+        assert taken == 4
+        assert history.history[0]["TR"] == pytest.approx(480.0)
+        assert history.history[0]["dt"] == pytest.approx(0.5)
+
+    def test_steps_stops_early_and_close_false_keeps_the_source(self, plant_csv) -> None:
+        """Two rows, then the rest are still there."""
+        source = CsvSource(plant_csv, time_column="t")
+        history = MemoryReporter()
+        assert pipe(source, history, steps=2, close=False) == 2
+        assert source.read() is not None
+        source.close()
+
+    def test_averaging_into_a_file_is_one_line(self, plant_csv, tmp_path) -> None:
+        """The composition the command in average_csv is built from."""
+        out = tmp_path / "coarse.csv"
+        with CsvReporter(out, clock=datetime(2026, 1, 1)) as coarse:
+            pipe(Averaged(CsvSource(plant_csv, time_column="t"), interval=10.0),
+                 coarse)
+        lines = out.read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "Timestamp,TR,S1,Power"
+        assert lines[1].startswith("2026-01-01 00:00:00.000,481.8333333,480,")
+
+    def test_a_non_reporter_is_rejected(self, plant_csv) -> None:
+        """Same check as run."""
+        with pytest.raises(TypeError):
+            pipe(CsvSource(plant_csv), [object()])
 
 
 class TestReporters:
@@ -521,8 +1001,6 @@ class TestSocketStubs:
     def test_they_are_reporters_and_sources_by_type(self) -> None:
         """So the shape is fixed even though the body is not."""
         assert issubclass(SocketReporter, Reporter)
-        from dt_tools.io import Source  # pylint: disable=import-outside-toplevel
-
         assert issubclass(SocketSource, Source)
 
 

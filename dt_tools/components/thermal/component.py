@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Mapping
 
 from dt_tools.components.thermal.pin import FuelPin
@@ -17,10 +17,87 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
     ) from exc
 
 
-__all__ = ["FuelTemperature"]
+__all__ = ["FuelTemperature", "SurfaceHTC"]
 
 
-class FuelTemperature(Component):
+class SurfaceHTC(Component):
+    """The clad-surface heat transfer coefficient, as a context key.
+
+    Where the film is set by natural circulation, that circulation is
+    driven by the *core* -- so the coefficient is a property of the coolant
+    channel, not of any one pin.  Deriving it here and
+    publishing it means a pin is handed the number rather than a power to
+    re-derive it from, which is the difference between an ensemble member
+    having its own film and sharing the core's.
+
+    It also makes the coefficient ordinary: reportable, plottable, and read
+    straight from shared context by every member of a
+    :class:`~dt_tools.core.adapters.Mapped` ensemble, since only scattered
+    keys vary.
+
+    Example:
+        >>> from dt_tools.components import SurfaceHTC
+        >>> twin.add(SurfaceHTC(lambda power: 770.0 + 2.5e-4 * power))
+
+    Args:
+        correlation: Callable of the total core power in W, returning the
+            coefficient in W/m^2/K.
+        power_key: Context key holding the total core power, W.
+        htc_key: Context key the coefficient is published under.
+
+    Raises:
+        TypeError: If *correlation* is not callable.
+    """
+
+    def __init__(
+        self,
+        correlation: Callable[[float], float],
+        *,
+        power_key: str = "power",
+        htc_key: str = "surface_htc",
+    ) -> None:
+        if not callable(correlation):
+            raise TypeError(
+                f"correlation must be callable, got {type(correlation).__name__}"
+            )
+        self.correlation = correlation
+        self.power_key = power_key
+        self.htc_key = htc_key
+
+    @property
+    def name(self) -> str:
+        """Named for the key it publishes, so two of them can coexist."""
+        return self.htc_key
+
+    @property
+    def requires(self) -> set[str]:
+        """The core power the correlation is evaluated at."""
+        return {self.power_key}
+
+    @property
+    def provides(self) -> set[str]:
+        """The coefficient."""
+        return {self.htc_key}
+
+    def execute(self, ctx: Any) -> None:
+        """Evaluate the correlation at this step's core power.
+
+        Raises:
+            ValueError: If the correlation returns a coefficient that is not
+                positive, which would make the film a source rather than a
+                sink.
+        """
+        power = float(ctx[self.power_key])
+        value = float(self.correlation(power))
+        if value <= 0:
+            raise ValueError(
+                f"{self.name} correlation returned {value} W/m^2/K at "
+                f"{power} W; it must be > 0"
+            )
+        ctx[self.htc_key] = value
+
+
+class FuelTemperature(Component):  # pylint: disable=too-many-instance-attributes
     """Pin temperatures for the rest of the twin, from the power it sees.
 
     Publishes the reductions a reactor model actually consumes -- an
@@ -39,51 +116,70 @@ class FuelTemperature(Component):
     ``execute`` solves from the *committed* profile and writes its outputs
     without touching that profile, so repeating a Gauss-Seidel sweep at the
     same power gives the same answer; ``finalize_step`` commits.  The solve
-    is memoised on the power and step size it was called with, so the
-    commit reuses the last sweep's work rather than repeating it -- and a
-    memo miss merely costs a re-solve, it cannot give a wrong answer.
+    is cached on the inputs it was called with -- the power, the surface
+    coefficient, the step size and the coolant temperature -- so the commit
+    reuses the last sweep's work rather than repeating it, and a cache miss
+    merely costs a re-solve rather than giving a wrong answer.
 
     Example:
-        >>> from dt_tools.components import FuelTemperature, triga_pin
-        >>> fuel = FuelTemperature(triga_pin()).initialise(power=1.0e5)
+        >>> from dt_tools.components import FuelTemperature
+        >>> fuel = FuelTemperature(pin).initialise(power=1.0e5)
         >>> twin.add(fuel)
 
     Args:
         pin: The meshed pin to solve.
         steady_state: Solve the steady problem each step instead of
             marching in time.
-        power_key: Context key holding the total power, W.
+        power_key: Context key holding the power heating this pin, W.
+        htc_key: Context key holding the clad-surface heat transfer
+            coefficient, W/m^2/K, as published by :class:`SurfaceHTC`.
+            None leaves the pin to resolve its own, which is right whenever
+            it stands for the whole core.  An ensemble scattered over
+            per-pin powers must set this: the pins share a coolant channel,
+            so the film is the core's, not each pin's.
         dt_key: Context key holding the step size, s.  Unused when
             *steady_state*.
         prefix: Prepended to every published key, to disambiguate more than
             one pin in a model.
         profile_key: Publish the whole radial profile under this key as
             well.  None keeps it private.
+        coolant_key: Context key holding the bulk coolant temperature, K.
+            None keeps the pin's construction value.  Given, the profile is
+            solved against and its reductions read against that value each
+            step, so a pool that warms through a day is the sink the fuel
+            sees rather than the one it was built with.
 
     Raises:
         ValueError: If no layer of *pin* generates heat, so that there is no
             fuel temperature to report.
     """
 
-    def __init__(
+    state_attrs = ("_temperature",)
+
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         pin: FuelPin,
         *,
         steady_state: bool = False,
         power_key: str = "power",
+        htc_key: str | None = None,
         dt_key: str = "dt",
         prefix: str = "",
         profile_key: str | None = None,
+        coolant_key: str | None = None,
     ) -> None:
         self.pin = pin
         self.steady_state = bool(steady_state)
         self.power_key = power_key
+        self.htc_key = htc_key
         self.dt_key = dt_key
         self.prefix = prefix
         self.profile_key = profile_key
+        self.coolant_key = coolant_key
         self._temperature = np.full(pin.cells, pin.coolant_temperature)
-        self._memo_key: tuple[float, float | None] | None = None
-        self._memo: np.ndarray | None = None
+        self._cache_key: tuple[float, float | None, float | None,
+                               float | None] | None = None
+        self._cache: np.ndarray | None = None
 
         if not pin.heated_layer_names:
             raise ValueError(
@@ -102,6 +198,10 @@ class FuelTemperature(Component):
     def requires(self) -> set[str]:
         """The power, and the step size unless solving steady state."""
         keys = {self.power_key}
+        if self.htc_key is not None:
+            keys.add(self.htc_key)
+        if self.coolant_key is not None:
+            keys.add(self.coolant_key)
         if not self.steady_state:
             keys.add(self.dt_key)
         return keys
@@ -129,32 +229,85 @@ class FuelTemperature(Component):
         Reads the committed profile without changing it, so a repeated
         sweep at the same power returns the same temperatures.
         """
-        temperature = self._solve(ctx)
+        # A trial solve.  A coupled group may hand this sweep a power its
+        # next sweep will retract, so the profile is published as it comes
+        # and judged only once the step has converged, in finalize_step.
+        temperature = self._solve(ctx, strict=False)
         self._publish(ctx, temperature)
 
     def finalize_step(self, ctx: Mapping[str, Any]) -> None:
-        """Commit the converged profile as the state for the next step."""
-        self._temperature = self._solve(ctx)
-        # Cleared so the next step cannot reuse this step's result even if
-        # the power and step size happen to repeat.
-        self._memo_key = None
-        self._memo = None
+        """Commit the converged profile as the state for the next step.
+
+        Raises:
+            ThermalConvergenceError: If the committed solve does not
+                converge.
+            ValueError: If the converged profile puts a property correlation
+                outside its valid range.  Both raised here and not in
+                :meth:`execute`, so that a trial iterate that strays or
+                stalls and is pulled back costs nothing, while a committed
+                profile that is outside the fit or unsettled is refused.
+        """
+        # Strict: the committed solve must converge and must lie inside the
+        # correlations' range.  The trial solves this step were neither.
+        self._cache_key = None
+        self._cache = None
+        temperature = self._solve(ctx, strict=True)
+        self._temperature = temperature
+        # Cleared again so the next step cannot reuse this one's result
+        # even if its inputs happen to repeat: the committed profile has
+        # moved, and it is not part of the key.
+        self._cache_key = None
+        self._cache = None
 
     # -- Solving ------------------------------------------------------
 
-    def _solve(self, ctx: Mapping[str, Any]) -> np.ndarray:
-        """Solve, reusing the last identical call within this step."""
+    def _solve(self, ctx: Mapping[str, Any], *,
+               strict: bool = True) -> np.ndarray:
+        """Solve, reusing the last identical call within this step.
+
+        Args:
+            ctx: The context, for the power, the coefficient, the step
+                size and the coolant temperature.
+            strict: Passed to :meth:`FuelPin.solve`.  The cache does not
+                key on it: a converged profile is the same profile either
+                way, and an unconverged trial cached non-strict is re-solved
+                strict at commit because finalize_step clears the cache
+                first.
+        """
         power = float(ctx[self.power_key])
+        surface_htc = self._coefficient(ctx)
         dt = None if self.steady_state else float(ctx[self.dt_key])
-        key = (power, dt)
-        if self._memo_key != key or self._memo is None:
+        coolant = (None if self.coolant_key is None
+                   else float(ctx[self.coolant_key]))
+        if coolant is not None:
+            # The sink the profile is solved against and the reductions are
+            # read against.  Set before the solve and part of the cache
+            # key, so a sweep at the same inputs is the same solve.
+            self.pin.coolant_temperature = coolant
+        key = (power, surface_htc, dt, coolant)
+        if self._cache_key != key or self._cache is None:
             if self.steady_state:
-                result = self.pin.solve(power, guess=self._temperature)
+                result = self.pin.solve(
+                    power, guess=self._temperature, surface_htc=surface_htc,
+                    strict=strict,
+                )
             else:
-                result = self.pin.solve(power, self._temperature, dt)
-            self._memo_key = key
-            self._memo = result
-        return self._memo
+                result = self.pin.solve(
+                    power, self._temperature, dt, surface_htc=surface_htc,
+                    strict=strict,
+                )
+            self._cache_key = key
+            self._cache = result
+        return self._cache
+
+    def _coefficient(self, ctx: Mapping[str, Any]) -> float | None:
+        """This step's heat transfer coefficient.
+
+        None lets the pin resolve its own.
+        """
+        if self.htc_key is None:
+            return None
+        return float(ctx[self.htc_key])
 
     def _publish(self, ctx: Any, temperature: np.ndarray) -> None:
         """Write the reductions into the context."""
@@ -171,7 +324,9 @@ class FuelTemperature(Component):
             temperature, pin.layer_names[-1]
         )
         ctx[f"{self.prefix}clad_surface_temp"] = pin.wall_temperature(
-            temperature, float(ctx[self.power_key])
+            temperature,
+            float(ctx[self.power_key]),
+            surface_htc=self._coefficient(ctx),
         )
         if self.profile_key is not None:
             ctx[self.profile_key] = temperature.copy()
@@ -183,7 +338,9 @@ class FuelTemperature(Component):
         """A copy of the committed radial profile, K."""
         return self._temperature.copy()
 
-    def initialise(self, power: float) -> "FuelTemperature":
+    def initialise(
+        self, power: float, surface_htc: float | None = None
+    ) -> "FuelTemperature":
         """Commit the steady-state profile at *power*.
 
         A twin started from a uniform coolant temperature spends its first
@@ -193,14 +350,26 @@ class FuelTemperature(Component):
 
         Args:
             power: Total power to equilibrate against, W.
+            surface_htc: Clad-surface heat transfer coefficient, W/m^2/K.
+                None lets the pin resolve its own; a member of an ensemble
+                passes the core's, matching what its ``htc_key`` will carry.
+                Getting this wrong starts the pin at the wrong temperature
+                and the transient then has to walk it back.
 
         Returns:
             Self, for chaining.
         """
-        self._temperature = self.pin.solve(power, guess=self._temperature)
-        self._memo_key = None
-        self._memo = None
+        self._temperature = self.pin.solve(
+            power, guess=self._temperature, surface_htc=surface_htc
+        )
+        self._cache_key = None
+        self._cache = None
         return self
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Put back a saved profile, through :meth:`set_profile`."""
+        super().load_state_dict(state)
+        self.set_profile(self._temperature)
 
     def set_profile(self, temperature: Sequence[float]) -> "FuelTemperature":
         """Replace the committed profile, for a restart.
@@ -221,6 +390,6 @@ class FuelTemperature(Component):
                 f"{self.pin.cells} cells"
             )
         self._temperature = values.copy()
-        self._memo_key = None
-        self._memo = None
+        self._cache_key = None
+        self._cache = None
         return self

@@ -115,6 +115,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import Any
 
+from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.core.component import Component
 
 __all__ = [
@@ -200,7 +201,7 @@ class FilterReuseError(FilterError):
         )
 
 
-class Filter(ABC):
+class Filter(Checkpointable, ABC):
     """Conditions one context key in place, once per step.
 
     Subclasses implement :meth:`estimate`, and :meth:`commit` if they carry
@@ -218,6 +219,8 @@ class Filter(ABC):
     Raises:
         ValueError: If *key* is empty.
     """
+
+    state_attrs = ("_last_input", "_seen")
 
     def __init__(self, key: str) -> None:
         if not str(key):
@@ -358,6 +361,8 @@ class ScalarKalman(Filter):
     Raises:
         ValueError: If *key* is empty or a variance is unusable.
     """
+
+    state_attrs = ("_last_input", "_seen", "_estimate", "_variance", "_innovation")
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -509,6 +514,8 @@ class Estimator(Component):
         TypeError: If *conditioner* is not a :class:`Filter`.
     """
 
+    state_attrs = ("_committed",)
+
     def __init__(
         self,
         name: str,
@@ -584,6 +591,17 @@ class Estimator(Component):
         # value stored here is exactly what the filter now holds.
         self._committed = self.conditioner.estimate(measurement, ctx)
         self.conditioner.commit(measurement)
+
+    def state_dict(self) -> dict[str, Any]:
+        """The committed estimate, and the filter's own state."""
+        return {**super().state_dict(), "conditioner": self.conditioner.state_dict()}
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Put back the estimate and the filter's state."""
+        own = dict(state)
+        conditioner = own.pop("conditioner", None)
+        super().load_state_dict(own)
+        self.conditioner.load_state_dict(conditioner or {})
 
     def __repr__(self) -> str:
         """Return a string representation."""

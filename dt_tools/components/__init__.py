@@ -26,6 +26,7 @@ from dt_tools.components.kinetics import (
     KineticsParameters,
     PointKinetics,
     PromptCriticalError,
+    UnresolvedStepError,
 )
 from dt_tools.components.multigroup import (
     MultigroupBalance,
@@ -56,15 +57,11 @@ from dt_tools.components.chains import (
 from dt_tools.components.thermal import (
     FuelPin,
     FuelTemperature,
+    SurfaceHTC,
     Gap,
     Layer,
     Material,
     ThermalConvergenceError,
-    triga_clad,
-    triga_fuel,
-    triga_pin,
-    triga_surface_htc,
-    triga_zirconium,
 )
 from dt_tools.components.xs import (
     Constant,
@@ -86,6 +83,7 @@ __all__ = [
     "FromKey",
     "FuelPin",
     "FuelTemperature",
+    "SurfaceHTC",
     "Function",
     "Gap",
     "Interpolated",
@@ -111,16 +109,12 @@ __all__ = [
     "ThermalConvergenceError",
     "Transition",
     "U235_THERMAL_6GROUP",
+    "UnresolvedStepError",
     "as_cross_section",
     "as_parameter",
     "in_dollars",
     "samarium_chain",
     "solve_scalar",
-    "triga_clad",
-    "triga_fuel",
-    "triga_pin",
-    "triga_surface_htc",
-    "triga_zirconium",
     "xenon_chain",
     "xenon_samarium_chain",
 ]
