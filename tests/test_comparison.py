@@ -156,6 +156,37 @@ class TestPairs:
         with pytest.raises(TypeError):
             PairSpec("power", "measured", predicted_transform=1000.0)
 
+    def test_a_number_is_a_reference_scored_on_every_step(self) -> None:
+        """A residual that should vanish, scored against zero."""
+        score = _feed(
+            _score([("rho_total", 0.0)]),
+            [{"rho_total": value, "dt": 1.0} for value in (0.002, -0.001)],
+        )
+        result = score.agreement("rho_total")
+        assert result.bias == pytest.approx(0.0005)
+        assert result.rmse == pytest.approx(math.sqrt(2.5e-6))
+        assert result.nrmse is None and result.r is None
+        assert "rho_total vs 0" in score.summary()
+
+    def test_a_reference_takes_the_measured_transform(self) -> None:
+        """Given in the units the measurement would have been."""
+        pair = PairSpec("t", 573.15, measured_transform=lambda k: k - 273.15,
+                        predicted_transform=lambda k: k - 273.15)
+        score = _feed(_score([pair]), [{"t": 575.15, "dt": 1.0}])
+        assert score.agreement("t").bias == pytest.approx(2.0)
+        assert score.agreement("t").nrmse == pytest.approx(2.0 / 300.0)
+
+    @pytest.mark.parametrize(
+        ("measured", "error"),
+        [(float("nan"), ValueError), (math.inf, ValueError),
+         (True, TypeError), (None, TypeError)],
+    )
+    def test_a_reference_must_be_a_finite_number(self, measured,
+                                                 error) -> None:
+        """Every step would be skipped against NaN; a bool is not a number."""
+        with pytest.raises(error):
+            PairSpec("rho_total", measured)
+
     def test_a_key_missing_from_the_first_step_is_a_misspelling(self) -> None:
         """Raised at once, naming it, rather than skipping every step."""
         score = _score([("power", "Measured")])
@@ -450,6 +481,19 @@ class TestPrintout:
         """Watts at a megawatt."""
         score = _feed(_score(), _steps([1.2e6], [1.0e6]))
         assert "+2.000e+05" in score.summary()
+
+    def test_a_statistic_no_row_has_is_left_out(self) -> None:
+        """r and NRMSE against zero, in that table only, still aligned."""
+        score = _feed(
+            _score([("power", "measured"), ("rho_total", 0.0)]),
+            [{"power": 2.0, "measured": 1.0, "rho_total": 1e-3, "dt": 1.0},
+             {"power": 3.0, "measured": 2.0, "rho_total": -1e-3, "dt": 1.0}],
+        )
+        lines = score.summary().splitlines()
+        heads = [line for line in lines if line.split()[:1] == ["gate"]]
+        assert heads[0].split()[-2:] == ["NRMSE", "r"]
+        assert heads[1].split()[-1] == "max|e|"
+        assert heads[1] == heads[0][:len(heads[1])]
 
     def test_an_empty_run_prints_rather_than_raises(self) -> None:
         """A source with nothing in it."""

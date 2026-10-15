@@ -487,7 +487,8 @@ which `read_series(path, key)` does. It needs `pip install dt_tools[hdf5]`.
 
 `ComparisonReporter` scores the twin against the plant as the run goes, and
 prints the score at close. The source's row is in the context beside the
-prediction, so a pair is two keys:
+prediction, so a pair is two keys — or a key and a number, `("rho_total", 0.0)`,
+for a residual that should vanish:
 
 ```python
 score = ComparisonReporter(

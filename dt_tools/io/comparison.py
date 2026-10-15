@@ -4,7 +4,8 @@
 
 A source's row is seeded into the context, so a converged step holds each
 measurement beside the prediction made from it, and scoring one against the
-other needs nothing wired into the twin.
+other needs nothing wired into the twin.  A residual that should vanish is
+scored against a number instead: ``("rho_total", 0.0)``.
 
 The statistics are running sums, so memory does not grow with the run: a
 month at 10 Hz costs what an hour does.  It follows that there is no median.
@@ -21,6 +22,7 @@ import sys
 from collections import deque
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import asdict, dataclass, fields
+from numbers import Real
 from pathlib import Path
 from typing import Any, TextIO, Union
 
@@ -43,13 +45,19 @@ _COLUMNS = ("n", "time", "bias", "std", "MAE", "RMSE", "max|e|", "NRMSE", "r")
 Condition = Union[Callable[[Mapping[str, Any]], Any], None]
 
 
+def _is_number(value: Any) -> bool:
+    """Whether *value* is a number rather than a key, a bool being neither."""
+    return isinstance(value, Real) and not isinstance(value, bool)
+
+
 @dataclass(frozen=True)
 class PairSpec:
     """One prediction, and the measurement it is scored against.
 
     Args:
         predicted: Context key the twin writes.
-        measured: Context key the source seeds.
+        measured: Context key the source seeds, or a number to score
+            against on every step -- 0.0 for a residual.
         label: Name in the summary.  The predicted key if not given.
         units: Shown beside the name, in the units the transforms give.
         predicted_transform: Applied to each predicted value before it is
@@ -57,18 +65,30 @@ class PairSpec:
         measured_transform: The same, for each measured value.
 
     Raises:
-        TypeError: If a transform is not callable.
+        TypeError: If *measured* is neither a key nor a number, or a
+            transform is not callable.
+        ValueError: If *measured* is a number that is not finite.
     """
 
     predicted: str
-    measured: str
+    measured: str | float
     label: str | None = None
     units: str = ""
     predicted_transform: Callable[[float], float] | None = None
     measured_transform: Callable[[float], float] | None = None
 
     def __post_init__(self) -> None:
-        """Refuse a transform that cannot be called."""
+        """Refuse a reference or a transform that cannot be used."""
+        if _is_number(self.measured):
+            if not math.isfinite(self.measured):
+                raise ValueError(
+                    f"a reference must be finite, got {self.measured!r}"
+                )
+        elif not isinstance(self.measured, str):
+            raise TypeError(
+                f"measured is a context key or a number, got "
+                f"{type(self.measured).__name__}"
+            )
         for transform in (self.predicted_transform, self.measured_transform):
             if transform is not None and not callable(transform):
                 raise TypeError(
@@ -252,7 +272,7 @@ def _as_pair(pair: PairSpec | tuple[str, str]) -> PairSpec:
     if isinstance(pair, PairSpec):
         return pair
     if isinstance(pair, tuple) and len(pair) == 2:
-        return PairSpec(str(pair[0]), str(pair[1]))
+        return PairSpec(str(pair[0]), pair[1])
     raise TypeError(
         f"a pair is a PairSpec or a (predicted, measured) tuple, got {pair!r}"
     )
@@ -282,12 +302,12 @@ def _settles(gates: Mapping[str, Condition], settle: Any) -> dict[str, float]:
 
 def _value(
     state: Mapping[str, Any],
-    key: str,
+    key: str | float,
     transform: Callable[[float], float] | None,
 ) -> float | None:
     """One side of a pair as a finite number, or None where it is not one."""
     try:
-        value = float(state[key])
+        value = float(key if _is_number(key) else state[key])
     except (KeyError, TypeError, ValueError):
         return None
     if not math.isfinite(value):
@@ -390,7 +410,7 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
 
     Args:
         pairs: What to score: :class:`PairSpec`, or ``(predicted,
-            measured)`` tuples.
+            measured)`` tuples, *measured* a key or a number.
         gates: Gate name to condition, ``when(state) -> bool``, or None to
             score every step.
         settle: Seconds a gate must have held before a step is scored.  One
@@ -527,7 +547,7 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         """
         missing = sorted({key for pair in self.pairs
                           for key in (pair.predicted, pair.measured)
-                          if key not in state})
+                          if not _is_number(key) and key not in state})
         if missing:
             raise KeyError(
                 f"ComparisonReporter scores {missing}, which the first step "
@@ -616,7 +636,8 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
 
         Returns:
             One table per pair, a row per gate -- and per group, when
-            grouped -- aligned across tables.
+            grouped -- aligned across tables.  NRMSE and r are left out of
+            a table where no row has them, as against a fixed reference.
         """
         span = f"{self._steps:,} steps"
         if self._time is not None:
@@ -627,12 +648,12 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         lines.extend(f"  {gate.name}: scored once held {_clock(gate.settle)}"
                      for gate in self._gates if gate.settle)
 
-        head = ["gate", *(("group",) if self.group_by else ()), *_COLUMNS]
-        lead = len(head) - len(_COLUMNS)
+        lead = 2 if self.group_by else 1
         tables = [self._rows(index) for index in range(len(self.pairs))]
-        everything = [head, *(row for rows in tables for row in rows)]
-        widths = [max(len(row[col]) for row in everything)
-                  for col in range(len(head))]
+        everything = [row for head, rows in tables for row in (head, *rows)]
+        widths = [max((len(row[col]) for row in everything if col < len(row)),
+                      default=0)
+                  for col in range(lead + len(_COLUMNS))]
 
         def line(row: list[str]) -> str:
             return "  " + "  ".join(
@@ -640,9 +661,11 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
                 for col, (cell, width) in enumerate(zip(row, widths))
             ).rstrip()
 
-        for index, (pair, rows) in enumerate(zip(self.pairs, tables)):
+        for index, (pair, (head, rows)) in enumerate(zip(self.pairs, tables)):
             name = pair.name + (f" [{pair.units}]" if pair.units else "")
-            lines += ["", f"{name}   {pair.predicted} vs {pair.measured}",
+            against = (f"{pair.measured:g}" if _is_number(pair.measured)
+                       else pair.measured)
+            lines += ["", f"{name}   {pair.predicted} vs {against}",
                       line(head), *(line(row) for row in rows)]
             skipped = [f"{gate.name} {gate.total[index].skipped:,}"
                        for gate in self._gates if gate.total[index].skipped]
@@ -651,8 +674,8 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
                              + ", ".join(skipped))
         return "\n".join(lines)
 
-    def _rows(self, index: int) -> list[list[str]]:
-        """One pair's table, as cells: per gate, each group then the total."""
+    def _rows(self, index: int) -> tuple[list[str], list[list[str]]]:
+        """One pair's header and cells: per gate, each group then the total."""
         pair = self.pairs[index]
         leads, agreements = [], []
         for gate in self._gates:
@@ -667,7 +690,15 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
             agreements.append(
                 self._agreement(pair, gate, None, gate.total[index])
             )
-        return [lead + cells for lead, cells in zip(leads, _cells(agreements))]
+        head = ["gate", *(("group",) if self.group_by else ()), *_COLUMNS]
+        rows = [lead + cells for lead, cells in zip(leads, _cells(agreements))]
+        for column, key in (("r", "r"), ("NRMSE", "nrmse")):
+            if all(getattr(agreement, key) is None for agreement in agreements):
+                at = head.index(column)
+                del head[at]
+                for row in rows:
+                    del row[at]
+        return head, rows
 
     def _write(self, path: Path) -> None:
         """Write :attr:`results` as CSV or JSON, by the suffix."""
