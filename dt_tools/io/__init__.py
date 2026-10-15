@@ -21,6 +21,7 @@ several times per step.
 :class:`Sampled`            Any reporter, on its own cadence.
 :class:`Translated`         Any reporter, handed a reduction of each step.
 :class:`AtClose`            Any reporter, handed only the last step, at the end.
+:class:`ComparisonReporter` The twin scored against the measurements.
 :func:`run`                 The loop: poll, step, report.
 :func:`pipe`                The same loop with no twin: poll, report.
 ==========================  ==============================================
@@ -52,6 +53,7 @@ from dt_tools.io.reporters import (
     Translated,
 )
 from dt_tools.io.chained_csv import ChainedCsvSource
+from dt_tools.io.comparison import Agreement, ComparisonReporter, PairSpec
 from dt_tools.io.progress import ProgressReporter
 from dt_tools.io.runner import pipe, run
 from dt_tools.io.sources import (
@@ -65,15 +67,18 @@ from dt_tools.io.sources import (
 )
 
 __all__ = [
+    "Agreement",
     "AtClose",
     "Averaged",
     "CallbackReporter",
     "CsvReporter",
     "ChainedCsvSource",
+    "ComparisonReporter",
     "CsvSource",
     "Joined",
     "LateEventError",
     "MemoryReporter",
+    "PairSpec",
     "PanelSpec",
     "PlotReporter",
     "ProgressReporter",
