@@ -49,6 +49,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from dt_tools.components.parameters import ParameterLike, as_parameter
+from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.core.component import Component
 
 try:
@@ -95,7 +96,7 @@ class PromptCriticalError(RuntimeError):
         )
 
 
-class DelayedNeutronData:
+class DelayedNeutronData(Checkpointable):
     """Per-group delayed neutron fractions and precursor decay constants.
 
     The fractions are *relative*: they are normalised to sum to one on
@@ -207,7 +208,7 @@ U235_THERMAL_6GROUP = DelayedNeutronData(
 )
 
 
-class KineticsParameters:
+class KineticsParameters(Checkpointable):
     """Everything the equations need, any of it state-dependent.
 
     ``beta_eff`` and the generation time are the ones that genuinely move
@@ -484,6 +485,8 @@ class PointKinetics(Component):
     Raises:
         ValueError: If *substeps* is less than one.
     """
+
+    state_attrs = ("_state",)
 
     def __init__(  # pylint: disable=too-many-arguments
         self,

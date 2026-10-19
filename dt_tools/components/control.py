@@ -260,6 +260,8 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
             outside them.
     """
 
+    state_attrs = ("_knob", "_saturated", "_evaluations", "_solved", "_pending")
+
     def __init__(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         name: str,
@@ -343,6 +345,25 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         # The solve execute made this step, committed at finalize.  None
         # until one is made, and cleared by the commit.
         self._pending: tuple[float, bool, int] | None = None
+
+    def state_dict(self) -> dict[str, Any]:
+        """The committed solve, and the model twin's state if there is one.
+
+        The model is only ever run, never stepped, but its components can
+        have been given a state by hand before it was passed in.
+        """
+        state = super().state_dict()
+        if self.model is not None:
+            state["model"] = self.model.state_dict()
+        return state
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Put back the committed solve, and the model's state."""
+        own = dict(state)
+        model = own.pop("model", None)
+        super().load_state_dict(own)
+        if self.model is not None:
+            self.model.load_state_dict(model or {})
 
     def _model_reads(self) -> frozenset[str]:
         """Keys the model needs from outside itself.
