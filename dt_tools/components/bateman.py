@@ -48,13 +48,14 @@ Requires numpy, which core ``dt_tools`` does not::
 
 from __future__ import annotations
 
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from dt_tools.core.component import Component
 from dt_tools.components.xs import CrossSection, as_cross_section
+from dt_tools.core.checkpoint import Checkpointable
+from dt_tools.core.component import Component
 
 try:
     import numpy as np
@@ -126,7 +127,7 @@ class Transition:
     MODES = ("decay", "capture")
 
 
-class DecayChain:
+class DecayChain(Checkpointable):
     """A nuclide chain that assembles Bateman matrices.
 
     Validates the specification up front so that a typo surfaces at
@@ -497,6 +498,8 @@ class BatemanComponent(Component):
         ValueError: If *initial* does not match *nuclide_names*.
     """
 
+    state_attrs = ("_N",)
+
     #: Keys written by :meth:`write_derived`.  Override in a subclass.
     derived_provides: set[str] = frozenset()
 
@@ -706,7 +709,7 @@ class BatemanComponent(Component):
         return self
 
 
-class ChainBatemanComponent(BatemanComponent):
+class ChainBatemanComponent(BatemanComponent, ABC):
     """A :class:`BatemanComponent` driven by a :class:`DecayChain`.
 
     The usual case: the matrix and source come from a declared chain,

@@ -547,6 +547,54 @@ can serve as the event stream of `Joined` without a quiet sender stalling the
 twin. Leave `drain` off for an event stream: it keeps only the newest message
 and discards the rest.
 
+## Checkpoints
+
+`save_checkpoint` writes a twin to HDF5: each component's state, and the
+constructor calls that rebuild it. `load_checkpoint` rebuilds the twin from
+the file alone, at the state it was saved in:
+
+```python
+from dt_tools.io.checkpoint import save_checkpoint, load_checkpoint
+
+save_checkpoint(twin, "restart.h5")
+twin = load_checkpoint("restart.h5")       # steps on exactly as the original
+```
+
+```
+/twin                                      constructor calls
+/state/components/point_kinetics/state     (7,)
+/state/components/fuel_temperature/temperature
+/state/schedule/clock
+```
+
+A component records its constructor arguments without doing anything. What
+changes after construction it lists in `state_attrs`, or saves through
+`state_dict` / `load_state_dict` when its state lives in children:
+
+```python
+class Xenon(Component):
+    state_attrs = ("_inventory", "_worth")   # saved as "inventory", "worth"
+```
+
+A component that overrides `finalize_step` but lists nothing warns when
+saved.
+
+A lambda cannot be stored. Name it at module level, or save with
+`rebuild=False` and restore the state into a twin you build:
+
+```python
+save_checkpoint(twin, "restart.h5", rebuild=False)
+restore_checkpoint(build_twin(), "restart.h5")
+```
+
+`CheckpointReporter(twin, path, every=100)` checkpoints during a `run`, and
+at its end. Each write replaces the last, through a temporary file, and
+`checkpoint_metadata(path)["steps"]` says how far it got — the source is not
+in the checkpoint, so start it from there.
+
+Loading imports and constructs the classes the file names: only load
+checkpoints you trust.
+
 ## Errors
 
 Everything the resolver rejects, it rejects before executing anything, and

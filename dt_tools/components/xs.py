@@ -26,6 +26,7 @@ Example:
 
 from __future__ import annotations
 
+from abc import ABC
 from typing import Union
 
 from dt_tools.components import parameters
@@ -54,7 +55,7 @@ __all__ = [
 # pylint: disable=too-few-public-methods
 
 
-class CrossSection(Parameter):
+class CrossSection(Parameter, ABC):
     """A :class:`~dt_tools.components.parameters.Parameter` that cannot be negative.
 
     Mix this in ahead of a concrete parameter class to get the sign

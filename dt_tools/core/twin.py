@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from dt_tools.core.checkpoint import check_state_keys
 from dt_tools.core.component import Component
 from dt_tools.core.context import Context
 from dt_tools.core.filters import (
@@ -1061,6 +1062,56 @@ class Twin:  # pylint: disable=too-many-instance-attributes
 
         resolver = DependencyResolver(initial_keys=initial_keys)
         return resolver.resolve(self.components)
+
+    def state_dict(self) -> dict[str, Any]:
+        """Everything that has moved since the twin was built, copied.
+
+        Each component's state under its name, each filter's in order, and
+        the schedule's model time, rates and held values.  Restoring it into
+        a twin built the same way puts that twin exactly where this one is.
+        See :mod:`dt_tools.io.checkpoint` for writing it to a file.
+
+        Returns:
+            ``{"components": {name: state}, "filters": [state],
+            "schedule": state}``.
+        """
+        return {
+            "components": {c.name: c.state_dict() for c in self.components},
+            "filters": [f.state_dict() for f in self.filters],
+            "schedule": self.schedule.state_dict(),
+        }
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> "Twin":
+        """Put back what :meth:`state_dict` saved.
+
+        Components are matched by name and filters by position.  Both sets
+        are checked before anything is loaded, so a twin built differently
+        is refused rather than half restored.
+
+        Args:
+            state: As :meth:`state_dict` returned it.
+
+        Returns:
+            Self for method chaining.
+
+        Raises:
+            KeyError: If the components or filters are not the ones saved.
+        """
+        components = {c.name: c for c in self.components}
+        saved = state["components"]
+        check_state_keys(self, saved, components)
+        filters = list(state["filters"])
+        if len(filters) != len(self.filters):
+            raise KeyError(
+                f"the saved state has {len(filters)} filters but this twin "
+                f"has {len(self.filters)}"
+            )
+        for name, component in components.items():
+            component.load_state_dict(saved[name])
+        for filter_, filter_state in zip(self.filters, filters):
+            filter_.load_state_dict(filter_state)
+        self.schedule.load_state_dict(state["schedule"])
+        return self
 
     def clear(self) -> "Twin":
         """Remove all components and initial data.

@@ -128,6 +128,14 @@ jobs:
               raise AssertionError(
                   "dt_tools.io.hdf5 imported without the hdf5 extra"
               )
+          try:
+              import dt_tools.io.checkpoint
+          except ImportError as exc:
+              assert "hdf5" in str(exc), f"unhelpful import error: {exc}"
+          else:
+              raise AssertionError(
+                  "dt_tools.io.checkpoint imported without the hdf5 extra"
+              )
           print(f"dt_tools {dt_tools.__version__} imports cleanly, no extras")
           PY
 

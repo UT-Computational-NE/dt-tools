@@ -119,7 +119,9 @@ def pipe(
 
     Example:
         >>> with CsvReporter("hourly.csv", clock=start) as hourly:
-        ...     pipe(Averaged(NETLStreamSource(start, end), interval=3600.0),
+        ...     pipe(Averaged(ChainedCsvSource("2026_08_*.csv",
+        ...                                    time_column="Timestamp"),
+        ...                   interval=3600.0),
         ...          hourly)
 
     Args:

@@ -591,7 +591,8 @@ class Joined(Source):  # pylint: disable=too-many-instance-attributes
     Example:
         >>> log = CsvSource("irradiations.csv", time_column="time",
         ...                 time_key="time", dt_key=None)
-        >>> console = NETLSource("2026_08_*.csv", time_key="time")
+        >>> console = ChainedCsvSource("2026_08_*.csv", time_column="Timestamp",
+        ...                            time_key="time")
         >>> with Joined(console, log) as source:
         ...     run(twin, source)
 
