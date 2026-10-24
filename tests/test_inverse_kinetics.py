@@ -29,14 +29,14 @@ MODES = ["linear_power", "constant_reactivity"]
 
 
 def parameters(data=U235_THERMAL_6GROUP, **kwargs):
-    """The parameter set the prototype's figures were computed with."""
+    """The parameter set the figures quoted in #50 were computed with."""
     kwargs.setdefault("beta_eff", BETA)
     kwargs.setdefault("generation_time", GEN_TIME)
     return KineticsParameters(data, **kwargs)
 
 
-def forward(params, times, reactivity, extra=None, start=50.0):
-    """Power and state at each sample from the exact forward model, holding
+def simulate(params, times, reactivity, extra=None, start=50.0):
+    """Power and state at each sample from exact PointKinetics steps, holding
     ``reactivity[k]`` across the interval that ends at ``times[k + 1]``."""
     kinetics = PointKinetics(params, step_limit=None)
     kinetics.initialise(start, ctx=None if extra is None else extra(0))
@@ -160,7 +160,7 @@ class TestConstantReactivity:
 
     def round_trip(self, params, times, reactivity, extra=None):
         """Forward then inverse; the reactivities and the final states."""
-        power, states = forward(params, times, reactivity, extra)
+        power, states = simulate(params, times, reactivity, extra)
         component = InversePointKinetics(
             params, between_samples="constant_reactivity"
         ).initialize(power[0], ctx=None if extra is None else extra(0))
@@ -229,7 +229,7 @@ def fixture_fine_ramp():
     """The ramp's forward power at 10 ms, each substep at its midpoint
     reactivity: within 1e-6 cents of a 5 ms run, far below what is tested."""
     times = np.arange(0.0, 120.005, 0.01)
-    power, _ = forward(parameters(), times, ramp(0.5 * (times[1:] + times[:-1])))
+    power, _ = simulate(parameters(), times, ramp(0.5 * (times[1:] + times[:-1])))
     return times, power
 
 
@@ -245,7 +245,7 @@ class TestLinearPower:
         return float(np.max(np.abs(recovered - ramp(times[1:])))) / CENT
 
     def test_a_ramp_converges_at_second_order(self, fine_ramp) -> None:
-        """8.3e-3, 2.2e-3 and 5.7e-4 cents at 2, 1 and 0.5 s in the
+        """8.3e-3, 2.2e-3 and 5.7e-4 cents at 2, 1 and 0.5 s in #50's
         prototype. The backward slope's first-order error is scaled by
         Lambda, so it does not show."""
         errors = {
@@ -267,7 +267,7 @@ class TestLinearPower:
         it there. That sample is left out; from 12 s on the error is within
         0.5 % of the step, and decays with the precursor groups."""
         exact = np.arange(0.0, 150.5, 0.5)
-        power, _ = forward(parameters(), exact, step(exact[:-1], cents, 10.5))
+        power, _ = simulate(parameters(), exact, step(exact[:-1], cents, 10.5))
         times, power = exact[::2], power[::2]
         component = InversePointKinetics(parameters()).initialize(power[0])
         error = np.abs(
@@ -284,7 +284,7 @@ class TestLinearPower:
 def fixture_history():
     """A 10-cent step at 1 Hz, sampled from the exact forward model."""
     times = np.arange(0.0, 40.0)
-    power, _ = forward(parameters(), times, step(times[1:], 10.0, 5.0))
+    power, _ = simulate(parameters(), times, step(times[1:], 10.0, 5.0))
     return times, power
 
 

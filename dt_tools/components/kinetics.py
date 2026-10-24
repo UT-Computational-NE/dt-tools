@@ -57,7 +57,7 @@ Requires numpy, and scipy for ``InversePointKinetics`` with
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from dt_tools.components.parameters import ParameterLike, as_parameter
 from dt_tools.core.checkpoint import Checkpointable
@@ -811,7 +811,8 @@ def _phi2(x: np.ndarray) -> np.ndarray:
     return np.where(small, series, closed)
 
 
-_BETWEEN_SAMPLES = ("linear_power", "constant_reactivity")
+#: What :class:`InversePointKinetics` assumes between two samples.
+_BetweenSamples = Literal["linear_power", "constant_reactivity"]
 
 
 def _import_brentq() -> Callable[..., float]:
@@ -831,18 +832,18 @@ def _import_brentq() -> Callable[..., float]:
 
 
 def _bracket(
-    excess: Callable[[float], float], seed: float, width: float
+    residual: Callable[[float], float], seed: float, width: float
 ) -> tuple[float, float]:
-    """Widen geometrically about *seed* until *excess* changes sign.
+    """Widen geometrically about *seed* until *residual* changes sign.
 
-    *excess* increases with its argument, so each side widens on its own.
+    *residual* increases with its argument, so each side widens on its own.
     """
     low, step = seed - width, width
-    while excess(low) > 0.0:
+    while residual(low) > 0.0:
         step *= 4.0
         low = seed - step
     high, step = seed + width, width
-    while excess(high) < 0.0:
+    while residual(high) < 0.0:
         step *= 4.0
         high = seed + step
     return low, high
@@ -892,16 +893,21 @@ class InversePointKinetics(Component):
       past power, so the reactivity there is ``-S Λ / n0``: zero without a
       source, the source-driven equilibrium with one.
 
-    Noise is not filtered.  Near critical, ``ρ ≈ β (1 - n̄/n) + Λ ṅ/n`` with
-    ``n̄`` the precursor-weighted past power, so a relative power noise σ
-    gives about σ dollars of noise per sample.  That is linear in the power
-    noise to first order, so average the *reactivity* over a window rather
-    than smoothing the power first: the result is the same to a bias of
-    about ``β σ²``, without a smoothing window to choose or a lag on the
-    transients the reactivity is meant to follow.  The ``Λ ṅ/n`` term is
-    spiky on noisy data but averages to ``Λ ln(n_end/n_start) / T``.  On
-    NETL TRIGA 50 W holds (10 Hz, about 1.2 % fluctuation), that is 1.1 ¢
-    per sample and a 0.05 ¢ spread on a 75 s mean.
+    Noise is not filtered; average the *reactivity* over a window rather
+    than smoothing the power first.  For the default ``linear_power``:
+
+    * Near critical, ``ρ ≈ β (1 - n̄/n) + Λ ṅ/n`` with ``n̄`` the
+      precursor-weighted past power, so a relative power noise σ gives
+      about σ dollars of noise per sample.  The ``Λ ṅ/n`` term is spiky on
+      noisy data but averages to ``Λ ln(n_end/n_start) / T`` over a window
+      *T*, which is negligible.
+    * That noise is linear in the power noise to first order, so averaging
+      the reactivity equals smoothing the power over the same window, to a
+      bias of about ``β σ²`` -- without a smoothing window to choose, or a
+      lag on the transients the reactivity is meant to follow.
+    * On NETL TRIGA 50 W holds (10 Hz, about 1.2 % fluctuation) that is
+      1.1 ¢ per sample, and a 75 s mean with a 0.05 ¢ spread and a -0.01 ¢
+      bias: the same spread as smoothing the power first.
 
     Power must be finite and positive.  In a plain loop, re-initialize with
     :meth:`initialize` or :meth:`set_state` at the next good sample after a
@@ -949,13 +955,12 @@ class InversePointKinetics(Component):
         dt_key: str = "dt",
         reactivity_key: str = "rho_measured",
         precursor_key: str | None = None,
-        between_samples: Literal[
-            "linear_power", "constant_reactivity"
-        ] = "linear_power",
+        between_samples: _BetweenSamples = "linear_power",
     ) -> None:
-        if between_samples not in _BETWEEN_SAMPLES:
+        if between_samples not in get_args(_BetweenSamples):
             raise ValueError(
-                f"between_samples must be one of {list(_BETWEEN_SAMPLES)}, "
+                "between_samples must be one of "
+                f"{list(get_args(_BetweenSamples))}, "
                 f"got {between_samples!r}"
             )
         self.parameters = parameters
@@ -1025,7 +1030,7 @@ class InversePointKinetics(Component):
             raise ValueError(
                 f"{self._name}: {self.dt_key} must be > 0, got {dt}"
             )
-        if self._brentq is None:
+        if self.between_samples == "linear_power":
             return self._linear_power_step(evaluated, power, dt)
         return self._constant_reactivity_step(evaluated, power, dt)
 
@@ -1065,14 +1070,15 @@ class InversePointKinetics(Component):
         """
         seed, _ = self._linear_power_step(evaluated, power, dt)
 
-        def excess(reactivity: float) -> float:
+        def residual(reactivity: float) -> float:
+            """Forward power at the end of the step, less the measured."""
             state, _ = evaluated.propagate(reactivity, self._state, dt)
             if not np.all(np.isfinite(state)):
                 return np.inf
             return float(state[0]) - power
 
-        low, high = _bracket(excess, seed, 1e-4 * evaluated.beta_eff)
-        reactivity = float(self._brentq(excess, low, high, xtol=1e-15))
+        low, high = _bracket(residual, seed, 1e-4 * evaluated.beta_eff)
+        reactivity = float(self._brentq(residual, low, high, xtol=1e-15))
         state, _ = evaluated.propagate(reactivity, self._state, dt)
         return reactivity, np.concatenate([[power], state[1:]])
 
