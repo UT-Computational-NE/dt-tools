@@ -34,6 +34,9 @@ viz = [
 ]
 physics = [
     "numpy>=1.24",
+    # Only InversePointKinetics(between_samples="constant_reactivity"),
+    # which imports it when built.
+    "scipy>=1.10",
 ]
 hdf5 = [
     "numpy>=1.24",

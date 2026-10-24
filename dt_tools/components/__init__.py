@@ -23,6 +23,7 @@ from dt_tools.components.control import (
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     DelayedNeutronData,
+    InversePointKinetics,
     KineticsParameters,
     PointKinetics,
     PromptCriticalError,
@@ -87,6 +88,7 @@ __all__ = [
     "Function",
     "Gap",
     "Interpolated",
+    "InversePointKinetics",
     "KineticsParameters",
     "Layer",
     "Material",

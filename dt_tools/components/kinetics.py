@@ -8,6 +8,10 @@ The point kinetics equations, for *N* precursor groups:
                     + \\sum_i \\lambda_i C_i + S \\\\
     \\frac{dC_i}{dt} &= \\frac{\\beta_i}{\\Lambda} n - \\lambda_i C_i
 
+:class:`PointKinetics` solves them forward, for power from reactivity;
+:class:`InversePointKinetics` solves them backward, for the reactivity that
+produced a measured power.
+
 Nothing here fixes *N*.  One group, six, eight or any other number works,
 because the group count is read from the data you pass rather than written
 into the solver.
@@ -32,21 +36,28 @@ hold dollars, multiply by ``beta_eff`` at the boundary:
 Layout
 ------
 
-===========================  =================================================
-:class:`DelayedNeutronData`  Per-group fractions and decay constants.
-:class:`KineticsParameters`  Those, plus β_eff, Λ and any neutron source.
-:class:`PointKinetics`       The component.
-===========================  =================================================
+=============================  ===============================================
+:class:`DelayedNeutronData`    Per-group fractions and decay constants.
+:class:`KineticsParameters`    Those, plus β_eff, Λ and any neutron source.
+:class:`PointKinetics`         Power from reactivity.
+:class:`InversePointKinetics`  Reactivity from measured power.
+=============================  ===============================================
 
-Requires numpy::
+Requires numpy, and scipy for ``InversePointKinetics`` with
+``between_samples="constant_reactivity"``::
 
     pip install dt_tools[physics]
 """
 
+# Past the 1000-line cap. The forward and inverse models share their
+# parameters, state layout and exact step, so they live together; the
+# delayed-neutron data could move to its own module if this grows again.
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal
 
 from dt_tools.components.parameters import ParameterLike, as_parameter
 from dt_tools.core.checkpoint import Checkpointable
@@ -64,6 +75,7 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
 __all__ = [
     "U235_THERMAL_6GROUP",
     "DelayedNeutronData",
+    "InversePointKinetics",
     "KineticsParameters",
     "PointKinetics",
     "PromptCriticalError",
@@ -772,3 +784,357 @@ class PointKinetics(Component):
             f"PointKinetics(name={self._name!r}, "
             f"groups={self.parameters.groups}, power={self.power:.6g})"
         )
+
+
+#: Below this ``|x|``, :func:`_phi2` sums its series: the closed form loses
+#: about ``eps / |x|`` relative there, to cancellation.
+_PHI2_SERIES_BELOW = 1.0
+
+#: Taylor coefficients of ``phi_2``, ``1 / (k + 2)!``, highest order first
+#: for Horner's rule.  Twenty terms leave ``1/22! ~ 1e-21`` on ``|x| < 1``.
+_PHI2_SERIES = 1.0 / np.array(
+    [float(np.prod(np.arange(1, k + 3))) for k in range(19, -1, -1)]
+)
+
+
+def _phi1(x: np.ndarray) -> np.ndarray:
+    """``(e^x - 1) / x``, accurate at small ``|x|``; *x* must be nonzero."""
+    return np.expm1(x) / x
+
+
+def _phi2(x: np.ndarray) -> np.ndarray:
+    """``(e^x - 1 - x) / x^2``, accurate at small ``|x|``; *x* nonzero."""
+    small = np.abs(x) < _PHI2_SERIES_BELOW
+    series = np.polyval(_PHI2_SERIES, np.where(small, x, 0.0))
+    safe = np.where(small, 1.0, x)
+    closed = (np.expm1(safe) - safe) / (safe * safe)
+    return np.where(small, series, closed)
+
+
+_BETWEEN_SAMPLES = ("linear_power", "constant_reactivity")
+
+
+def _import_brentq() -> Callable[..., float]:
+    """scipy's ``brentq``, imported only by the mode that needs it.
+
+    Raises:
+        ImportError: If scipy is not installed, saying how to install it.
+    """
+    try:
+        from scipy.optimize import brentq
+    except ImportError as exc:
+        raise ImportError(
+            "between_samples='constant_reactivity' requires scipy. Install "
+            "it with:  pip install dt_tools[physics]"
+        ) from exc
+    return brentq
+
+
+def _bracket(
+    excess: Callable[[float], float], seed: float, width: float
+) -> tuple[float, float]:
+    """Widen geometrically about *seed* until *excess* changes sign.
+
+    *excess* increases with its argument, so each side widens on its own.
+    """
+    low, step = seed - width, width
+    while excess(low) > 0.0:
+        step *= 4.0
+        low = seed - step
+    high, step = seed + width, width
+    while excess(high) < 0.0:
+        step *= 4.0
+        high = seed + step
+    return low, high
+
+
+class InversePointKinetics(Component):
+    """Reactivity from measured power, by inverse point kinetics.
+
+    The inverse partner of :class:`PointKinetics`: the same parameters, the
+    same state (power first, then the precursors) and the same two-phase
+    contract, but it requires power and provides reactivity.  It gives the
+    reactivity at every sample, during a transient as well as after it --
+    unlike a stable period, which needs the slowest delayed mode (66 s at
+    zero reactivity) to have died away first.
+
+    **Reactivity is absolute Δk/k, not dollars.**  Divide by ``beta_eff``
+    for dollars.
+
+    ``between_samples`` names what is assumed about the reactor between two
+    samples:
+
+    * ``"linear_power"`` (the default): power is a straight line across the
+      step.  The precursors are integrated exactly for it, at any step, and
+      the reactivity is the *instantaneous* value at the end of the step,
+      from the power equation with the step's slope as ``dn/dt``.  A step
+      in the true reactivity that lands inside an interval puts a kink in
+      the power that a straight line cannot follow, so the sample ending
+      that interval is off; from the next sample on the error is a fraction
+      of a percent of the step, and decays with the precursor groups.
+    * ``"constant_reactivity"``: reactivity is constant across the step, as
+      :class:`PointKinetics` assumes, and the result is the one reactivity
+      whose exact forward step reaches the measured power.  It is written
+      at the end of the step but belongs to the whole interval.  The exact
+      inverse of :class:`PointKinetics`, in reactivity and in state.  Needs
+      scipy, imported when the component is built.
+
+    Reading the result:
+
+    * There is no ``reactivity`` property.  The end-of-step reactivity needs
+      the previous sample's power, which the committed state does not keep,
+      so it could not be recomputed after :meth:`set_state`.  Read
+      ``ctx[reactivity_key]``.
+    * The first reactivity arrives with the second sample: the first one
+      only sets the starting state, as a :class:`~dt_tools.core.twin.Twin`
+      takes no step at its first sample either.
+    * :meth:`initialize` puts the precursors in equilibrium with a constant
+      past power, so the reactivity there is ``-S Λ / n0``: zero without a
+      source, the source-driven equilibrium with one.
+
+    Noise is not filtered.  Near critical, ``ρ ≈ β (1 - n̄/n) + Λ ṅ/n`` with
+    ``n̄`` the precursor-weighted past power, so a relative power noise σ
+    gives about σ dollars of noise per sample.  That is linear in the power
+    noise to first order, so average the *reactivity* over a window rather
+    than smoothing the power first: the result is the same to a bias of
+    about ``β σ²``, without a smoothing window to choose or a lag on the
+    transients the reactivity is meant to follow.  The ``Λ ṅ/n`` term is
+    spiky on noisy data but averages to ``Λ ln(n_end/n_start) / T``.  On
+    NETL TRIGA 50 W holds (10 Hz, about 1.2 % fluctuation), that is 1.1 ¢
+    per sample and a 0.05 ¢ spread on a 75 s mean.
+
+    Power must be finite and positive.  In a plain loop, re-initialize with
+    :meth:`initialize` or :meth:`set_state` at the next good sample after a
+    gap.  **In a twin, one bad sample ends the run**, so filter the power
+    (for example with :mod:`dt_tools.core.filters`) before this component
+    sees it.
+
+    Example:
+        Post-processing a recorded history needs no twin::
+
+            ipk = InversePointKinetics(parameters).initialize(power[0])
+            for dt, p in zip(np.diff(times), power[1:]):
+                ctx = {"dt": dt, "power": p}
+                ipk.execute(ctx)
+                ipk.finalize_step(ctx)
+                reactivity.append(ctx["rho_measured"])
+
+    Args:
+        parameters: The parameter set, evaluated from the context of each
+            step and held across it.
+        name: Component name.
+        power_key: Context key holding the measured power.
+        dt_key: Context key holding the step size, s.
+        reactivity_key: Context key the reactivity is written to, Δk/k.
+            ``rho_measured`` rather than ``rho_total``, which is a twin's
+            modeled sum; this is reconstructed from the plant.
+        precursor_key: Publish the precursor inventory under this key as
+            well.  None keeps it private.
+        between_samples: ``"linear_power"`` or ``"constant_reactivity"``.
+
+    Raises:
+        ValueError: If *between_samples* is neither.
+        ImportError: If it is ``"constant_reactivity"`` and scipy is not
+            installed.
+    """
+
+    state_attrs = ("_state",)
+
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        parameters: KineticsParameters,
+        *,
+        name: str = "inverse_point_kinetics",
+        power_key: str = "power",
+        dt_key: str = "dt",
+        reactivity_key: str = "rho_measured",
+        precursor_key: str | None = None,
+        between_samples: Literal[
+            "linear_power", "constant_reactivity"
+        ] = "linear_power",
+    ) -> None:
+        if between_samples not in _BETWEEN_SAMPLES:
+            raise ValueError(
+                f"between_samples must be one of {list(_BETWEEN_SAMPLES)}, "
+                f"got {between_samples!r}"
+            )
+        self.parameters = parameters
+        self._name = str(name)
+        self.power_key = power_key
+        self.dt_key = dt_key
+        self.reactivity_key = reactivity_key
+        self.precursor_key = precursor_key
+        self.between_samples = between_samples
+        self._state = np.zeros(parameters.groups + 1)
+        # Imported here so a missing scipy fails at setup, not mid-run.
+        self._brentq = (
+            _import_brentq()
+            if between_samples == "constant_reactivity"
+            else None
+        )
+
+    # -- Component contract ------------------------------------------
+
+    @property
+    def name(self) -> str:
+        """Component name."""
+        return self._name
+
+    @property
+    def requires(self) -> set[str]:
+        """Power, the step size, and whatever the parameters read."""
+        return {self.power_key, self.dt_key} | set(self.parameters.depends_on)
+
+    @property
+    def provides(self) -> set[str]:
+        """The reactivity, and the precursors if asked for."""
+        keys = {self.reactivity_key}
+        if self.precursor_key is not None:
+            keys.add(self.precursor_key)
+        return keys
+
+    def execute(self, ctx: Any) -> None:
+        """Step from the committed state to the measured power, and publish
+        the reactivity.
+
+        Repeatable: it reads the committed state and does not change it, so
+        a repeated sweep gives the same reactivity.
+        """
+        reactivity, state = self._advance(ctx)
+        ctx[self.reactivity_key] = reactivity
+        if self.precursor_key is not None:
+            ctx[self.precursor_key] = state[1:].copy()
+
+    def finalize_step(self, ctx: Mapping[str, Any]) -> None:
+        """Commit the measured power and the precursors it implies."""
+        _, self._state = self._advance(ctx)
+
+    # -- Solving ------------------------------------------------------
+
+    def _advance(self, ctx: Mapping[str, Any]) -> tuple[float, np.ndarray]:
+        """The step's reactivity, and the state at its end.
+
+        Raises:
+            ValueError: If the power is not finite and positive, or the step
+                size is not positive.
+        """
+        evaluated = self.parameters.evaluate(ctx)
+        power = self._checked_power(ctx[self.power_key], self.power_key)
+        dt = float(ctx[self.dt_key])
+        if not np.isfinite(dt) or dt <= 0.0:
+            raise ValueError(
+                f"{self._name}: {self.dt_key} must be > 0, got {dt}"
+            )
+        if self._brentq is None:
+            return self._linear_power_step(evaluated, power, dt)
+        return self._constant_reactivity_step(evaluated, power, dt)
+
+    def _linear_power_step(
+        self, evaluated: _Evaluated, power: float, dt: float
+    ) -> tuple[float, np.ndarray]:
+        """Power linear across the step; the reactivity at its end.
+
+        The precursors are integrated exactly for that power, and the
+        reactivity follows from the power equation, with the step's slope
+        as ``dn/dt``.
+        """
+        start = self._state[0]
+        x = -evaluated.decay_constants * dt
+        production = (
+            evaluated.fractions * evaluated.beta_eff / evaluated.generation_time
+        )
+        precursors = self._state[1:] * np.exp(x) + production * dt * (
+            start * _phi1(x) + (power - start) * _phi2(x)
+        )
+        slope = (power - start) / dt
+        delayed = float(evaluated.decay_constants @ precursors)
+        reactivity = evaluated.beta_eff + evaluated.generation_time * (
+            slope - delayed - evaluated.source
+        ) / power
+        return float(reactivity), np.concatenate([[power], precursors])
+
+    def _constant_reactivity_step(
+        self, evaluated: _Evaluated, power: float, dt: float
+    ) -> tuple[float, np.ndarray]:
+        """The one constant reactivity whose exact step reaches *power*.
+
+        The forward power at the end of the step rises monotonically from 0
+        to infinity with the reactivity, so the root is unique.  The bracket
+        starts at the linear-power reactivity for the same step, and an
+        overflowing forward step counts as too high.
+        """
+        seed, _ = self._linear_power_step(evaluated, power, dt)
+
+        def excess(reactivity: float) -> float:
+            state, _ = evaluated.propagate(reactivity, self._state, dt)
+            if not np.all(np.isfinite(state)):
+                return np.inf
+            return float(state[0]) - power
+
+        low, high = _bracket(excess, seed, 1e-4 * evaluated.beta_eff)
+        reactivity = float(self._brentq(excess, low, high, xtol=1e-15))
+        state, _ = evaluated.propagate(reactivity, self._state, dt)
+        return reactivity, np.concatenate([[power], state[1:]])
+
+    def _checked_power(self, power: Any, label: str) -> float:
+        """*power* as a float, which must be finite and positive."""
+        value = float(power)
+        if not (np.isfinite(value) and value > 0.0):
+            raise ValueError(
+                f"{self._name}: {label} must be finite and > 0, got {value}"
+            )
+        return value
+
+    # -- State --------------------------------------------------------
+
+    @property
+    def state(self) -> np.ndarray:
+        """A copy of the committed state: power first, then the precursors."""
+        return self._state.copy()
+
+    def initialize(
+        self, power: float, ctx: Mapping[str, Any] | None = None
+    ) -> "InversePointKinetics":
+        """Commit precursors in equilibrium with a constant past *power*.
+
+        Args:
+            power: The power held before the first sample.
+            ctx: State for evaluating any context-dependent parameters.
+
+        Returns:
+            Self, for chaining.
+
+        Raises:
+            ValueError: If *power* is not finite and positive.
+        """
+        value = self._checked_power(power, "power")
+        evaluated = self.parameters.evaluate(ctx or {})
+        self._state = np.concatenate(
+            [[value], evaluated.critical_precursors(value)]
+        )
+        return self
+
+    def set_state(self, state: Sequence[float]) -> "InversePointKinetics":
+        """Replace the committed state, for a restart.
+
+        Args:
+            state: Power first, then one entry per precursor group.
+
+        Returns:
+            Self, for chaining.
+
+        Raises:
+            ValueError: If the length does not match the group count, or the
+                power is not finite and positive.
+        """
+        values = np.asarray(state, dtype=float).ravel()
+        expected = self.parameters.groups + 1
+        if values.size != expected:
+            raise ValueError(
+                f"state has {values.size} entries but this model has "
+                f"{self.parameters.groups} groups, so it needs {expected} "
+                "(power plus one per group)"
+            )
+        self._checked_power(values[0], "the state's power")
+        self._state = values.copy()
+        return self
