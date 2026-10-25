@@ -8,9 +8,9 @@ The point kinetics equations, for *N* precursor groups:
                     + \\sum_i \\lambda_i C_i + S \\\\
     \\frac{dC_i}{dt} &= \\frac{\\beta_i}{\\Lambda} n - \\lambda_i C_i
 
-:class:`PointKinetics` solves them forward, for power from reactivity;
-:class:`InversePointKinetics` solves them backward, for the reactivity that
-produced a measured power.
+:class:`PointKinetics` gives power from reactivity;
+:class:`InversePointKinetics` gives the reactivity that produced a measured
+power.
 
 Nothing here fixes *N*.  One group, six, eight or any other number works,
 because the group count is read from the data you pass rather than written
@@ -49,7 +49,7 @@ Requires numpy, and scipy for ``InversePointKinetics`` with
     pip install dt_tools[physics]
 """
 
-# Past the 1000-line cap. The forward and inverse models share their
+# Past the 1000-line cap. Point kinetics and its inverse share their
 # parameters, state layout and exact step, so they live together; the
 # delayed-neutron data could move to its own module if this grows again.
 # pylint: disable=too-many-lines
@@ -974,12 +974,13 @@ class InversePointKinetics(Component):
         self.precursor_key = precursor_key
         self.between_samples = between_samples
         self._state = np.zeros(parameters.groups + 1)
-        # Imported here so a missing scipy fails at setup, not mid-run.
-        self._brentq = (
-            _import_brentq()
-            if between_samples == "constant_reactivity"
-            else None
-        )
+        # The mode is chosen once, here, and scipy imported with it, so a
+        # missing scipy fails at setup rather than mid-run.
+        self._brentq: Callable[..., float] | None = None
+        self._step = self._linear_power_step
+        if between_samples == "constant_reactivity":
+            self._brentq = _import_brentq()
+            self._step = self._constant_reactivity_step
 
     # -- Component contract ------------------------------------------
 
@@ -1002,11 +1003,10 @@ class InversePointKinetics(Component):
         return keys
 
     def execute(self, ctx: Any) -> None:
-        """Step from the committed state to the measured power, and publish
-        the reactivity.
+        """Step to the measured power and publish the reactivity.
 
-        Repeatable: it reads the committed state and does not change it, so
-        a repeated sweep gives the same reactivity.
+        Repeatable: it steps from the committed state and does not change
+        it, so a repeated sweep gives the same reactivity.
         """
         reactivity, state = self._advance(ctx)
         ctx[self.reactivity_key] = reactivity
@@ -1041,9 +1041,7 @@ class InversePointKinetics(Component):
                 f"{self._name}: {self.dt_key} must be finite and > 0, "
                 f"got {dt}"
             )
-        if self.between_samples == "linear_power":
-            return self._linear_power_step(evaluated, power, dt)
-        return self._constant_reactivity_step(evaluated, power, dt)
+        return self._step(evaluated, power, dt)
 
     def _linear_power_step(
         self, evaluated: _Evaluated, power: float, dt: float

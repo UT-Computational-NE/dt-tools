@@ -1,6 +1,6 @@
 """Tests for inverse point kinetics.
 
-The oracle is the forward model: :class:`PointKinetics` steps exactly at a
+The oracle is point kinetics: :class:`PointKinetics` steps exactly at a
 constant reactivity, so a power history it produces has a known reactivity
 behind it. ``constant_reactivity`` must undo that step exactly;
 ``linear_power`` must converge to it as the samples close up.
@@ -84,7 +84,7 @@ class TestEquilibrium:
         self, mode
     ) -> None:
         """With a source, the same state holds n against rho = -S Lambda/n,
-        and is the state the forward model's equilibrium gives there."""
+        and is the state PointKinetics.equilibrium gives there."""
         source, held = 2.0e3, 50.0
         times = np.arange(0.0, 50.0)
         power = np.full(times.size, held)
@@ -161,7 +161,7 @@ class TestConstantReactivity:
     :class:`PointKinetics` gives back its reactivity and its state."""
 
     def round_trip(self, params, times, reactivity, extra=None):
-        """Forward then inverse; the reactivities and the final states."""
+        """PointKinetics, then its inverse; the reactivities and final states."""
         power, states = simulate(params, times, reactivity, extra)
         component = InversePointKinetics(
             params, between_samples="constant_reactivity"
@@ -236,7 +236,7 @@ def fixture_fine_ramp():
 
 
 class TestLinearPower:
-    """Converges to the forward model as the samples close up."""
+    """Converges to point kinetics as the samples close up."""
 
     def ramp_error(self, fine_ramp, interval):
         """Largest reactivity error over the ramp, in cents, at *interval*."""
@@ -284,7 +284,7 @@ class TestLinearPower:
 
 @pytest.fixture(name="history")
 def fixture_history():
-    """A 10-cent step at 1 Hz, sampled from the exact forward model."""
+    """A 10-cent step at 1 Hz, sampled from exact point kinetics."""
     times = np.arange(0.0, 40.0)
     power, _ = simulate(parameters(), times, step(times[1:], 10.0, 5.0))
     return times, power
@@ -378,16 +378,21 @@ class TestContract:
         assert component.requires == {"p", "step", "fuel_temp"}
         assert component.provides == {"rho"}
 
+    @pytest.mark.parametrize("mode", MODES)
     @pytest.mark.parametrize("power", [0.0, -1.0, np.nan, np.inf])
-    def test_unphysical_power_is_rejected_everywhere(self, power) -> None:
+    def test_unphysical_power_is_rejected_everywhere(self, mode, power) -> None:
         """In execute, initialize, and the first entry of set_state."""
-        component = InversePointKinetics(parameters()).initialize(1.0)
+
+        def build():
+            return InversePointKinetics(parameters(), between_samples=mode)
+
+        component = build().initialize(1.0)
         with pytest.raises(ValueError, match="finite and > 0"):
             component.execute({"dt": 1.0, "power": power})
         with pytest.raises(ValueError, match="finite and > 0"):
-            InversePointKinetics(parameters()).initialize(power)
+            build().initialize(power)
         with pytest.raises(ValueError, match="finite and > 0"):
-            InversePointKinetics(parameters()).set_state([power] + [1.0] * 6)
+            build().set_state([power] + [1.0] * 6)
 
     @pytest.mark.parametrize("mode", MODES)
     def test_a_step_before_initialize_is_rejected(self, mode) -> None:
@@ -413,17 +418,22 @@ class TestContract:
             "between_samples='linear_power', power=51)"
         )
 
+    @pytest.mark.parametrize("mode", MODES)
     @pytest.mark.parametrize("dt", [0.0, -1.0, np.nan, np.inf])
-    def test_a_non_positive_step_is_rejected(self, dt) -> None:
+    def test_a_non_positive_step_is_rejected(self, mode, dt) -> None:
         """A step must advance time, by a finite amount."""
-        component = InversePointKinetics(parameters()).initialize(1.0)
+        component = InversePointKinetics(
+            parameters(), between_samples=mode
+        ).initialize(1.0)
         with pytest.raises(ValueError, match="dt must be finite and > 0"):
             component.execute({"dt": dt, "power": 1.0})
 
-    def test_set_state_length_is_checked(self) -> None:
+    @pytest.mark.parametrize("mode", MODES)
+    def test_set_state_length_is_checked(self, mode) -> None:
         """A restart must match the group count."""
+        component = InversePointKinetics(parameters(), between_samples=mode)
         with pytest.raises(ValueError, match="needs 7"):
-            InversePointKinetics(parameters()).set_state([1.0, 2.0])
+            component.set_state([1.0, 2.0])
 
     def test_an_unknown_mode_is_rejected(self) -> None:
         """Only the two named assumptions exist."""
