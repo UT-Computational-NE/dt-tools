@@ -6,6 +6,7 @@ behind it. ``constant_reactivity`` must undo that step exactly;
 ``linear_power`` must converge to it as the samples close up.
 """
 
+import subprocess
 import sys
 from decimal import Decimal, localcontext
 
@@ -14,6 +15,7 @@ import pytest
 
 from dt_tools import Twin
 from dt_tools.components.parameters import Function
+from dt_tools.components import kinetics
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     InversePointKinetics,
@@ -129,10 +131,14 @@ def exact_precursors(start, end, dt):
 class TestPrecursorIntegral:
     """The linear-power precursor update is exact, at any step."""
 
-    @pytest.mark.parametrize("dt", [1e-6, 1e-3, 1.0, 100.0])
+    @pytest.mark.parametrize("dt", [1e-6, 1e-3, 0.01, 0.08, 1.0, 100.0])
     def test_matches_a_high_precision_reference(self, dt) -> None:
         """At 1 us the difference form is wrong by about 1e-8 relative on
-        the slowest group; the step must not be."""
+        the slowest group; the step must not be.  At 0.01 and 0.08 s the
+        slow groups have lambda*dt near 1e-3 to 1e-2, where the closed form
+        of phi_2 loses about eps/|x|: summing its series there is what keeps
+        the step within 2e-15 (a series used only below 1e-3 gives 8.5e-14,
+        below 1e-2, 2.4e-15)."""
         start, end = 1.0, 3.0
         component = InversePointKinetics(
             parameters(), precursor_key="precursors"
@@ -142,7 +148,7 @@ class TestPrecursorIntegral:
         # abs=0: these inventories are about 1e-5, so approx's default
         # absolute tolerance of 1e-12 would hide a 1e-8 relative error.
         assert ctx["precursors"] == pytest.approx(
-            exact_precursors(start, end, dt), rel=1e-13, abs=0.0
+            exact_precursors(start, end, dt), rel=2e-15, abs=0.0
         )
 
 
@@ -212,6 +218,36 @@ class TestConstantReactivity:
         )
         assert recovered == pytest.approx(reactivity, rel=1e-10, abs=1e-12 * CENT)
         assert state == pytest.approx(expected, rel=1e-10)
+
+    def test_the_search_starts_at_the_linear_power_reactivity(
+        self, monkeypatch
+    ) -> None:
+        """A cost, not an answer: the root is unique wherever the bracket
+        starts. Seeded at the linear-power reactivity, a ramp at 1 Hz takes
+        9 forward steps a sample; seeded at zero it would take 14 to 16.
+        Counted through the forward step itself, the one internal this
+        test reaches for, since nothing public sees the cost."""
+        steps = []
+        propagate = kinetics._Evaluated.propagate  # pylint: disable=protected-access
+
+        def counting(self, *args, **kwargs):
+            steps.append(1)
+            return propagate(self, *args, **kwargs)
+
+        times = np.arange(0.0, 41.0)
+        power, _ = simulate(parameters(), times, ramp(times[1:], duration=40.0))
+        component = InversePointKinetics(
+            parameters(), between_samples="constant_reactivity"
+        ).initialize(power[0])
+        monkeypatch.setattr(kinetics._Evaluated, "propagate", counting)  # pylint: disable=protected-access
+        per_sample = []
+        for dt, p in zip(np.diff(times), power[1:]):
+            ctx = {"dt": dt, "power": p}
+            steps.clear()
+            component.execute(ctx)
+            per_sample.append(len(steps))
+            component.finalize_step(ctx)
+        assert max(per_sample) <= 10
 
     @pytest.mark.parametrize("dollars", [2.0, 5.0])
     def test_far_above_prompt_critical(self, dollars) -> None:
@@ -404,6 +440,20 @@ class TestContract:
         with pytest.raises(ValueError, match=r"initialize\(\) or set_state"):
             component.finalize_step({"dt": 1.0, "power": 50.0})
 
+    def test_state_is_a_copy(self) -> None:
+        """Mutating it must not reach into the component."""
+        component = InversePointKinetics(parameters()).initialize(50.0)
+        component.state[0] = 0.0
+        assert component.power == 50.0
+
+    def test_set_state_does_not_keep_the_callers_array(self) -> None:
+        """A restart from an array the caller then reuses stays put."""
+        values = np.array([50.0] + [1.0] * U235_THERMAL_6GROUP.groups)
+        component = InversePointKinetics(parameters())
+        assert component.set_state(values) is component
+        values[0] = -1.0
+        assert component.power == 50.0
+
     def test_power_is_the_committed_power(self) -> None:
         """As on PointKinetics; it moves only when a step is committed."""
         component = InversePointKinetics(parameters()).initialize(50.0)
@@ -437,8 +487,8 @@ class TestContract:
 
     def test_an_unknown_mode_is_rejected(self) -> None:
         """Only the two named assumptions exist."""
-        with pytest.raises(ValueError, match="between_samples"):
-            InversePointKinetics(parameters(), between_samples="cubic")
+        with pytest.raises(ValueError, match=r"^ipk: between_samples must"):
+            InversePointKinetics(parameters(), name="ipk", between_samples="cubic")
 
     def test_constant_reactivity_without_scipy_says_how_to_install(
         self, monkeypatch
@@ -447,6 +497,16 @@ class TestContract:
         monkeypatch.setitem(sys.modules, "scipy.optimize", None)
         with pytest.raises(ImportError, match=r"pip install dt_tools\[physics\]"):
             InversePointKinetics(parameters(), between_samples="constant_reactivity")
+
+    def test_importing_the_components_does_not_import_scipy(self) -> None:
+        """Only constant_reactivity loads it, when built, so the components
+        import stays light. A fresh interpreter, since this one has scipy."""
+        code = (
+            "import sys, dt_tools.components; "
+            "assert not [m for m in sys.modules if m.split('.')[0] == 'scipy']"
+        )
+        completed = subprocess.run([sys.executable, "-c", code], check=False)
+        assert completed.returncode == 0
 
     def test_the_default_mode_does_not_need_scipy(self, monkeypatch) -> None:
         """linear_power never imports it."""

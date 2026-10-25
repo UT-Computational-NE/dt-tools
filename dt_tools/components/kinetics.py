@@ -837,6 +837,8 @@ def _bracket(
     """Widen geometrically about *seed* until *residual* changes sign.
 
     *residual* increases with its argument, so each side widens on its own.
+    Fourfold, so a seed that is badly off still costs few steps: eight
+    widenings take a 0.01 ¢ start past 6 $.
     """
     low, step = seed - width, width
     while residual(low) > 0.0:
@@ -962,7 +964,7 @@ class InversePointKinetics(Component):
     ) -> None:
         if between_samples not in get_args(_BetweenSamples):
             raise ValueError(
-                "between_samples must be one of "
+                f"{name}: between_samples must be one of "
                 f"{list(get_args(_BetweenSamples))}, "
                 f"got {between_samples!r}"
             )
@@ -1007,6 +1009,10 @@ class InversePointKinetics(Component):
 
         Repeatable: it steps from the committed state and does not change
         it, so a repeated sweep gives the same reactivity.
+
+        Raises:
+            ValueError: If nothing has been committed yet, the power is not
+                finite and positive, or the step size is not.
         """
         reactivity, state = self._advance(ctx)
         ctx[self.reactivity_key] = reactivity
@@ -1014,7 +1020,12 @@ class InversePointKinetics(Component):
             ctx[self.precursor_key] = state[1:].copy()
 
     def finalize_step(self, ctx: Mapping[str, Any]) -> None:
-        """Commit the measured power and the precursors it implies."""
+        """Commit the measured power and the precursors it implies.
+
+        Raises:
+            ValueError: If nothing has been committed yet, the power is not
+                finite and positive, or the step size is not.
+        """
         _, self._state = self._advance(ctx)
 
     # -- Solving ------------------------------------------------------
@@ -1086,13 +1097,20 @@ class InversePointKinetics(Component):
                 return np.inf
             return float(state[0]) - power
 
+        # 0.01 ¢: the linear-power seed is within about 2e-3 ¢ on smooth
+        # 1 Hz data, so the first bracket usually holds. A step inside the
+        # interval puts it further off, and _bracket widens.
         low, high = _bracket(residual, seed, 1e-4 * evaluated.beta_eff)
         reactivity = float(self._brentq(residual, low, high, xtol=1e-15))
         state, _ = evaluated.propagate(reactivity, self._state, dt)
         return reactivity, np.concatenate([[power], state[1:]])
 
     def _checked_power(self, power: Any, label: str) -> float:
-        """*power* as a float, which must be finite and positive."""
+        """*power* as a float, which must be finite and positive.
+
+        Raises:
+            ValueError: If it is not, naming *label*.
+        """
         value = float(power)
         if not (np.isfinite(value) and value > 0.0):
             raise ValueError(
