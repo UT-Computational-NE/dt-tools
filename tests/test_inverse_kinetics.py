@@ -389,6 +389,30 @@ class TestContract:
         with pytest.raises(ValueError, match="finite and > 0"):
             InversePointKinetics(parameters()).set_state([power] + [1.0] * 6)
 
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_step_before_initialize_is_rejected(self, mode) -> None:
+        """Unset, the committed power is zero: no precursor history to
+        invert from, so a reading would be invented."""
+        component = InversePointKinetics(parameters(), between_samples=mode)
+        with pytest.raises(ValueError, match=r"initialize\(\) or set_state"):
+            component.execute({"dt": 1.0, "power": 50.0})
+        with pytest.raises(ValueError, match=r"initialize\(\) or set_state"):
+            component.finalize_step({"dt": 1.0, "power": 50.0})
+
+    def test_power_is_the_committed_power(self) -> None:
+        """As on PointKinetics; it moves only when a step is committed."""
+        component = InversePointKinetics(parameters()).initialize(50.0)
+        assert component.power == 50.0
+        ctx = {"dt": 1.0, "power": 51.0}
+        component.execute(ctx)
+        assert component.power == 50.0
+        component.finalize_step(ctx)
+        assert component.power == 51.0
+        assert repr(component) == (
+            "InversePointKinetics(name='inverse_point_kinetics', groups=6, "
+            "between_samples='linear_power', power=51)"
+        )
+
     @pytest.mark.parametrize("dt", [0.0, -1.0, np.nan, np.inf])
     def test_a_non_positive_step_is_rejected(self, dt) -> None:
         """A step must advance time, by a finite amount."""

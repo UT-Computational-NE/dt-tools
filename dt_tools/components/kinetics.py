@@ -1023,9 +1023,16 @@ class InversePointKinetics(Component):
         """The step's reactivity, and the state at its end.
 
         Raises:
-            ValueError: If the power is not finite and positive, or the step
-                size is not positive.
+            ValueError: If nothing has been committed yet, the power is not
+                finite and positive, or the step size is not positive.
         """
+        # Only a never-set component has a zero committed power: initialize
+        # and set_state refuse one.
+        if self._state[0] <= 0.0:
+            raise ValueError(
+                f"{self._name}: there is no committed state to step from; "
+                "call initialize() or set_state() first"
+            )
         evaluated = self.parameters.evaluate(ctx)
         power = self._checked_power(ctx[self.power_key], self.power_key)
         dt = float(ctx[self.dt_key])
@@ -1102,6 +1109,11 @@ class InversePointKinetics(Component):
         """A copy of the committed state: power first, then the precursors."""
         return self._state.copy()
 
+    @property
+    def power(self) -> float:
+        """The committed power."""
+        return float(self._state[0])
+
     def initialize(
         self, power: float, ctx: Mapping[str, Any] | None = None
     ) -> "InversePointKinetics":
@@ -1148,3 +1160,12 @@ class InversePointKinetics(Component):
         self._checked_power(values[0], "the state's power")
         self._state = values.copy()
         return self
+
+    def __repr__(self) -> str:
+        """Return a string representation of the component."""
+        return (
+            f"InversePointKinetics(name={self._name!r}, "
+            f"groups={self.parameters.groups}, "
+            f"between_samples={self.between_samples!r}, "
+            f"power={self.power:.6g})"
+        )
