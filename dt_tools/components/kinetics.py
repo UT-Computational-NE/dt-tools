@@ -911,9 +911,12 @@ class InversePointKinetics(Component):
 
     Power must be finite and positive.  In a plain loop, re-initialize with
     :meth:`initialize` or :meth:`set_state` at the next good sample after a
-    gap.  **In a twin, one bad sample ends the run**, so filter the power
-    (for example with :mod:`dt_tools.core.filters`) before this component
-    sees it.
+    gap.  **In a twin, one bad sample ends the run**, so drop or repair
+    non-finite and non-positive samples before the twin sees them, in the
+    source or reader.  A smoothing filter is not a repair: a NaN passes
+    straight through :class:`~dt_tools.core.filters.ScalarKalman`, and a
+    dropout to zero it only drags down, which reads as a large negative
+    reactivity for several samples.
 
     Example:
         Post-processing a recorded history needs no twin::
@@ -1028,7 +1031,8 @@ class InversePointKinetics(Component):
         dt = float(ctx[self.dt_key])
         if not np.isfinite(dt) or dt <= 0.0:
             raise ValueError(
-                f"{self._name}: {self.dt_key} must be > 0, got {dt}"
+                f"{self._name}: {self.dt_key} must be finite and > 0, "
+                f"got {dt}"
             )
         if self.between_samples == "linear_power":
             return self._linear_power_step(evaluated, power, dt)

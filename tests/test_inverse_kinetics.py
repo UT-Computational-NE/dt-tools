@@ -139,8 +139,10 @@ class TestPrecursorIntegral:
         ).set_state([start] + [0.0] * U235_THERMAL_6GROUP.groups)
         ctx = {"dt": dt, "power": end}
         component.execute(ctx)
+        # abs=0: these inventories are about 1e-5, so approx's default
+        # absolute tolerance of 1e-12 would hide a 1e-8 relative error.
         assert ctx["precursors"] == pytest.approx(
-            exact_precursors(start, end, dt), rel=1e-13
+            exact_precursors(start, end, dt), rel=1e-13, abs=0.0
         )
 
 
@@ -324,7 +326,7 @@ class TestComponent:
             component.execute(ctx)
             readings.append(ctx["rho_measured"])
         assert readings == [readings[0]] * 3
-        assert component.state == pytest.approx(before, rel=0.0)
+        assert component.state == pytest.approx(before, rel=0.0, abs=0.0)
 
         component.finalize_step(ctx)
         assert component.state[0] == power[10]
@@ -357,7 +359,9 @@ class TestComponent:
         ctx = {"dt": 1.0, "power": power[10]}
         component.execute(ctx)
         component.finalize_step(ctx)
-        assert ctx["precursors"] == pytest.approx(component.state[1:], rel=0.0)
+        assert ctx["precursors"] == pytest.approx(
+            component.state[1:], rel=0.0, abs=0.0
+        )
 
 
 class TestContract:
@@ -385,11 +389,11 @@ class TestContract:
         with pytest.raises(ValueError, match="finite and > 0"):
             InversePointKinetics(parameters()).set_state([power] + [1.0] * 6)
 
-    @pytest.mark.parametrize("dt", [0.0, -1.0, np.nan])
+    @pytest.mark.parametrize("dt", [0.0, -1.0, np.nan, np.inf])
     def test_a_non_positive_step_is_rejected(self, dt) -> None:
-        """A step must advance time."""
+        """A step must advance time, by a finite amount."""
         component = InversePointKinetics(parameters()).initialize(1.0)
-        with pytest.raises(ValueError, match="must be > 0"):
+        with pytest.raises(ValueError, match="dt must be finite and > 0"):
             component.execute({"dt": dt, "power": 1.0})
 
     def test_set_state_length_is_checked(self) -> None:
