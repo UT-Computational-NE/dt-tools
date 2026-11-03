@@ -14,11 +14,11 @@ whatever it predicts, and the resolver places it like any other component --
 including inside a coupled group, where a surrogate can stand in for the
 physics it was trained against.
 
-A model can also stand in for a *parameter* rather than a component: a
-delayed neutron fraction or a feedback coefficient that a trained surface
-gives as a function of the state.  :class:`PredictionParameter` is one
-predicted feature as a :class:`~dt_tools.components.parameters.Parameter`,
-so it goes wherever a parameter does::
+A model can also give a *parameter*, such as a delayed neutron fraction or
+a feedback coefficient, as a function of the state.
+:class:`PredictionParameter` is one predicted feature as a
+:class:`~dt_tools.components.parameters.Parameter`, so it can be used
+wherever a parameter can::
 
     KineticsParameters(data, beta_eff=PredictionParameter(strategy, "beta_eff"),
                        generation_time=4.6e-5)
@@ -305,20 +305,15 @@ class PredictionComponent(Component):
 class PredictionParameter(Parameter):
     """One feature of a trained model's prediction, as a parameter.
 
-    The parameter counterpart of :class:`PredictionComponent`.  The strategy
-    declares what it reads, and that becomes :attr:`depends_on`, so the
-    component the parameter is handed to folds the strategy's inputs into
-    its own ``requires`` and the resolver checks they are produced -- the
-    same "nothing restated" wiring, one level down.
+    The parameter counterpart of :class:`PredictionComponent`.  The
+    strategy's input features are :attr:`depends_on`, so a component given
+    this parameter requires them, and the resolver checks they are produced.
 
-    The prediction is repeated only when an input changes.  A component
-    evaluates its parameters every sweep of every step, and a surface over
-    slowly moving state -- rod positions, burnup -- would otherwise be
-    predicted thousands of times at the same point; through ml_tools each
-    of those costs a container build and a backend call.
+    The strategy predicts again only when an input changes.  A component
+    evaluates its parameters on every sweep of every step, and inputs such
+    as rod positions or burnup change rarely.
 
-    A size-1 prediction is unwrapped to a float, as
-    :class:`PredictionComponent` does.
+    A size-1 prediction is returned as a float.
 
     Args:
         strategy: A trained prediction strategy.
