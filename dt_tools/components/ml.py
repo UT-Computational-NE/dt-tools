@@ -14,6 +14,15 @@ whatever it predicts, and the resolver places it like any other component --
 including inside a coupled group, where a surrogate can stand in for the
 physics it was trained against.
 
+A model can also give a *parameter*, such as a delayed neutron fraction or
+a feedback coefficient, as a function of the state.
+:class:`PredictionParameter` is one predicted feature as a
+:class:`~dt_tools.components.parameters.Parameter`, so it can be used
+wherever a parameter can::
+
+    KineticsParameters(data, beta_eff=PredictionParameter(strategy, "beta_eff"),
+                       generation_time=4.6e-5)
+
 No dependency on ml_tools
 -------------------------
 
@@ -59,6 +68,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from dt_tools.components.parameters import Parameter
 from dt_tools.core.component import Component
 
 try:
@@ -70,7 +80,7 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
     ) from exc
 
 
-__all__ = ["PredictionComponent", "mltools_predict"]
+__all__ = ["PredictionComponent", "PredictionParameter", "mltools_predict"]
 
 
 def mltools_predict(
@@ -289,6 +299,89 @@ class PredictionComponent(Component):
             f"strategy={type(self.strategy).__name__}, "
             f"requires={sorted(self.requires)!r}, "
             f"provides={sorted(self.provides)!r})"
+        )
+
+
+class PredictionParameter(Parameter):
+    """One feature of a trained model's prediction, as a parameter.
+
+    The parameter counterpart of :class:`PredictionComponent`.  The
+    strategy's input features are :attr:`depends_on`, so a component given
+    this parameter requires them, and the resolver checks they are produced.
+
+    The strategy predicts again only when an input changes.  A component
+    evaluates its parameters on every sweep of every step, and inputs such
+    as rod positions or burnup change rarely.
+
+    A size-1 prediction is returned as a float.
+
+    Args:
+        strategy: A trained prediction strategy.
+        feature: The predicted feature that is this parameter's value.
+        predict: Called as ``predict(strategy, values) -> mapping``.
+            Defaults to :func:`mltools_predict`.
+
+    Raises:
+        TypeError: If *strategy* does not expose feature names.
+        ValueError: If the strategy does not predict *feature*, declares no
+            features, or reports ``isTrained`` as False.
+    """
+
+    def __init__(
+        self,
+        strategy: Any,
+        feature: str,
+        *,
+        predict: Callable[[Any, Mapping[str, Any]], Mapping[str, Any]] | None = None,
+    ) -> None:
+        self.strategy = strategy
+        self.feature = str(feature)
+        self.predict = mltools_predict if predict is None else predict
+        self.input_names = _feature_names(strategy, "input_features")
+        outputs = _feature_names(strategy, "predicted_feature_names")
+        if self.feature not in outputs:
+            raise ValueError(
+                f"{type(strategy).__name__} predicts {list(outputs)}, not "
+                f"{self.feature!r}"
+            )
+        if getattr(strategy, "isTrained", True) is False:
+            raise ValueError(
+                f"{type(strategy).__name__} is not trained, so it cannot "
+                "predict; train or load it first"
+            )
+        self._last: tuple[list[Any], Any] | None = None
+
+    @property
+    def depends_on(self) -> frozenset[str]:
+        """The strategy's input features."""
+        return frozenset(self.input_names)
+
+    def _evaluate(self, ctx: Mapping[str, Any]) -> Any:
+        """Predict at *ctx*, unless its inputs are the last ones seen.
+
+        Raises:
+            KeyError: If the strategy returns nothing for :attr:`feature`.
+        """
+        values = [ctx[name] for name in self.input_names]
+        if self._last is not None and all(
+            np.array_equal(new, old) for new, old in zip(values, self._last[0])
+        ):
+            return self._last[1]
+        predicted = self.predict(self.strategy, dict(zip(self.input_names, values)))
+        if self.feature not in predicted:
+            raise KeyError(
+                f"{type(self.strategy).__name__} returned {sorted(predicted)}, "
+                f"not {self.feature!r}"
+            )
+        value = _as_scalar(predicted[self.feature])
+        self._last = (values, value)
+        return value
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        return (
+            f"PredictionParameter({type(self.strategy).__name__}, "
+            f"{self.feature!r}, depends_on={sorted(self.input_names)!r})"
         )
 
 
