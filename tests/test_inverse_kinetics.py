@@ -40,16 +40,16 @@ def parameters(data=U235_THERMAL_6GROUP, **kwargs):
 def simulate(params, times, reactivity, extra=None, start=50.0):
     """Power and state at each sample from exact PointKinetics steps, holding
     ``reactivity[k]`` across the interval that ends at ``times[k + 1]``."""
-    kinetics = PointKinetics(params, step_limit=None)
-    kinetics.initialise(start, ctx=None if extra is None else extra(0))
-    power, states = [start], [kinetics.state]
+    forward = PointKinetics(params, step_limit=None)
+    forward.initialise(start, ctx=None if extra is None else extra(0))
+    power, states = [start], [forward.state]
     for k, (dt, rho) in enumerate(zip(np.diff(times), reactivity)):
         ctx = {"dt": dt, "rho_total": rho}
         if extra is not None:
             ctx.update(extra(k))
-        kinetics.finalize_step(ctx)
-        power.append(kinetics.power)
-        states.append(kinetics.state)
+        forward.finalize_step(ctx)
+        power.append(forward.power)
+        states.append(forward.state)
     return np.array(power), states
 
 
@@ -95,9 +95,9 @@ class TestEquilibrium:
         ).initialize(held)
         expected = -source * GEN_TIME / held
 
-        kinetics = PointKinetics(parameters(source=source))
-        kinetics.equilibrium(expected)
-        assert component.state == pytest.approx(kinetics.state, rel=1e-12)
+        forward = PointKinetics(parameters(source=source))
+        forward.equilibrium(expected)
+        assert component.state == pytest.approx(forward.state, rel=1e-12)
         assert invert(component, times, power) == pytest.approx(
             expected, abs=1e-12 * CENT
         )
