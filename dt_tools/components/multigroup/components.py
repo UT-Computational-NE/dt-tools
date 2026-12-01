@@ -242,7 +242,11 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
             the converged ``k (1 - beta)`` reaches one.
         step_limit: Largest ``substep * omega`` allowed.  The default of one
             is the singularity itself, so this rejects only meaningless
-            answers; tighten it if you want accuracy policed too.
+            answers; tighten it if you want accuracy policed too.  Not the
+            ``step_limit`` of
+            :class:`~dt_tools.components.kinetics.PointKinetics`, which
+            caps ``growth_rate * dt`` after an exact solve, for the feedback
+            coupling.
 
     Raises:
         ValueError: If *substeps* is less than one, *step_limit* is not

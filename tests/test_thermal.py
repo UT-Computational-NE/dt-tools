@@ -1008,7 +1008,7 @@ class TestPropertyRangeGuards:
     def test_fuel_temperature_judges_at_commit_not_in_a_sweep(self) -> None:
         """execute publishes whatever a trial gives; finalize_step refuses it.
 
-        The same split PointKinetics makes for its prompt-critical guard.
+        The same split PointKinetics makes for its step limit.
         """
         component = FuelTemperature(triga_pin()).initialise(1.0e5)
         garbage = {"power": -1.189e8, "dt": 0.1}
