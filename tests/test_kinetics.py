@@ -556,6 +556,41 @@ class TestComponent:
         component.execute(ctx)
         assert len(solves) == 3
 
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            ("beta_eff", lambda t: 0.0073 - 1e-6 * t),
+            ("generation_time", lambda t: GEN_TIME * (1.0 + 0.01 * (t - 300.0))),
+            ("source", lambda t: 1.0 + 0.1 * (t - 300.0)),
+            (
+                "fractions",
+                lambda t: U235_THERMAL_6GROUP.fractions
+                * np.r_[1.0 + 0.1 * (t - 300.0), np.ones(5)],
+            ),
+            (
+                "decay_constants",
+                lambda t: U235_THERMAL_6GROUP.decay_constants
+                * (1.0 + 0.01 * (t - 300.0)),
+            ),
+        ],
+    )
+    def test_a_parameter_that_moves_is_solved_again(self, field, value) -> None:
+        """A commit whose parameters moved since the last sweep, with the
+        same reactivity, dt and state, gives what a fresh commit gives."""
+        function = Function(lambda ctx: value(ctx["T"]), {"T"})
+
+        def component():
+            return PointKinetics(
+                parameters(**{field: function})
+            ).initialise(power=1.0, ctx={"T": 300.0})
+
+        swept = component()
+        swept.execute({"rho_total": 0.002, "dt": 0.1, "T": 300.0})
+        swept.finalize_step({"rho_total": 0.002, "dt": 0.1, "T": 310.0})
+        fresh = component()
+        fresh.finalize_step({"rho_total": 0.002, "dt": 0.1, "T": 310.0})
+        np.testing.assert_array_equal(swept.state, fresh.state)
+
     def test_keys_are_configurable(self) -> None:
         """So two kinetics models can coexist."""
         component = PointKinetics(
