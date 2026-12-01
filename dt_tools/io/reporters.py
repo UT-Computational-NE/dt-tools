@@ -14,19 +14,35 @@ them its own cadence::
 A twin stepping at 20 Hz makes 1.7 million steps a day, and an archive
 rarely wants all of them.
 """
+# pylint: disable=too-many-lines
+# The network classes share helpers with the rest of the module; split
+# them out if the module grows further.
 
 from __future__ import annotations
 
 import csv
+import time
+import threading
+import socket
+import queue
 from abc import ABC, abstractmethod
 from copy import deepcopy
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from dt_tools.core.rates import Ran, Rate
+
+try:
+    import msgpack
+except ImportError:
+    msgpack = None
+try:
+    import zmq
+except ImportError:
+    zmq = None
 
 __all__ = [
     "AtClose",
@@ -42,6 +58,7 @@ __all__ = [
     "SeriesSpec",
     "SocketReporter",
     "Translated",
+    "ZmqReporter",
 ]
 
 
@@ -456,36 +473,257 @@ class PlotReporter(Reporter):
         """Render the collected history to the configured output file."""
         self._render()
 
+@dataclass
+class _Client:
+    """Connected consumer: socket, outbound queue, sender thread."""
+
+    sock: socket.socket
+    address: Any
+    queue: queue.Queue[bytes | None]
+    thread: threading.Thread | None = None
+
+def _pack_default(obj: Any) -> Any:
+    """Convert a numpy value to a type MessagePack encodes.
+ 
+    Raises:
+        TypeError: If *obj* has no such conversion.
+    """
+    if getattr(obj, "ndim", None) == 0 and hasattr(obj, "item"):
+        return obj.item()
+    if hasattr(obj, "tolist"):
+        return obj.tolist()
+    raise TypeError(f"cannot encode a {type(obj).__name__}")
+
+ENVELOPE_VERSION = 1
+
+
+def _key_tuple(keys: Sequence[str] | None) -> tuple[str, ...] | None:
+    """Return *keys* as a tuple, or None.
+ 
+    Raises:
+        TypeError: If *keys* is a string, which would iterate as characters.
+    """
+    if keys is None:
+        return None
+    if isinstance(keys, str):
+        raise TypeError(f"keys must be a sequence of strings, got the string {keys!r}")
+    return tuple(keys)
+
+
+def _pack_envelope(
+    state: Mapping[str, Any], keys: tuple[str, ...] | None, seq: int
+) -> bytes:
+    """
+    Encode a step as a MessagePack envelope as defined 
+    in :class:`SocketReporter` and :class:`ZmqReporter`.
+  
+    Args:
+        state: context.
+        keys: Keys to include; None includes all.  Absent keys are ignored.
+        seq: Step number.
+ 
+    Raises:
+        TypeError: If a value cannot be encoded.
+    """
+    if keys is None:
+        data = dict(state)
+    else:
+        data = {key: state[key] for key in keys if key in state}
+    return msgpack.packb(
+        {
+            "v": ENVELOPE_VERSION,
+            "seq": seq,
+            "timestamp_ns": time.time_ns(),
+            "data": data,
+        },
+        default=_pack_default,
+        use_bin_type=True,
+    )
+
+
+def _shut(sock: socket.socket) -> None:
+    """Shut down and close a socket."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
+
 
 class SocketReporter(Reporter):
-    """Publishes each step to a socket.  **Not implemented.**
-
-    A placeholder for the same reason as
-    :class:`~dt_tools.io.sources.SocketSource`.  Open questions: whether a
-    slow consumer blocks the twin or is dropped, whether a reconnect replays
-    what it missed, and which keys are worth the bandwidth.
-
+    """Steps published to TCP consumers.
+ 
+    The reporter listens.  A consumer connects and receives each subsequent
+    step as a MessagePack envelope, concatenated without length prefix or
+    delimiter::
+ 
+        {"v": 1, "seq": <int>, "timestamp_ns": <int>, "data": {<str>: <value>}}
+ 
+    ``v`` is the envelope version.  ``seq`` numbers reported steps from
+    zero; a gap marks a missing step.  ``timestamp_ns`` is the send time in
+    Unix nanoseconds.  ``data`` holds the published keys; a value is null,
+    bool, int, float, str or a list of these. A numpy array is sent as
+    a nested list without its dtype.
+ 
+    A step that cannot be encoded raises :class:`TypeError` from
+    :meth:`report`; it is not sent, and its ``seq`` is skipped.  Delivery
+    is best effort: a consumer more than *queue_depth* envelopes behind, or
+    whose connection fails, is disconnected without error.  A step reported
+    after :meth:`close` is discarded.
+ 
     Args:
-        host: Address to publish to.
-        port: TCP port.
-
+        host: IPv4 interface to bind.
+        port: Port to bind; 0 selects one, given by :attr:`endpoint`.
+        keys: Keys to publish; None publishes all.  Absent keys are omitted.
+        queue_depth: Maximum envelopes queued per consumer.
+ 
     Raises:
-        NotImplementedError: Always, on construction.
+        ImportError: If msgpack is not installed.
+        TypeError: If *keys* is a string.
+        ValueError: If *queue_depth* is not positive.
+        OSError: If the port cannot be bound.
     """
 
-    def __init__(self, host: str, port: int) -> None:
-        raise NotImplementedError(
-            f"SocketReporter({host!r}, {port}) is a placeholder: the wire "
-            "format has not been chosen, so nothing here would agree with "
-            "the consumer. Use CallbackReporter to publish with your own "
-            "code, or Hdf5Reporter to archive to disk."
-        )
+    _SHUTDOWN_TIMEOUT = 1.0
 
-    def report(
-        self, state: Mapping[str, Any]
-    ) -> None:  # pragma: no cover - unreachable
-        """Unreachable: construction always raises."""
-        raise NotImplementedError
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        keys: Sequence[str] | None = None,
+        queue_depth: int = 256,
+    ) -> None:
+        if msgpack is None:
+            raise ImportError("SocketReporter requires msgpack")
+        if queue_depth <= 0:
+            raise ValueError(f"queue_depth must be > 0, got {queue_depth}")
+
+        self._keys = _key_tuple(keys)
+        self._queue_depth = queue_depth
+        self._clients: list[_Client] = []
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._closed = False
+
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self._listener.bind((host, port))
+            self._listener.listen(8)
+        except OSError:
+            self._listener.close()
+            raise
+        self._acceptor = threading.Thread(
+            target=self._accept_loop, name="SocketReporter-accept", daemon=True
+        )
+        self._acceptor.start()
+
+    @property
+    def endpoint(self) -> tuple[str, int]:
+        """Bound address, including a port selected by the system."""
+        return self._listener.getsockname()
+
+    @property
+    def clients(self) -> int:
+        """Number of connected consumers."""
+        with self._lock:
+            return len(self._clients)
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Queue a step for every consumer.  Never blocks on I/O.
+
+        Raises:
+            TypeError: If a value cannot be encoded.
+        """
+        try:
+            payload = _pack_envelope(state, self._keys, self._seq)
+        finally:
+            self._seq += 1
+        with self._lock:
+            clients = list(self._clients)
+        for client in clients:
+            try:
+                client.queue.put_nowait(payload)
+            except queue.Full:
+                self._drop(client)
+
+    def _accept_loop(self) -> None:
+        """Accept consumers until the listener closes."""
+        while True:
+            try:
+                sock, address = self._listener.accept()
+            except OSError:
+                return
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            client = _Client(sock, address, queue.Queue(self._queue_depth))
+            client.thread = threading.Thread(
+                target=self._send_loop,
+                args=(client,),
+                name=f"SocketReporter-send-{address}",
+                daemon=True,
+            )
+            with self._lock:
+                if self._closed:
+                    sock.close()
+                    return
+                self._clients.append(client)
+                client.thread.start()
+
+    def _send_loop(self, client: _Client) -> None:
+        """Send queued envelopes to one consumer until stopped."""
+        while True:
+            payload = client.queue.get()
+            if payload is None:
+                return
+            try:
+                client.sock.sendall(payload)
+            except OSError:
+                self._drop(client)
+                return
+
+    def _drop(self, client: _Client) -> None:
+        """Disconnect a consumer.  Thread-safe."""
+        with self._lock:
+            if client not in self._clients:
+                return
+            self._clients.remove(client)
+        _shut(client.sock)
+        try:
+            client.queue.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def close(self) -> None:
+        """Stop accepting, send queued envelopes, and release all sockets.
+ 
+        Each consumer is allowed ``_SHUTDOWN_TIMEOUT`` to receive its queue
+        before it is disconnected.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        _shut(self._listener)
+        self._acceptor.join(self._SHUTDOWN_TIMEOUT)
+
+        with self._lock:
+            clients = list(self._clients)
+            self._clients.clear()
+        for client in clients:
+            while True:
+                try:
+                    client.queue.put_nowait(None)
+                    break
+                except queue.Full:
+                    try:
+                        client.queue.get_nowait()
+                    except queue.Empty:
+                        pass
+        deadline = time.monotonic() + self._SHUTDOWN_TIMEOUT
+        for client in clients:
+            client.thread.join(max(0.0, deadline - time.monotonic()))
+        for client in clients:
+            _shut(client.sock)
 
 
 class CsvReporter(Reporter):
@@ -826,3 +1064,114 @@ class AtClose(Reporter):
     def __repr__(self) -> str:
         """Return a string representation."""
         return f"AtClose({self.reporter!r})"
+
+class ZmqReporter(Reporter):
+    """Steps published on a ZeroMQ PUB socket.
+ 
+    Each message has two frames, ``[topic, payload]``; the topic is empty
+    unless given.  The payload is a MessagePack envelope::
+ 
+        {"v": 1, "seq": <int>, "timestamp_ns": <int>, "data": {<str>: <value>}}
+ 
+    ``v`` is the envelope version.  ``seq`` numbers reported steps from
+    zero; a gap marks a missing step.  ``timestamp_ns`` is the send time in
+    Unix nanoseconds.  ``data`` holds the published keys; a value is null,
+    bool, int, float, str or a list of these. A numpy array is sent as
+    a nested list without its dtype.
+ 
+    A step that cannot be encoded raises :class:`TypeError` from
+    :meth:`report`; it is not sent, and its ``seq`` is skipped.  Delivery
+    is best effort: a subscriber more than *hwm* messages behind loses
+    subsequent messages, and a step that cannot be sent, including one
+    reported after :meth:`close`, is counted in :attr:`errors`.
+ 
+    Args:
+        host: Interface to bind (``"*"`` for all) or address to connect to.
+        port: Port; 0 with *bind* selects one, given by :attr:`endpoint`.
+        bind: Bind rather than connect.
+        topic: First frame of each message.
+        keys: Keys to publish; None publishes all.  Absent keys are omitted.
+        hwm: Maximum messages queued per subscriber.
+        linger: Maximum wait in :meth:`close` to send queued messages, s;
+            0 discards them.
+        warmup: Delay after binding before the first step, s, allowing
+            subscribers to connect.
+ 
+    Raises:
+        ImportError: If pyzmq or msgpack is not installed.
+        TypeError: If *topic* is not bytes, or *keys* is a string.
+        ValueError: If *hwm* is not positive, or *linger* or *warmup* is
+            negative.
+    """
+
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        host: str = "*",
+        port: int = 5555,
+        *,
+        bind: bool = True,
+        topic: bytes = b"",
+        keys: Sequence[str] | None = None,
+        hwm: int = 50,
+        linger: float = 0.0,
+        warmup: float = 0.0,
+    ) -> None:
+        if zmq is None or msgpack is None:
+            raise ImportError("ZmqReporter requires pyzmq and msgpack")
+        if not isinstance(topic, bytes):
+            raise TypeError(f"topic must be bytes, got {type(topic).__name__}")
+        if hwm <= 0:
+            raise ValueError(f"hwm must be > 0, got {hwm}")
+        if linger < 0.0:
+            raise ValueError(f"linger must be >= 0, got {linger}")
+        if warmup < 0.0:
+            raise ValueError(f"warmup must be >= 0, got {warmup}")
+
+        self._topic = topic
+        self._keys = _key_tuple(keys)
+        self._seq = 0
+        self._errors = 0
+        self._socket = zmq.Context.instance().socket(zmq.PUB)
+        self._socket.setsockopt(zmq.SNDHWM, hwm)
+        self._socket.setsockopt(zmq.LINGER, round(linger * 1000))
+        endpoint = f"tcp://{host}:{port}"
+        if bind:
+            self._socket.bind(endpoint)
+        else:
+            self._socket.connect(endpoint)
+        if warmup > 0.0:
+            time.sleep(warmup)
+
+    @property
+    def endpoint(self) -> str:
+        """Endpoint in use, including a port selected by the system."""
+        return self._socket.getsockopt_string(zmq.LAST_ENDPOINT)
+
+    @property
+    def published(self) -> int:
+        """Number of steps reported, sent or not."""
+        return self._seq
+
+    @property
+    def errors(self) -> int:
+        """Number of steps that failed to send."""
+        return self._errors
+
+    def report(self, state: Mapping[str, Any]) -> None:
+        """Publish a step.
+
+        Raises:
+            TypeError: If a value cannot be encoded.
+        """
+        try:
+            payload = _pack_envelope(state, self._keys, self._seq)
+        finally:
+            self._seq += 1
+        try:
+            self._socket.send_multipart([self._topic, payload])
+        except zmq.ZMQError:
+            self._errors += 1
+
+    def close(self) -> None:
+        """Close the socket.  Idempotent."""
+        self._socket.close()

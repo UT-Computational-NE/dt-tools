@@ -50,6 +50,7 @@ from dt_tools.io.reporters import (
     SeriesSpec,
     SocketReporter,
     Translated,
+    ZmqReporter,
 )
 from dt_tools.io.chained_csv import ChainedCsvSource
 from dt_tools.io.progress import ProgressReporter
@@ -62,6 +63,8 @@ from dt_tools.io.sources import (
     SocketSource,
     Source,
     as_seconds,
+    ZmqSource,
+    StaleSampleError,
 )
 
 __all__ = [
@@ -89,4 +92,7 @@ __all__ = [
     "as_seconds",
     "pipe",
     "run",
+    "ZmqReporter",
+    "ZmqSource",
+    "StaleSampleError",
 ]

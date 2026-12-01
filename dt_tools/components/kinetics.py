@@ -56,6 +56,7 @@ Requires numpy, and scipy for ``InversePointKinetics`` with
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, get_args
 
@@ -83,11 +84,33 @@ __all__ = [
 ]
 
 
+def _round_down(value: float, figures: int = 3) -> str:
+    """Positive *value* to *figures* significant figures, rounded down.
+
+    For a bound the reader will follow: rounded up, it can land past the
+    limit it was meant to keep them inside.
+    """
+    scale = 10.0 ** (math.floor(math.log10(value)) - figures + 1)
+    return f"{math.floor(value / scale * (1.0 - 1e-12)) * scale:.{figures}g}"
+
+
+def _above(value: float, limit: float) -> str:
+    """*value* to four significant figures, or as many as it takes to read
+    as greater than *limit*."""
+    texts = (f"{value:.{figures}g}" for figures in range(4, 17))
+    return next((text for text in texts if float(text) > limit), repr(value))
+
+
 class PromptCriticalError(RuntimeError):
     """Raised when reactivity reaches or exceeds the delayed fraction.
 
     At ρ = β the prompt term ``(ρ - β)/Λ`` stops being negative and the
-    reactor is critical on prompt neutrons alone.
+    reactor is critical on prompt neutrons alone.  Raised by
+    :class:`~dt_tools.components.multigroup.MultigroupKinetics`, whose
+    implicit Euler will happily keep integrating past it and return a finite,
+    plausible-looking power, so this is checked rather than left to be
+    noticed.  :class:`PointKinetics` steps exactly there and does not raise
+    it.
 
     Attributes:
         reactivity: The offending reactivity, Δk/k.
@@ -119,10 +142,10 @@ class UnresolvedStepError(RuntimeError):
         growth_rate: The asymptotic growth rate at that reactivity, 1/s.
         dt: The step size, s.
         step_limit: The limit on ``growth_rate * dt``, or None if the step
-            overflowed with no limit set.
+            overflowed within it, or with no limit set.
     """
 
-    def __init__(  # pylint: disable=too-many-arguments
+    def __init__(
         self,
         reactivity: float,
         beta_eff: float,
@@ -135,19 +158,23 @@ class UnresolvedStepError(RuntimeError):
         self.growth_rate = growth_rate
         self.dt = dt
         self.step_limit = step_limit
+        efolds = growth_rate * dt
         if step_limit is None:
+            efolds_text = f"{efolds:.4g}"
             advice = "The power overflowed; take a smaller dt."
         else:
+            efolds_text = _above(efolds, step_limit)
             advice = (
                 f"That is past step_limit={step_limit:.3g}. Take dt <= "
-                f"{step_limit / growth_rate:.3g} s, or step_limit=None if the "
-                "reactivity really is constant across the step."
+                f"{_round_down(step_limit / growth_rate)} s, or "
+                "step_limit=None if the reactivity really is constant across "
+                "the step."
             )
         super().__init__(
             f"reactivity {reactivity:.6g} dk/k "
             f"({reactivity / beta_eff:.4g}$) grows power at "
             f"{growth_rate:.4g}/s, so a {dt:.4g} s step e-folds it "
-            f"{growth_rate * dt:.4g} times with no feedback. {advice} "
+            f"{efolds_text} times with no feedback. {advice} "
             "Reactivity here is absolute dk/k, not dollars -- a value that "
             "looks like dollars is the usual cause."
         )
@@ -495,15 +522,18 @@ class _Evaluated:
         """
         rates, vectors = np.linalg.eig(self.matrix(reactivity))
         exponents = rates * dt
-        nonzero = np.where(exponents == 0.0, 1.0, exponents)
+        modes = np.linalg.solve(
+            vectors, np.column_stack([state, self.source_vector()])
+        )
         with np.errstate(over="ignore", invalid="ignore"):
-            phi = np.where(exponents == 0.0, 1.0, np.expm1(exponents) / nonzero)
-            modes = np.linalg.solve(
-                vectors, np.column_stack([state, self.source_vector()])
+            phi = np.where(exponents == 0.0, 1.0, np.expm1(exponents) / exponents)
+            # A mode with nothing in it stays at zero, even where its
+            # exponential overflows: inf * 0 would make it NaN.
+            homogeneous = np.where(
+                modes[:, 0] == 0.0, 0.0, np.exp(exponents) * modes[:, 0]
             )
-            advanced = vectors @ (
-                np.exp(exponents) * modes[:, 0] + dt * phi * modes[:, 1]
-            )
+            driven = np.where(modes[:, 1] == 0.0, 0.0, dt * phi * modes[:, 1])
+            advanced = vectors @ (homogeneous + driven)
         return np.real(advanced), float(np.max(rates.real))
 
     def critical_precursors(self, power: float) -> np.ndarray:
@@ -546,11 +576,12 @@ class PointKinetics(Component):
     Reactivity is held constant across a step, so feedback acts only between
     steps.  Through $1 the growth rate climbs from delayed-neutron to prompt
     timescales -- for a TRIGA, 7.5/s at $1 and 150/s at $2 -- and the step
-    must shrink to match: ``step_limit`` caps
-    the e-folds of power per step and raises :class:`UnresolvedStepError`
-    beyond it.  Checked once per step in ``finalize_step``, so a transient
-    overshoot part-way through an iteration does not abort a model that
-    converges within the limit.
+    must shrink to match: ``step_limit`` caps the e-folds of power per step
+    and raises :class:`UnresolvedStepError` beyond it.  The limit is checked
+    once per step, in ``finalize_step``, so a transient overshoot part-way
+    through an iteration does not abort a model that converges within it.  A
+    power that overflows is no use to any sweep, so that raises wherever it
+    happens.
 
     Example:
         >>> kinetics = PointKinetics(
@@ -570,7 +601,11 @@ class PointKinetics(Component):
             state, not an output.
         step_limit: Largest ``growth_rate * dt`` a converged step may take.
             None removes the limit, for a reactivity that really is constant;
-            an overflowing step raises regardless.
+            an overflowing step raises regardless.  Not the ``step_limit`` of
+            :class:`~dt_tools.components.multigroup.MultigroupKinetics`: both
+            cap e-folds per step, but that one guards implicit Euler's
+            singularity before the solve, and this one guards the feedback
+            coupling after an exact solve.
 
     Raises:
         ValueError: If *step_limit* is not positive.
@@ -599,6 +634,7 @@ class PointKinetics(Component):
         self.precursor_key = precursor_key
         self.step_limit = None if step_limit is None else float(step_limit)
         self._state = np.zeros(parameters.groups + 1)
+        self._last: tuple[tuple, tuple[np.ndarray, float]] | None = None
 
     # -- Component contract ------------------------------------------
 
@@ -627,6 +663,10 @@ class PointKinetics(Component):
 
         Repeatable: it reads the committed inventory and does not change it,
         so a repeated sweep at the same reactivity returns the same power.
+
+        Raises:
+            ValueError: If the step size is not positive.
+            UnresolvedStepError: If the power overflows.
         """
         state, _ = self._advance(ctx)
         ctx[self.power_key] = float(state[0])
@@ -637,8 +677,9 @@ class PointKinetics(Component):
         """Commit the converged step, checking it against ``step_limit``.
 
         Raises:
+            ValueError: If the step size is not positive.
             UnresolvedStepError: If the converged step e-folds the power more
-                than ``step_limit`` times.
+                than ``step_limit`` times, or the power overflows.
         """
         state, growth = self._advance(ctx)
         if self.step_limit is not None:
@@ -669,6 +710,20 @@ class PointKinetics(Component):
             raise ValueError(
                 f"{self._name}: {self.dt_key} must be > 0, got {dt}"
             )
+        # The step is a pure function of these, so finalize_step can take
+        # the converged sweep's answer rather than solve it again.
+        key = (
+            reactivity,
+            dt,
+            evaluated.beta_eff,
+            evaluated.generation_time,
+            evaluated.source,
+            evaluated.fractions.tobytes(),
+            evaluated.decay_constants.tobytes(),
+            self._state.tobytes(),
+        )
+        if self._last is not None and self._last[0] == key:
+            return self._last[1]
         state, growth = evaluated.propagate(reactivity, self._state, dt)
         if not np.all(np.isfinite(state)):
             limit = self.step_limit
@@ -677,6 +732,7 @@ class PointKinetics(Component):
             raise UnresolvedStepError(
                 reactivity, evaluated.beta_eff, growth, dt, limit
             )
+        self._last = (key, (state, growth))
         return state, growth
 
     # -- State --------------------------------------------------------
