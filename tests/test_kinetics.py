@@ -61,7 +61,7 @@ def inhour_rate(data, reactivity, beta_eff=BETA, generation_time=GEN_TIME):
 
     ``rho = w*Lambda + sum(beta_i * w / (w + lambda_i))``, which is the
     asymptotic exponential rate for a constant reactivity. Bisected rather
-    than solved with scipy, which is not a dependency.
+    than solved with scipy, which point kinetics does not need.
     """
     fractions, decay = data.fractions, data.decay_constants
 

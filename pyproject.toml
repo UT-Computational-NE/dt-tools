@@ -38,6 +38,9 @@ viz = [
 ]
 physics = [
     "numpy>=1.24",
+    # Only InversePointKinetics(between_samples="constant_reactivity"),
+    # which imports it when built.
+    "scipy>=1.10",
 ]
 hdf5 = [
     "numpy>=1.24",
@@ -73,10 +76,13 @@ ignore-paths = ["examples", "build"]
 [tool.pylint."messages control"]
 # Each of these is a deliberate choice in this codebase, not a backlog.
 disable = [
-    # Three lazy imports are load-bearing. twin -> visualize and
-    # visualize -> twin would be circular at module level, and matplotlib
+    # Four lazy imports are load-bearing. twin -> visualize and
+    # visualize -> twin would be circular at module level, matplotlib
     # and networkx are imported inside plot_graph so that the viz extra
-    # stays genuinely optional. Hoisting any of them breaks something.
+    # stays genuinely optional, and scipy is imported only by
+    # InversePointKinetics(between_samples="constant_reactivity") so that
+    # import dt_tools.components stays light. Hoisting any of them breaks
+    # something.
     "import-outside-toplevel",
     # dt_tools.__all__ and dt_tools.core.__all__ are identical on purpose,
     # and a test asserts they stay that way.
