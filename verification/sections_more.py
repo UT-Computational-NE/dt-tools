@@ -52,7 +52,7 @@ Radial conduction in a cylindrical pin:
   = \frac{1}{r}\frac{\partial}{\partial r}
     \!\left(k(T)\, r\, \frac{\partial T}{\partial r}\right) + q'''(r) ,
 \end{equation}
-with symmetry at the centreline, a gap conductance $h_{\mathrm{gap}}$ at
+with symmetry at the centerline, a gap conductance $h_{\mathrm{gap}}$ at
 each gap, and a convective surface condition
 $-k\,\partial T/\partial r = h(P)\,(T_s - T_\infty)$ in which the film
 coefficient is a function of \emph{total core power}.
@@ -343,7 +343,7 @@ def _thermal_steady() -> Test:
         r"""The uniformly heated solid cylinder, whose steady profile is
         closed-form, on meshes from 10 to 160 cells. The scheme is second
         order in the cell width, so each doubling must quarter the error.
-        The surface drop and the centreline are compared separately,
+        The surface drop and the centerline are compared separately,
         because they are where a boundary condition goes wrong without
         moving the interior much.""",
         expectation=r"""$\max_j |T_j - T(r_j)| = O(h^2)$ at the cell

@@ -91,7 +91,7 @@ class TestPointKineticsNullTransient:
     of order ``eps kappa(V)``, with ``V`` the eigenvectors of ``A``.  And at
     critical the zero eigenvalue is zero only to roundoff, which Bauer-Fike
     bounds by ``eps ||A|| kappa(V)``; that drift grows with elapsed time,
-    to about 2e-10 after 200 steps of 1e4 s.  The tolerance is written
+    to about 1e-9 after 200 steps of 1e4 s.  The tolerance is written
     against both instead of being picked.
     """
 
@@ -427,8 +427,11 @@ class TestFuelPinBetweenSteadyStates:
         floor = np.minimum(trace.min(axis=0), cold)
         excursion = floor - cold
         # The rod at the center is unheated too, so "not heated" would
-        # also accept a dip there.
-        clad = pin._layer_mask("clad", heated_only=False)  # pylint: disable=protected-access
+        # also accept a dip there.  reference_pin meshes every solid layer
+        # with the same number of cells, and the clad is the outermost.
+        assert pin.layer_names[-1] == "clad"
+        in_clad = int(excursion.argmin()) >= pin.cells - pin.cells // len(
+            pin.layer_names)
 
         verify(Check(
             key="pin/transition/fuel-excursion",
@@ -451,7 +454,7 @@ class TestFuelPinBetweenSteadyStates:
             key="pin/transition/clad-dip-bounded",
             quantity=r"clad dip in \((-1, -0.1)\,\)K, and in the clad",
             condition=bool(-1.0 < excursion.min() < -0.1
-                           and clad[int(excursion.argmin())]),
+                           and in_clad),
         ))
 
     def test_a_round_trip_closes_on_the_original_steady_state(

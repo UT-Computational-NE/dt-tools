@@ -7,7 +7,7 @@ cross sections is closed-form only once it is read through the one-group
 balance, and a trained model has no closed form at all.  This is their
 benchmark, in the same style as ``test_verification.py``: every comparison
 recorded through the ``verify`` fixture, so the report is built only from
-what a test actually asserted.
+what a test actually recorded.
 
 Every comparison here uses either an exact arithmetic identity (the Kalman
 recursion is the same arithmetic run twice) or a genuine closed form (the

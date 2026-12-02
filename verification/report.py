@@ -229,9 +229,11 @@ def _pke_null_transient() -> Test:
         order $\varepsilon\,\kappa(V)$, and at critical the zero eigenvalue
         is zero only to $\varepsilon\,\|A\|\,\kappa(V)$ (Bauer--Fike), a
         drift that grows with elapsed time. So the tolerance over $N$ steps
-        is $10\,\varepsilon\,\kappa(V)(N + \|A\|N\Delta t)$, written against
-        the conditioning rather than chosen --- which is why the bound in
-        the table differs from row to row.""",
+        is $10\,\varepsilon\,\kappa(V)(N + \|A\|N\Delta t)$ at critical and
+        $10\,\varepsilon\,\kappa(V)\,N$ below it, where every eigenvalue is
+        negative. It is written against the conditioning rather than chosen
+        --- which is why the critical bound in the table grows with
+        $\Delta t$, while the source-driven one is the same in every row.""",
         checks=checks,
         figure=figure,
         caption=r"""Null-transient drift against step size, for both
@@ -493,7 +495,7 @@ def _pke_ramp() -> Test:
     low, high = source_equilibrium(start), source_equilibrium(turn)
 
     _, axes = plt.subplots(2, 1, sharex=True, figsize=(6.2, 4.0),
-                             height_ratios=[1, 2])
+                           height_ratios=[1, 2])
     axes[0].plot(times, schedule / BETA, color="0.3")
     axes[0].set_ylabel(r"$\rho$ (\$)")
     axes[1].plot(times, trace)

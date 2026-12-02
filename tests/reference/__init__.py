@@ -3,7 +3,7 @@
 Not a test module.  The exact solutions, the component builders and the
 march helpers live here so that ``test_verification.py``,
 ``test_transitions.py`` and the report generator all use the same code:
-the report can then show only what a test asserted, and the two cannot
+the report can then show only what a test recorded, and the two cannot
 disagree about what the closed form is.
 
 Nothing here may import matplotlib or pytest.
@@ -115,11 +115,11 @@ __all__ = [
     "driven_kinetics", "driven_one_group", "error_ratios", "exact_solid",
     "fixed_point", "fixed_source_flux", "inhour", "kinetics_exact",
     "kinetics_matrix", "log_slope", "loop_fixed_point", "march_chain",
-    "march_flux", "march_kinetics", "march_pin", "observed_order", "rate_firing_steps",
+    "march_flux", "march_kinetics", "march_pin", "observed_order",
     "one_group_k", "one_group_set", "pair_chain", "pair_component",
     "picard_errors", "point_kinetics", "precursor_balance", "prompt_rate",
-    "pure_decay", "read_checks", "relaxation_time", "removal_rate",
-    "saturating_chain", "saturating_component", "saturation",
+    "pure_decay", "rate_firing_steps", "read_checks", "relaxation_time",
+    "removal_rate", "saturating_chain", "saturating_component", "saturation",
     "saturation_equilibrium", "solid_pin", "solve_k", "source_equilibrium",
     "source_kinetics", "spectral_radius", "staged_march", "surface_rise",
     "sweep_errors", "write_checks",

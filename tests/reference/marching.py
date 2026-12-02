@@ -1,8 +1,8 @@
 """Marching and fitting helpers shared by the suites and the report figures.
 
-Numpy only: the report's figures and the tests that assert on them must be
-driven by the same code, so nothing here may depend on matplotlib or on
-pytest.
+Numpy and dt_tools only: the report's figures and the tests that assert on
+them must be driven by the same code, so nothing here may depend on
+matplotlib or on pytest.
 """
 
 from __future__ import annotations
