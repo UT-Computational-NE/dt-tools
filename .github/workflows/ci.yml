@@ -74,6 +74,33 @@ jobs:
             --disable=abstract-class-instantiated \
             --disable=use-implicit-booleaness-not-comparison
 
+      - name: Lint the verification report
+        run: pylint verification
+
+  verification-report:
+    name: verification report
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,viz,physics,hdf5]"
+
+      # Runs the five verification suites with every check recorded and
+      # writes report.tex from the records.  Fails on a failed check, and on
+      # a chapter asking for a number no test recorded.  No TeX here, so no
+      # PDF: that build is checked locally.
+      - name: Build the report source
+        run: python verification/report.py --no-pdf
+
   minimal-install:
     name: core installs without extras
     runs-on: ubuntu-latest
