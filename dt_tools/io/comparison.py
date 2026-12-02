@@ -26,7 +26,7 @@ from numbers import Real
 from pathlib import Path
 from typing import Any, TextIO, Union
 
-from dt_tools.io.progress import _clock
+from dt_tools.io.progress import clock
 from dt_tools.io.reporters import Reporter
 
 __all__ = ["Agreement", "ComparisonReporter", "PairSpec"]
@@ -50,6 +50,17 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, Real) and not isinstance(value, bool)
 
 
+def _finite(value: Any) -> float | None:
+    """*value* as a finite number, or None where it is not one."""
+    if isinstance(value, bool):
+        return None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 @dataclass(frozen=True)
 class PairSpec:
     """One prediction, and the measurement it is scored against.
@@ -61,12 +72,14 @@ class PairSpec:
         label: Name in the summary.  The predicted key if not given.
         units: Shown beside the name, in the units the transforms give.
         predicted_transform: Applied to each predicted value before it is
-            scored, such as ``lambda kelvin: kelvin - 273.15``.
+            scored, such as ``lambda kelvin: kelvin - 273.15``.  What it
+            returns is skipped if it is not a finite number; what it raises
+            propagates.
         measured_transform: The same, for each measured value.
 
     Raises:
-        TypeError: If *measured* is neither a key nor a number, or a
-            transform is not callable.
+        TypeError: If *predicted* is not a key, *measured* is neither a key
+            nor a number, or a transform is not callable.
         ValueError: If *measured* is a number that is not finite.
     """
 
@@ -78,7 +91,12 @@ class PairSpec:
     measured_transform: Callable[[float], float] | None = None
 
     def __post_init__(self) -> None:
-        """Refuse a reference or a transform that cannot be used."""
+        """Refuse a key, a reference or a transform that cannot be used."""
+        if not isinstance(self.predicted, str):
+            raise TypeError(
+                f"predicted is a context key, got "
+                f"{type(self.predicted).__name__}"
+            )
         if _is_number(self.measured):
             if not math.isfinite(self.measured):
                 raise ValueError(
@@ -220,47 +238,52 @@ class _Running:  # pylint: disable=too-many-instance-attributes
 class _Gate:
     """One named condition, its settle clock, and what it has scored."""
 
-    __slots__ = ("name", "when", "settle", "held", "total", "groups")
+    __slots__ = ("name", "when", "settle", "held", "pairs", "total", "groups")
 
     def __init__(self, name: str, when: Condition, settle: float, pairs: int) -> None:
         self.name = name
         self.when = when
         self.settle = settle
         self.held = 0.0
+        self.pairs = pairs
         self.total = [_Running() for _ in range(pairs)]
         self.groups: dict[Hashable, list[_Running]] = {}
 
-    def passes(
-        self, state: Mapping[str, Any], dt: float | None, dt_key: str
-    ) -> bool:
+    def passes(self, state: Mapping[str, Any], dt: float | None) -> bool:
         """Whether this step is scored, advancing the settle clock.
 
-        Raises:
-            KeyError: If the gate settles and the step carries no ``dt``.
+        A step with no *dt* holds the clock: it adds no time toward the
+        settle, and a gate that had settled still scores it.
         """
         if self.when is None:
             return True
         if not self.when(state):
             self.held = 0.0
             return False
-        if not self.settle:
-            return True
-        if dt is None:
-            raise KeyError(
-                f"gate {self.name!r} settles over model time, summed from "
-                f"{dt_key!r}, which this step does not carry"
-            )
         settled = self.held >= self.settle * (1.0 - _SLACK)
-        self.held += dt
+        if dt is not None:
+            self.held += dt
         return settled
 
-    def tallies(self, group: Hashable | None, pairs: int) -> list[list[_Running]]:
-        """The sums a step in *group* adds to: the total, and its group's."""
-        if group is None:
-            return [self.total]
-        if group not in self.groups:
-            self.groups[group] = [_Running() for _ in range(pairs)]
-        return [self.total, self.groups[group]]
+    def score(
+        self,
+        group: Hashable | None,
+        predicted: list[float | None],
+        measured: list[float | None],
+        dt: float | None,
+    ) -> None:
+        """Add one step to the total, and to *group*'s sums unless None."""
+        tallies = [self.total]
+        if group is not None:
+            if group not in self.groups:
+                self.groups[group] = [_Running() for _ in range(self.pairs)]
+            tallies.append(self.groups[group])
+        for sums in tallies:
+            for running, p, m in zip(sums, predicted, measured):
+                if p is None or m is None:
+                    running.skipped += 1
+                else:
+                    running.add(p, m, dt)
 
 
 def _as_pair(pair: PairSpec | tuple[str, str]) -> PairSpec:
@@ -272,18 +295,37 @@ def _as_pair(pair: PairSpec | tuple[str, str]) -> PairSpec:
     if isinstance(pair, PairSpec):
         return pair
     if isinstance(pair, tuple) and len(pair) == 2:
-        return PairSpec(str(pair[0]), pair[1])
+        return PairSpec(*pair)
     raise TypeError(
         f"a pair is a PairSpec or a (predicted, measured) tuple, got {pair!r}"
     )
 
 
-def _settles(gates: Mapping[str, Condition], settle: Any) -> dict[str, float]:
+def _settle_time(settle: Any) -> float:
+    """One settle time, checked.
+
+    Raises:
+        TypeError: If it is not a number.
+        ValueError: If it is negative or not finite.
+    """
+    if not _is_number(settle):
+        raise TypeError(
+            f"settle is a number of seconds, got {type(settle).__name__}"
+        )
+    if not 0.0 <= settle < math.inf:
+        raise ValueError(f"settle must be finite and >= 0, got {settle!r}")
+    return float(settle)
+
+
+def _settles(
+    gates: Mapping[str, Condition], settle: float | Mapping[str, float]
+) -> dict[str, float]:
     """Each gate's settle time, from one number or a mapping of them.
 
     Raises:
-        ValueError: If a time is negative, or the mapping names a gate
-            that has no condition to settle.
+        TypeError: If a time is not a number.
+        ValueError: If a time is negative or not finite, or the mapping
+            names a gate that has no condition to settle.
     """
     if isinstance(settle, Mapping):
         loose = [name for name in settle if gates.get(name) is None]
@@ -291,13 +333,9 @@ def _settles(gates: Mapping[str, Condition], settle: Any) -> dict[str, float]:
             raise ValueError(
                 f"settle names {loose}, which are not gates with a condition"
             )
-        times = {name: float(settle.get(name, 0.0)) for name in gates}
-    else:
-        times = {name: 0.0 if when is None else float(settle)
-                 for name, when in gates.items()}
-    if any(time < 0.0 for time in times.values()):
-        raise ValueError(f"settle must be >= 0, got {settle!r}")
-    return times
+        return {name: _settle_time(settle.get(name, 0.0)) for name in gates}
+    time = _settle_time(settle)
+    return {name: 0.0 if when is None else time for name, when in gates.items()}
 
 
 def _value(
@@ -305,16 +343,19 @@ def _value(
     key: str | float,
     transform: Callable[[float], float] | None,
 ) -> float | None:
-    """One side of a pair as a finite number, or None where it is not one."""
-    try:
-        value = float(key if _is_number(key) else state[key])
-    except (KeyError, TypeError, ValueError):
+    """One side of a pair as a finite number, or None where it is not one.
+
+    An exception the transform raises propagates.
+    """
+    if _is_number(key):
+        value = float(key)
+    elif key in state:
+        value = _finite(state[key])
+    else:
         return None
-    if not math.isfinite(value):
-        return None
-    if transform is not None:
-        value = float(transform(value))
-    return value if math.isfinite(value) else None
+    if value is None or transform is None:
+        return value
+    return _finite(transform(value))
 
 
 def _places(values: Iterable[float | None], figures: int) -> int | None:
@@ -351,7 +392,7 @@ def _cells(agreements: list[Agreement]) -> list[list[str]]:
     return [
         [
             f"{a.n:,}",
-            "--" if a.time is None else _clock(a.time),
+            "--" if a.time is None else clock(a.time),
             _number(a.bias, places["bias"], "+"),
             _number(a.std, places["std"]),
             _number(a.mae, places["mae"]),
@@ -381,15 +422,23 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         gates={"all": None, "at power": lambda s: s["LinPower"] > 1e5}
 
     A step a gate refuses is not scored under it.  One it passes with a
-    value missing, not a number or not finite is counted as skipped.
+    value missing, not a number or not finite is counted as skipped, as is
+    one a transform turns into no finite number.  An exception a transform
+    raises propagates.
 
     **Settling.**  *settle* seconds of model time are left unscored each
     time a gate opens, so the ramp to power is not scored as being at
-    power.  A step outside the gate restarts the clock.
+    power.  A step outside the gate restarts the clock.  A later step whose
+    ``dt`` is missing, not a number or not finite holds it: no time is
+    added, toward the settle or the run, and a gate that had settled still
+    scores the step.
 
     **Groups.**  *group_by* puts each step in a group -- a day, an
     experiment -- and every gate is scored per group as well as over the
-    whole run.  A group of None counts toward the totals only.
+    whole run.  A group of None counts toward the totals only.  The files
+    write a group as text, a tuple as a JSON list, and the whole run's
+    group as an empty CSV cell, so a group of ``""`` reads back as the
+    total.
 
     **Lag.**  A source's ``dt`` is forward-differenced, so a twin stepping a
     recording predicts the row after the one it was handed.  ``lag=1``
@@ -426,11 +475,13 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         stream: Where the printout goes.  Standard output by default.
 
     Raises:
-        TypeError: If a pair is malformed, or a condition or *group_by* is
-            not callable.
+        TypeError: If a pair is malformed, a condition or *group_by* is
+            not callable, a *settle* is not a number, or *lag* is not an
+            int.
         ValueError: If there are no pairs or no gates, two pairs share a
-            name, *settle* or *lag* is negative, *settle* names a gate with
-            no condition, or *path* is neither ``.csv`` nor ``.json``.
+            name, a *settle* is negative or not finite, *lag* is negative,
+            *settle* names a gate with no condition, or *path* is neither
+            ``.csv`` nor ``.json``.
     """
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -468,6 +519,10 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
             raise TypeError(
                 f"group_by must be callable, got {type(group_by).__name__}"
             )
+        if not isinstance(lag, int) or isinstance(lag, bool):
+            raise TypeError(
+                f"lag is a whole number of steps, got {type(lag).__name__}"
+            )
         if lag < 0:
             raise ValueError(f"lag must be >= 0, got {lag}")
         if path is not None and Path(path).suffix.lower() not in _FORMATS:
@@ -479,7 +534,7 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         self._gates = [_Gate(name, when, times[name], len(self.pairs))
                        for name, when in gates.items()]
         self.group_by = group_by
-        self.lag = int(lag)
+        self.lag = lag
         self.path = None if path is None else Path(path)
         self.title = title
         self.dt_key = dt_key
@@ -501,13 +556,11 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         if not self._steps:
             self._check(state)
         self._steps += 1
-        dt = state.get(self.dt_key)
+        dt = _finite(state.get(self.dt_key))
         if dt is not None:
-            dt = float(dt)
             self._time = dt + (self._time or 0.0)
         group = None if self.group_by is None else self.group_by(state)
-        scoring = [gate for gate in self._gates
-                   if gate.passes(state, dt, self.dt_key)]
+        scoring = [gate for gate in self._gates if gate.passes(state, dt)]
         if self.lag:
             predicted = (self._past[0] if len(self._past) == self.lag
                          else None)
@@ -521,12 +574,7 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         measured = [_value(state, pair.measured, pair.measured_transform)
                     for pair in self.pairs]
         for gate in scoring:
-            for tallies in gate.tallies(group, len(self.pairs)):
-                for running, p, m in zip(tallies, predicted, measured):
-                    if p is None or m is None:
-                        running.skipped += 1
-                    else:
-                        running.add(p, m, dt)
+            gate.score(group, predicted, measured, dt)
 
     def close(self) -> None:
         """Print the summary, and write it to *path*.  Safe to call twice."""
@@ -574,15 +622,16 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
     @property
     def results(self) -> list[Agreement]:
         """Every pair under every gate: each group, then the whole run."""
-        rows = []
-        for index, pair in enumerate(self.pairs):
-            for gate in self._gates:
-                for group, tallies in gate.groups.items():
-                    rows.append(self._agreement(pair, gate, group,
-                                                tallies[index]))
-                rows.append(self._agreement(pair, gate, None,
-                                            gate.total[index]))
-        return rows
+        return [agreement for index in range(len(self.pairs))
+                for agreement in self._agreements(index)]
+
+    def _agreements(self, index: int) -> Iterable[Agreement]:
+        """One pair under every gate: each group, then the whole run."""
+        pair = self.pairs[index]
+        for gate in self._gates:
+            for group, tallies in gate.groups.items():
+                yield self._agreement(pair, gate, group, tallies[index])
+            yield self._agreement(pair, gate, None, gate.total[index])
 
     def agreement(
         self, pair: str, gate: str = "all", group: Hashable | None = None
@@ -592,19 +641,26 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         Args:
             pair: The pair's name.
             gate: The gate's name.
-            group: A group, or None for the whole run.  A group the gate
-                never scored has ``n == 0``.
+            group: A group, or None for the whole run.  A group another
+                gate scored, but this one never did, has ``n == 0``.
 
         Returns:
             The statistics.
 
         Raises:
-            KeyError: If no pair or no gate has that name.
+            KeyError: If no pair or no gate has that name, or no gate has
+                scored that group.
         """
         names = [spec.name for spec in self.pairs]
         if pair not in names:
             raise KeyError(f"no pair named {pair!r}; the pairs are {names}")
         index = names.index(pair)
+        if group is not None and not any(group in candidate.groups
+                                         for candidate in self._gates):
+            known = list(dict.fromkeys(name for candidate in self._gates
+                                       for name in candidate.groups))
+            raise KeyError(f"no gate has scored group {group!r}; the groups "
+                           f"are {known}")
         for candidate in self._gates:
             if candidate.name == gate:
                 tallies = (candidate.total if group is None
@@ -641,11 +697,11 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         """
         span = f"{self._steps:,} steps"
         if self._time is not None:
-            span += f", {_clock(self._time)}"
+            span += f", {clock(self._time)}"
         if self.lag:
             span += f", lag {self.lag} step{'s' if self.lag > 1 else ''}"
         lines = [f"{self.title}   {span}"]
-        lines.extend(f"  {gate.name}: scored once held {_clock(gate.settle)}"
+        lines.extend(f"  {gate.name}: scored once held {clock(gate.settle)}"
                      for gate in self._gates if gate.settle)
 
         lead = 2 if self.group_by else 1
@@ -676,20 +732,16 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
 
     def _rows(self, index: int) -> tuple[list[str], list[list[str]]]:
         """One pair's header and cells: per gate, each group then the total."""
-        pair = self.pairs[index]
-        leads, agreements = [], []
-        for gate in self._gates:
-            label = gate.name
-            for group, tallies in gate.groups.items():
-                leads.append([label, str(group)])
-                agreements.append(
-                    self._agreement(pair, gate, group, tallies[index])
-                )
-                label = ""
-            leads.append([label, "total"] if self.group_by else [label])
-            agreements.append(
-                self._agreement(pair, gate, None, gate.total[index])
-            )
+        agreements = list(self._agreements(index))
+        leads = []
+        for at, agreement in enumerate(agreements):
+            first = not at or agreements[at - 1].gate != agreement.gate
+            label = agreement.gate if first else ""
+            if self.group_by is None:
+                leads.append([label])
+            else:
+                leads.append([label, "total" if agreement.group is None
+                              else str(agreement.group)])
         head = ["gate", *(("group",) if self.group_by else ()), *_COLUMNS]
         rows = [lead + cells for lead, cells in zip(leads, _cells(agreements))]
         for column, key in (("r", "r"), ("NRMSE", "nrmse")):
@@ -713,11 +765,7 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
                 handle, fieldnames=[field.name for field in fields(Agreement)]
             )
             writer.writeheader()
-            writer.writerows(
-                {key: "" if value is None else value
-                 for key, value in row.items()}
-                for row in rows
-            )
+            writer.writerows(rows)      # None is written as an empty cell
 
     def __repr__(self) -> str:
         """Return a string representation."""

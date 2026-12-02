@@ -6,7 +6,7 @@ import re
 import pytest
 
 from dt_tools.io import CsvSource, ProgressReporter, run
-from dt_tools.io.progress import _clock, _countdown
+from dt_tools.io.progress import _countdown, clock
 
 
 class _Stream(io.StringIO):
@@ -145,11 +145,11 @@ class TestRendering:
 
     def test_clock_picks_its_unit(self) -> None:
         """Seconds, minutes and hours, so the number stays readable."""
-        assert _clock(45.0) == "45 s"
-        assert _clock(600.0) == "10.0 min"
-        assert _clock(7200.0) == "2.00 h"
+        assert clock(45.0) == "45 s"
+        assert clock(600.0) == "10.0 min"
+        assert clock(7200.0) == "2.00 h"
         # A run whose step size went non-finite still renders a line.
-        assert _clock(float("inf")) == "--"
+        assert clock(float("inf")) == "--"
 
     def test_countdown_grows_an_hour_field(self) -> None:
         """mm:ss under an hour, h:mm:ss over it, and -- when unknown."""

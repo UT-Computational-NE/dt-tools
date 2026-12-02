@@ -26,14 +26,14 @@ from typing import Any, TextIO
 
 from dt_tools.io.reporters import Reporter
 
-__all__ = ["ProgressReporter"]
+__all__ = ["ProgressReporter", "clock"]
 
 #: Eighths of a block, so the bar moves smoothly rather than a character at
 #: a time.  The empty string is the zero-width first element.
 _BLOCKS = " ▏▎▍▌▋▊▉█"
 
 
-def _clock(seconds: float) -> str:
+def clock(seconds: float) -> str:
     """Seconds as a number a reader can hold, with its unit.
 
     Args:
@@ -218,7 +218,7 @@ class ProgressReporter(Reporter):  # pylint: disable=too-many-instance-attribute
         if self._label:
             parts.append(self._label)
         if self._timed:
-            parts.append(f"{_clock(self._time)} of model time")
+            parts.append(f"{clock(self._time)} of model time")
         parts.append(f"{self._steps} steps")
         parts.append(f"{rate:.0f}/s")
         if fraction is not None:
@@ -284,6 +284,6 @@ class ProgressReporter(Reporter):  # pylint: disable=too-many-instance-attribute
     def __repr__(self) -> str:
         """Return a string representation."""
         against = (f"{self.total_steps} steps" if self.total_steps
-                   else f"{_clock(self.total_time)}" if self.total_time
+                   else f"{clock(self.total_time)}" if self.total_time
                    else "no total")
         return f"ProgressReporter({self._steps} steps, against {against})"

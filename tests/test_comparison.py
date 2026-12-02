@@ -89,6 +89,14 @@ class TestStatistics:
         assert empty.n == 0
         assert empty.bias is None and empty.rmse is None and empty.r is None
 
+    def test_r_is_kept_within_one(self) -> None:
+        """A perfectly linear series can round past 1 in the running sums."""
+        measured = [2.0985124453651727, 3.853979112650403, 1.9506031439111238,
+                    3.9560066706558352, 5.626807809272817]
+        predicted = [2.0 * m + 1.0 for m in measured]
+        result = _feed(_score(), _steps(predicted, measured)).agreement("power")
+        assert result.r == 1.0
+
     def test_time_is_the_model_time_scored(self) -> None:
         """Summed from dt, over the scored steps only."""
         score = _feed(
@@ -138,6 +146,7 @@ class TestPairs:
             ([("power", "a"), ("power", "b")], ValueError),
             ([("power",)], TypeError),
             (["power"], TypeError),
+            ([(5, "b")], TypeError),
         ],
     )
     def test_malformed_pairs_are_refused(self, pairs, error) -> None:
@@ -150,6 +159,11 @@ class TestPairs:
         score = _score([PairSpec("power", "a", label="vs a"),
                         PairSpec("power", "b", label="vs b")])
         assert [pair.name for pair in score.pairs] == ["vs a", "vs b"]
+
+    def test_the_prediction_must_be_a_key(self) -> None:
+        """A number there would be scored as a constant prediction."""
+        with pytest.raises(TypeError, match="predicted"):
+            PairSpec(5, "b")
 
     def test_a_transform_must_be_callable(self) -> None:
         """Refused when the pair is made, not at the first step."""
@@ -190,14 +204,15 @@ class TestPairs:
     def test_a_key_missing_from_the_first_step_is_a_misspelling(self) -> None:
         """Raised at once, naming it, rather than skipping every step."""
         score = _score([("power", "Measured")])
-        with pytest.raises(KeyError, match="Measured"):
+        with pytest.raises(KeyError, match="Measured.*first step"):
             score.report({"power": 1.0, "measured": 1.0, "dt": 1.0})
 
 
 class TestSkipped:
     """Steps a gate passes, with nothing to score."""
 
-    @pytest.mark.parametrize("bad", [float("nan"), math.inf, None, "OFFLINE"])
+    @pytest.mark.parametrize("bad",
+                             [float("nan"), math.inf, None, "OFFLINE", True])
     def test_a_value_that_is_not_a_finite_number(self, bad) -> None:
         """Counted as skipped, and kept out of every statistic."""
         score = _feed(_score(), _steps([1.0, 2.0, 3.0], [1.0, bad, 3.0]))
@@ -218,6 +233,23 @@ class TestSkipped:
                         else math.log10(v))
         score = _feed(_score([pair]), _steps([1.0, 1.0], [10.0, 0.0]))
         assert score.agreement("power").skipped == 1
+
+    @pytest.mark.parametrize("result", [None, "x", float("nan")])
+    def test_a_transform_that_gives_no_number(self, result) -> None:
+        """On a later step, as a value that is not a number would be."""
+        pair = PairSpec("power", "measured",
+                        predicted_transform=lambda v: result if v < 0 else v)
+        score = _feed(_score([pair]), _steps([1.0, -1.0, 1.0], [1.0] * 3))
+        assert (score.agreement("power").n,
+                score.agreement("power").skipped) == (2, 1)
+
+    def test_a_transform_that_raises_is_not_hidden(self) -> None:
+        """A bug in the caller's own code, so it surfaces."""
+        pair = PairSpec("power", "measured",
+                        predicted_transform=lambda v: 1.0 / v)
+        score = _feed(_score([pair]), _steps([1.0], [1.0]))
+        with pytest.raises(ZeroDivisionError):
+            score.report({"power": 0.0, "measured": 1.0, "dt": 1.0})
 
     def test_the_summary_says_how_many(self) -> None:
         """Under each gate that skipped any."""
@@ -317,12 +349,30 @@ class TestSettle:
         assert score.agreement("power", "b").n == 5
 
     @pytest.mark.parametrize(
-        "settle", [{"all": 1.0}, {"nonesuch": 1.0}, -1.0, {"on": -1.0}]
+        "settle", [{"all": 1.0}, {"nonesuch": 1.0}, -1.0, {"on": -1.0},
+                   math.nan, math.inf, {"on": math.nan}]
     )
     def test_a_settle_that_cannot_apply_is_refused(self, settle) -> None:
-        """A gate with no condition, a gate that is not there, or negative."""
+        """A gate with no condition, one not there, negative or not finite."""
         with pytest.raises(ValueError):
             _score(gates={"all": None, "on": lambda s: True}, settle=settle)
+
+    @pytest.mark.parametrize("settle", [-1.0, math.nan])
+    def test_a_bad_number_is_refused_with_no_gate_to_settle(
+        self, settle
+    ) -> None:
+        """Checked as given, not only once mapped over the gates."""
+        with pytest.raises(ValueError, match="settle"):
+            _score(settle=settle)
+
+    @pytest.mark.parametrize("settle", ["abc", None, True, {"on": "abc"}])
+    def test_a_settle_that_is_not_a_number_is_refused(self, settle) -> None:
+        """With or without a gate to settle."""
+        with pytest.raises(TypeError, match="settle"):
+            _score(gates={"on": lambda s: True}, settle=settle)
+        if not isinstance(settle, dict):
+            with pytest.raises(TypeError, match="settle"):
+                _score(settle=settle)
 
     def test_settling_needs_a_dt(self) -> None:
         """Model time is summed from dt; without it, say so on step one."""
@@ -330,10 +380,36 @@ class TestSettle:
         with pytest.raises(KeyError, match="dt"):
             score.report({"power": 1.0, "measured": 1.0})
 
-        score = _feed(_score(gates={"on": lambda s: True}, settle=10.0),
-                      _steps([1.0], [1.0]))
-        with pytest.raises(KeyError, match="'on' settles"):
-            score.report({"power": 1.0, "measured": 1.0})
+        score = _score(gates={"on": lambda s: True}, settle=0.0)
+        _feed(score, [{"power": 1.0, "measured": 1.0}] * 2)
+        assert score.agreement("power", "on").n == 2
+
+    @pytest.mark.parametrize("bad", [None, math.nan, math.inf, "x"])
+    def test_a_later_step_without_a_dt_holds_the_clock(self, bad) -> None:
+        """Neither advanced nor restarted; a settled gate still scores it."""
+        dts = [1.0, 1.0, bad, 1.0, 1.0, 1.0]
+        steps = [{"power": 1.0, "measured": 1.0, "dt": dt} for dt in dts]
+        if bad is None:
+            del steps[2]["dt"]
+        score = _feed(_score(gates={"on": lambda s: True}, settle=1.0), steps)
+        result = score.agreement("power", "on")
+        assert result.n == 5
+        assert result.time == pytest.approx(4.0)
+        assert score.summary().splitlines()[0].endswith("6 steps, 5 s")
+
+    def test_a_held_clock_does_not_settle_the_gate(self) -> None:
+        """A step without a dt adds no time toward the settle."""
+        dts = [1.0, None, 1.0, 1.0]
+        steps = [{"power": 1.0, "measured": 1.0, "dt": dt} for dt in dts]
+        del steps[1]["dt"]
+        score = _feed(_score(gates={"on": lambda s: True}, settle=2.0), steps)
+        assert score.agreement("power", "on").n == 1
+
+    def test_a_ungated_entry_needs_no_settle_line(self) -> None:
+        """Only a gate that settles gets one."""
+        score = _score(gates={"all": None, "on": lambda s: True}, settle=6.0)
+        lines = score.summary().splitlines()
+        assert lines[1:3] == ["  on: scored once held 6 s", ""]
 
     def test_the_summary_says_how_long(self) -> None:
         """One line per settling gate, under the title."""
@@ -365,14 +441,23 @@ class TestGroups:
         assert [(a.group, a.n) for a in score.results] == [("a", 2), (None, 3)]
 
     def test_a_group_a_gate_never_scored_has_no_steps(self) -> None:
-        """Asked for by name, it is empty rather than missing."""
+        """Where another gate scored it, it is empty rather than missing."""
         score = _feed(
-            _score(gates={"on": lambda s: s["on"]},
+            _score(gates={"all": None, "on": lambda s: s["on"]},
                    group_by=lambda s: s["day"]),
             _steps([1.0, 1.0], [1.0, 1.0], on=[True, False], day=[1, 2]),
         )
         assert score.agreement("power", "on", group=2).n == 0
-        assert [a.group for a in score.results] == [1, None]
+        assert [(a.gate, a.group) for a in score.results] == [
+            ("all", 1), ("all", 2), ("all", None), ("on", 1), ("on", None),
+        ]
+
+    def test_a_group_no_gate_scored_is_named_in_the_error(self) -> None:
+        """A mistyped group, caught rather than read as empty."""
+        score = _feed(_score(group_by=lambda s: s["day"]),
+                      _steps([1.0, 1.0], [1.0, 1.0], day=[1, 2]))
+        with pytest.raises(KeyError, match=r"\[1, 2\]"):
+            score.agreement("power", group=3)
 
     def test_group_by_is_called_on_every_step(self) -> None:
         """Even where no gate is open, so a counting group_by keeps count."""
@@ -397,6 +482,7 @@ class TestGroups:
         assert rows[0].split()[:3] == ["all", "day", "1"]
         assert rows[1].split()[:2] == ["day", "2"]
         assert rows[2].split()[0] == "total"
+        assert rows[2].index("total") == rows[1].index("day")
 
 
 class TestLag:
@@ -422,14 +508,29 @@ class TestLag:
         result = score.agreement("power", "on")
         assert (result.n, result.bias) == (1, 0.0)
 
+    def test_a_longer_lag(self) -> None:
+        """Two steps back, the first two measurements unscored."""
+        measured = [float(k * k) for k in range(10)]
+        predicted = measured[2:] + [100.0, 121.0]
+        score = _feed(_score(lag=2), _steps(predicted, measured))
+        assert score.agreement("power").max_abs == 0.0
+        assert score.agreement("power").n == 8
+
     def test_a_negative_lag_is_refused(self) -> None:
         """A prediction cannot be scored against the past."""
         with pytest.raises(ValueError):
             _score(lag=-1)
 
+    @pytest.mark.parametrize("lag", [1.7, True, "1"])
+    def test_a_lag_is_a_whole_number_of_steps(self, lag) -> None:
+        """Not truncated, and not a flag."""
+        with pytest.raises(TypeError, match="lag"):
+            _score(lag=lag)
+
     def test_the_summary_says_so(self) -> None:
         """On the title line."""
         assert "lag 2 steps" in _score(lag=2).summary().splitlines()[0]
+        assert _score(lag=1).summary().splitlines()[0].endswith(", lag 1 step")
 
 
 class TestPrintout:
@@ -476,6 +577,21 @@ class TestPrintout:
         bias = [row.split()[4] for row in rows]     # after "2 s" of time
         assert bias == ["+5.505", "+0.010"]
         assert len({len(row) for row in rows}) == 1
+
+    def test_no_units_no_brackets(self) -> None:
+        """The heading is the name, then the keys."""
+        score = _feed(_score([("power", "measured"), ("rho", 0.5)]),
+                      [{"power": 1.0, "measured": 1.0, "rho": 0.5,
+                        "dt": 1.0}])
+        lines = score.summary().splitlines()
+        assert "power   power vs measured" in lines
+        assert "rho   rho vs 0.5" in lines
+
+    def test_a_column_of_zeros_has_no_decimals(self) -> None:
+        """Perfect agreement prints as 0, not in exponent form."""
+        score = _feed(_score(), _steps([1.0, 2.0], [1.0, 2.0]))
+        row = score.summary().splitlines()[-1].split()
+        assert row[4:9] == ["+0", "0", "0", "0", "0"]
 
     def test_a_large_column_is_in_exponent_form(self) -> None:
         """Watts at a megawatt."""
