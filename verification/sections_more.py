@@ -7,9 +7,8 @@ import numpy as np
 
 from harness import Section, Test, recorded, save
 
-from tests.reference.pin import reference_pin
-
 # pylint: disable=import-error
+from tests.reference.pin import reference_pin
 from tests.reference import (
     LAMBDA_A,
     LAMBDA_B,
@@ -21,7 +20,7 @@ from tests.reference import (
     X_FISSION,
     X_YIELD,
     anderson_errors,
-    cell_centres,
+    cell_centers,
     exact_solid,
     march_chain,
     march_pin,
@@ -69,11 +68,11 @@ convective surface, the steady solution is closed-form:
 
 Reference case: $R = %g\,$cm, $k = %g\,$W/m/K, $h = %g\,$W/m$^2$/K,
 $q''' = 10^{6}\,$W/m$^3$, $T_\infty = %g\,$K. The pin used for the
-transition tests has four layers --- centre rod, heated fuel, gap, clad
+transition tests has four layers --- center rod, heated fuel, gap, clad
 --- with temperature-dependent properties, for which no closed form
 exists.
 """ % (PIN_RADIUS * 100, PIN_COND, PIN_HTC, PIN_COOLANT)
-    discretisation = r"""
+    discretization = r"""
 Finite volume in space on a non-uniform radial mesh with nodes at material
 interfaces, giving second-order accuracy in the cell width; implicit Euler
 in time, first order; and Newton iteration at each step because $k(T)$ and
@@ -81,13 +80,13 @@ $\rho c_p(T)$ make the system nonlinear. The conduction matrix is
 tridiagonal and irreducibly diagonally dominant, so it is solved directly
 by the Thomas algorithm without pivoting.
 
-Cell values sit at cell centres, so a comparison at the surface has to say
+Cell values sit at cell centers, so a comparison at the surface has to say
 where it is taken. The wall temperature is recovered from the surface heat
 flow rather than by extrapolating the profile, which removes the half-cell
 offset entirely --- and makes the surface drop below exact on a ten-cell
 mesh as well as on a fine one.
 """
-    section = Section("Radial conduction", equations, discretisation)
+    section = Section("Radial conduction", equations, discretization)
     section.tests.append(_thermal_steady())
     section.tests.append(_thermal_transition())
     section.tests.append(_thermal_lumped())
@@ -319,7 +318,7 @@ def _thermal_steady() -> Test:
 
     pin = solid_pin(40)
     profile = pin.solve(PIN_POWER)
-    radius = cell_centres(pin)
+    radius = cell_centers(pin)
 
     _, axes = plt.subplots(1, 2, figsize=(6.2, 2.7), constrained_layout=True)
     axes[0].plot(radius * 1e3, exact_solid(radius), "k-", lw=2, alpha=0.35,
@@ -348,7 +347,7 @@ def _thermal_steady() -> Test:
         because they are where a boundary condition goes wrong without
         moving the interior much.""",
         expectation=r"""$\max_j |T_j - T(r_j)| = O(h^2)$ at the cell
-        centres, an error ratio of four per doubling, and a slope of two in
+        centers, an error ratio of four per doubling, and a slope of two in
         the cell width. The surface drop is $q'''R/2h$ exactly, at any
         mesh, because the wall temperature comes from the heat flow.""",
         checks=checks,
@@ -371,7 +370,7 @@ def _thermal_transition() -> Test:
     floor = np.minimum(trace.min(axis=0), cold)
 
     _, axes = plt.subplots(1, 2, figsize=(6.2, 2.8), constrained_layout=True)
-    radius = cell_centres(pin) * 1e3
+    radius = cell_centers(pin) * 1e3
     axes[0].plot(radius, cold - 273.15, "k:", lw=1.6, label="steady, 100 kW")
     axes[0].plot(radius, hot - 273.15, "k--", lw=1.6, label="steady, 400 kW")
     for index in (2, 20, 100, 400, 1600, 6000):
@@ -445,13 +444,13 @@ nuclide $\gamma = %g$, $\Sigma_f = %g\,$cm$^{-1}$,
 $\lambda = 2.1\times10^{-5}\,$s$^{-1}$ and
 $\sigma = 2.65\times10^{-18}\,$cm$^2$.
 """ % (LAMBDA_A, LAMBDA_B, X_YIELD, X_FISSION)
-    discretisation = r"""
+    discretization = r"""
 Implicit Euler, $(I - \Delta t\,A)N^{n+1} = N^{n} + \Delta t\,F\phi$, first
 order in the step. Implicit because half-lives in a real chain span many
 orders of magnitude, and because the flux-dependent removal $\sigma\phi$
 can exceed the decay constant by orders of magnitude at power.
 """
-    section = Section("Decay chains (Bateman)", equations, discretisation)
+    section = Section("Decay chains (Bateman)", equations, discretization)
     section.tests.append(_chain_closed_forms())
     section.tests.append(_chain_order())
     section.tests.append(_chain_ensemble())
@@ -584,7 +583,7 @@ with a first run at step 1 the $n$-th run is
 $k_n = 1 + \lceil n T/\Delta t\rceil$ exactly, and an interval that does
 not divide the step still keeps its mean.
 """
-    discretisation = r"""
+    discretization = r"""
 None: these are exact algebraic statements, and the tests below are
 therefore comparisons against exact values rather than convergence studies.
 The one tolerance that appears by choice is the coupled group's own
@@ -592,7 +591,7 @@ stopping criterion, tightened to $10^{-13}$ relative so that what the
 comparison measures is the answer rather than the solver's patience.
 """
     section = Section("Coupled solution and acceleration", equations,
-                      discretisation)
+                      discretization)
     section.tests.append(_numerics_fixed_point())
     section.tests.append(_numerics_anderson())
     section.tests.append(_numerics_progress())
@@ -653,7 +652,7 @@ def _numerics_anderson() -> Test:
         iterate, with plain iteration six orders of magnitude behind at the
         same one.
 
-        The regularisation is what stops termination being exact. A decade
+        The regularization is what stops termination being exact. A decade
         of ridge buys a decade of bias, with a constant of about 82 for
         this problem; set it to zero and the terminating step is at machine
         precision. It is the one place the default trades accuracy for

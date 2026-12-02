@@ -2,7 +2,7 @@
 
     python verification/report.py [--no-pdf] [--checks FILE]
 
-Runs the two verification suites with every comparison recorded, writes
+Runs the five verification suites with every comparison recorded, writes
 ``verification/report.tex`` from those records, and compiles
 ``verification/report.pdf``.  Exits nonzero if any recorded check failed,
 if a chapter has no checks, or if pdflatex produced no PDF.
@@ -161,7 +161,7 @@ U-235 thermal six-group $\beta_i/\beta$ and $\lambda_i$, and where a source
 appears $S = %.2f$.
 """ % (BETA, GENERATION * 1e6, SOURCE)
 
-    discretisation = r"""
+    discretization = r"""
 The exact flow at the step's reactivity, by eigendecomposition of $A$:
 \begin{equation}
   x^{n+1} = e^{\Delta t A} x^{n} + \Delta t\, \varphi(\Delta t A)\, s ,
@@ -181,7 +181,7 @@ inside itself, since $\rho$ is constant across it; that limit belongs to the
 coupling, and \texttt{step\_limit} enforces it, not this chapter.
 """
 
-    section = Section("Point kinetics", equations, discretisation)
+    section = Section("Point kinetics", equations, discretization)
     section.tests.append(_pke_null_transient())
     section.tests.append(_pke_source_equilibrium())
     section.tests.append(_pke_exact_transient())
@@ -492,7 +492,7 @@ def _pke_ramp() -> Test:
     times = np.arange(1, len(trace) + 1) * dt
     low, high = source_equilibrium(start), source_equilibrium(turn)
 
-    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(6.2, 4.0),
+    _, axes = plt.subplots(2, 1, sharex=True, figsize=(6.2, 4.0),
                              height_ratios=[1, 2])
     axes[0].plot(times, schedule / BETA, color="0.3")
     axes[0].set_ylabel(r"$\rho$ (\$)")
@@ -504,7 +504,6 @@ def _pke_ramp() -> Test:
     for axis in axes:
         axis.grid(alpha=0.3)
     figure = save("pke_ramp")
-    plt.close(fig)
 
     return Test(
         "Ramp out and back",
@@ -585,8 +584,8 @@ def _system_thermal_loop() -> Test:
         coefficient included --- so the steady power is the root of
         $\alpha\,(T_{\mathrm{fuel}}(P) - T_{\mathrm{ref}}) = -\rho_{
         \mathrm{ext}}$, found by bisection on \texttt{pin.solve} without
-        running the twin at all. Small-signal behaviour is checked the
-        minimal way when a full linearisation is not attempted: the
+        running the twin at all. Small-signal behavior is checked the
+        minimal way when a full linearization is not attempted: the
         response to $+\delta$ and $-\delta$ must be antisymmetric to second
         order and must settle at the same rate.""",
         checks=(recorded("system/thermal_loop/steady/")
@@ -626,7 +625,7 @@ Anderson acceleration and \texttt{Progress} on the two-leg affine loop
 (including one leg on a slower schedule), and the kinetics closed through
 an actual fuel pin instead of a linear stand-in.
 """
-    discretisation = r"""
+    discretization = r"""
 The exact step on the kinetics and implicit Euler on the pin, with the
 loop converged by Gauss--Seidel at every step. Taken at $\Delta t = 5\,$s,
 far too coarse to resolve the approach and costing nothing here, because
@@ -637,7 +636,7 @@ force near the fixed point is $\alpha P$, so a case that lands at a lower
 power takes proportionally longer to get there.
 """
     section = Section("Closed loop (system level)", equations,
-                      discretisation)
+                      discretization)
     section.tests.append(Test(
         "Feedback-determined steady state",
         r"""The strongest benchmark in the set, because the answer does not
@@ -711,8 +710,8 @@ def main(argv=None) -> int:
     if args.no_pdf:
         return status
     pdf = compile_pdf(path)
-    if not pdf.exists():
-        print("pdflatex did not produce a PDF")
+    if pdf is None:
+        print(f"pdflatex failed; see {path.with_suffix('.log')}")
         return 1
     print(f"built {pdf} ({pdf.stat().st_size // 1024} kB)")
     return status

@@ -168,7 +168,7 @@ class TestLumpedCapacitanceLimit:
 class TestRichardsonReferenceForTheFourLayerPin:
     """A Richardson-extrapolated reference where no closed form exists.
 
-    The four-layer pin -- centre rod, heated fuel, gap and clad, all with
+    The four-layer pin -- center rod, heated fuel, gap and clad, all with
     temperature-dependent properties -- has no
     closed-form transient.  ``test_transitions.py`` therefore only bounds
     it between two steady states.  For a first-order scheme, Richardson
@@ -369,10 +369,10 @@ class TestCompositeTwoRegionSteadyState:
         for cells in self.COUNTS:
             pin = composite_pin(cells, cells)
             profile = pin.solve(composite_power())
-            centres = (pin.r_in + pin.r_out) / 2.0
+            centers = (pin.r_in + pin.r_out) / 2.0
             widths.append(0.009 / cells)
             errors.append(
-                float(np.abs(profile - composite_profile(centres)).max())
+                float(np.abs(profile - composite_profile(centers)).max())
             )
 
         for cells, error in zip(self.COUNTS, errors):

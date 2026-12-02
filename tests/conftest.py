@@ -2,15 +2,21 @@
 
 The ``verify`` fixture is how a verification test states its comparison:
 it asserts the recorded tolerance and keeps the record, so that the
-verification report can be built from what the tests actually asserted
+verification report can be built from what the tests actually recorded
 rather than from a second copy of the same calculation.
 """
 
+from __future__ import annotations
+
 import os
+from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.reference import Check, write_checks
+if TYPE_CHECKING:
+    # tests.reference needs numpy, and this conftest is collected for every
+    # test, the core-only ones included; so it is imported only when used.
+    from tests.reference import Check
 
 #: Where the recorded checks are written, if anywhere.
 CHECKS_ENV = "DT_TOOLS_CHECKS"
@@ -30,6 +36,8 @@ def _record_checks():
     yield
     destination = os.environ.get(CHECKS_ENV)
     if destination:
+        # pylint: disable-next=import-outside-toplevel
+        from tests.reference import write_checks
         write_checks(STORE, destination)
 
 

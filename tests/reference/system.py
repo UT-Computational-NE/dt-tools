@@ -58,7 +58,7 @@ __all__ = [
 class Leg(Component):
     """``out = gain * inp + shift``, one side of a two-component loop.
 
-    Identical in behaviour to the ``Leg`` in ``test_verification.py``, with
+    Identical in behavior to the ``Leg`` in ``test_verification.py``, with
     one addition: it counts its own calls in :attr:`calls`, which is how a
     test recovers the number of sweeps a coupled group actually took
     without the twin exposing an iteration count of its own.

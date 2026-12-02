@@ -7,7 +7,9 @@ the first time the tolerance moves.
 The numbers themselves are not computed here.  They are recorded by the
 verification suites through the ``verify`` fixture, written to JSON, and
 fetched by prefix with :func:`recorded` -- so a row can only appear in the
-report if a test asserted it.
+report if a test recorded it, and a row with a bound is one the test
+asserted.  The figures do march components again, to draw the paths the
+tables summarize.
 """
 
 # matplotlib.use() has to run before pyplot is imported, so the imports
@@ -74,7 +76,7 @@ def recorded(prefix: str) -> list[Check]:
     if not found:
         raise LookupError(
             f"no recorded check matches {prefix!r}; the report cannot show "
-            f"a number the test suite did not assert"
+            f"a number the test suite did not record"
         )
     return found
 
@@ -161,13 +163,13 @@ class Section:
     Attributes:
         title: Component name.
         equations: The equations solved, as LaTeX.
-        discretisation: How they are discretised, in prose.
+        discretization: How they are discretized, in prose.
         tests: The tests.
     """
 
     title: str
     equations: str
-    discretisation: str
+    discretization: str
     tests: list[Test] = field(default_factory=list)
 
     @property
@@ -208,22 +210,29 @@ def write(sections: list[Section], title: str, path: Path) -> Path:
     return path
 
 
-def compile_pdf(path: Path) -> Path:
+def compile_pdf(path: Path) -> Path | None:
     """Run pdflatex twice, for the table of contents.
+
+    The previous PDF is deleted first, so a PDF on disk afterwards is one
+    this run produced.
 
     Args:
         path: The ``.tex`` file.
 
     Returns:
-        The path the PDF should be at, whether or not it was produced.
+        The PDF, or None if either pdflatex run failed or produced nothing.
     """
+    pdf = path.with_suffix(".pdf")
+    pdf.unlink(missing_ok=True)
     for _ in range(2):
-        subprocess.run(
+        result = subprocess.run(
             ["pdflatex", "-interaction=nonstopmode", "-halt-on-error",
              path.name],
             cwd=path.parent, check=False, capture_output=True,
         )
-    return path.with_suffix(".pdf")
+        if result.returncode != 0:
+            return None
+    return pdf if pdf.exists() else None
 
 
 def _checks_table(checks: list[Check]) -> str:
@@ -288,8 +297,8 @@ def _document(sections: list[Section], title: str) -> str:
         parts.append(rf"\section{{{section.title}}}")
         parts.append(r"\subsection*{Equations solved}")
         parts.append(section.equations)
-        parts.append(r"\subsection*{Discretisation}")
-        parts.append(section.discretisation)
+        parts.append(r"\subsection*{Discretization}")
+        parts.append(section.discretization)
         for test in section.tests:
             parts.append(rf"\subsection{{{test.title}}}")
             parts.append(test.method)
@@ -381,16 +390,21 @@ def _preamble() -> str:
 \section*{What this report is}
 
 Every number here is produced by running the code it describes; nothing is
-transcribed, and nothing is recomputed for the report either. The generator
-\texttt{verification/report.py} first runs the two verification suites,
-\texttt{tests/test\_verification.py} and \texttt{tests/test\_transitions.py},
-with each comparison recorded through a \texttt{verify} fixture that
-asserts its tolerance and keeps the record. The tables below are those
-records. A row can therefore only appear here if a test asserted it, and
-the tolerance in the \emph{Asserted} column is the one the suite enforced
-rather than a label. The closed forms, the component builders and the
-marching helpers all live in the \texttt{tests/reference} package, which
-both the suites and the figures import.
+transcribed. The generator \texttt{verification/report.py} first runs the
+five verification suites, \texttt{tests/test\_verification.py},
+\texttt{tests/test\_transitions.py},
+\texttt{tests/test\_component\_verification.py},
+\texttt{tests/test\_thermal\_verification.py} and
+\texttt{tests/test\_system\_verification.py}, with each comparison recorded
+through a \texttt{verify} fixture that asserts its tolerance and keeps the
+record. The tables below are those records. A row can therefore only
+appear here if a test recorded it, and where a row has a bound, the
+tolerance in the \emph{Asserted} column is the one the suite enforced
+rather than a label. The figures are drawn by marching the same components
+again with the same builders, so they show the paths the tables summarize.
+The closed forms, the component builders and the marching helpers all live
+in the \texttt{tests/reference} package, which both the suites and the
+figures import.
 
 A check with no bound is marked informational: it is a measurement worth
 reporting for which there is no closed form to compare against.
@@ -399,7 +413,7 @@ Four kinds of evidence appear, in rough order of strength.
 
 \textbf{Exact solutions.} Where the equations have a closed form the
 computed answer is compared to it directly. A relative error near machine
-precision means the discretisation is not the limiting factor.
+precision means the discretization is not the limiting factor.
 
 \textbf{Order of accuracy.} Where a step or a mesh stands between the code
 and the exact answer, the error is measured as that step is refined and the
@@ -407,14 +421,14 @@ observed order compared to the scheme's design order. Both forms of the
 statement are asserted: the pairwise error ratio, which is what one
 refinement gives, and the least-squares slope over the whole study, which
 two points that happen to line up cannot satisfy. This is the strongest
-evidence available for a discretisation: a scheme can pass a loose
+evidence available for a discretization: a scheme can pass a loose
 tolerance while being wrong, but it cannot fake its convergence rate.
 
 \textbf{Null transients.} A model that is not being driven must not move.
 The sharp form is that it must not move \emph{at any step size}: implicit
 Euler at a state where $A x + S = 0$ returns $x$ identically, so a null
 transient that decays away for large steps is an error in the balance
-rather than discretisation error.
+rather than discretization error.
 
 \textbf{Transitions bounded by steady states.} Where no closed form for the
 transient exists, the exact solutions are used at the ends. The model must
@@ -422,7 +436,7 @@ start at the first steady state, finish at the second, and never leave the
 interval between them --- which catches an overshoot or a sign error that a
 comparison of endpoints alone would not. The \emph{time} taken is checked
 against the eigenvalues of the generator, which makes the asymptotic
-behaviour analytic too: a transition between steady states of
+behavior analytic too: a transition between steady states of
 $\dot x = Ax + s$ decays at the eigenvalues of $A$, so its final approach
 has the time constant $1/\min|\operatorname{Re}\lambda|$ over the decaying
 modes.

@@ -3,7 +3,7 @@
 A check carries its own reference, what the code produced and the bound
 that was asserted, so a test records the comparison it made rather than
 merely passing.  The verification report is built from these records and
-can therefore only show what a test actually asserted.
+can therefore only show what a test actually recorded.
 """
 
 from __future__ import annotations
@@ -52,10 +52,16 @@ class Check:
 
     @property
     def passed(self) -> bool | None:
-        """Whether the error is inside the tolerance, or None if informational."""
-        error = self.error
-        if self.tolerance is None or error is None:
+        """Whether the error is inside the tolerance, or None if informational.
+
+        A bound with no reference or no computed value fails: something was
+        promised, and there is nothing to keep the promise with.
+        """
+        if self.tolerance is None:
             return None
+        error = self.error
+        if error is None:
+            return False
         return error <= self.tolerance
 
     @property

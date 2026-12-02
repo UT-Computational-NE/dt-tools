@@ -45,8 +45,8 @@ def surface_rise() -> float:
     return PIN_HEAT_RATE * PIN_RADIUS / (2.0 * PIN_HTC)
 
 
-def cell_centres(pin: FuelPin) -> np.ndarray:
-    """Radial cell centres, m, where the mesh values sit."""
+def cell_centers(pin: FuelPin) -> np.ndarray:
+    """Radial cell centers, m, where the mesh values sit."""
     return (pin.r_in + pin.r_out) / 2.0
 
 

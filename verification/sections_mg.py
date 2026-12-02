@@ -48,7 +48,7 @@ def balance_section() -> Section:
     """The steady multigroup balance."""
     equations = r"""
 For $G$ groups with within-group scatter separated out, the steady balance
-in the diffusion approximation is the generalised eigenvalue problem
+in the diffusion approximation is the generalized eigenvalue problem
 \begin{equation}
   \Big(\Sigma_{t,g} - \Sigma_{s,g\to g} + D_g B^2\Big)\phi_g
   \;-\; \sum_{g'\neq g} \Sigma_{s,g'\to g}\,\phi_{g'}
@@ -71,7 +71,7 @@ $D = 1.1$, $B^2 = 3.5\times10^{-3}$, all cm$^{-1}$ or cm as appropriate.
 Where one value of the production cross section is needed,
 $\nu\Sigma_f = %.4f$, which puts $k$ just below one.
 """ % (MG_CRITICAL_NU_FISSION,)
-    discretisation = r"""
+    discretization = r"""
 None in space or time: this component is an algebraic eigenvalue solve at
 the state it is handed, and it is stateless. It therefore has no transient
 of its own --- its time-dependent counterpart is
@@ -80,7 +80,7 @@ null transient is \emph{invariance}: $k$ must not respond to quantities it
 is not a function of.
 """
     section = Section("Multigroup balance (steady)", equations,
-                      discretisation)
+                      discretization)
     section.tests.append(_balance_closed_form())
     section.tests.append(_balance_invariance())
     section.tests.append(_balance_sweeps())
@@ -199,7 +199,7 @@ $S = 10^{10}$ and $v = 2.2\times10^{5}\,$cm/s, and absorption driven from
 the model state so that one component can be marched between two
 cross-section states.
 """
-    discretisation = r"""
+    discretization = r"""
 Implicit Euler on the coupled $(G+N)$ system, optionally in substeps.
 Implicit because neutron speeds span four orders of magnitude between a
 fast and a thermal group, so the prompt lifetimes do too and an explicit
@@ -218,7 +218,7 @@ of the gap between the measured time constants and the analytic ones ---
 which is why both the continuum value and the discrete one are tabulated.
 """
     section = Section("Multigroup kinetics (transient)", equations,
-                      discretisation)
+                      discretization)
     section.tests.append(_mgk_equilibrium())
     section.tests.append(_mgk_transition())
     return section
@@ -437,7 +437,7 @@ $D = (1.4, 0.4)$, $B^2 = 2.5\times10^{-3}$,
 $v = (10^{7}, 2.2\times10^{5})\,$cm/s, $S = (10^{10}, 0)$, and thermal
 absorption driven from the model state.
 """
-    discretisation = r"""
+    discretization = r"""
 Implicit Euler on the coupled system, unlike the exact step of the
 point-kinetics chapter. The case for an implicit scheme is strong here, because the two neutron speeds are a factor of
 45 apart and the two prompt eigenvalues of $A$ come out at
@@ -452,7 +452,7 @@ flux's own units, so their rows carry neither a velocity nor a volume; and
 the source is multiplied by $v$, because the $1/v$ sits on the time
 derivative.
 """
-    section = Section("Two-group kinetics", equations, discretisation)
+    section = Section("Two-group kinetics", equations, discretization)
     section.tests.append(_two_group_balance())
     section.tests.append(_two_group_equilibrium())
     section.tests.append(_two_group_transient())
@@ -527,14 +527,14 @@ def _two_group_transient() -> Test:
 
     _, axes = plt.subplots(2, 1, figsize=(6.2, 4.6), sharex=True,
                            constrained_layout=True)
-    for group, colour in ((0, "tab:blue"), (1, "tab:orange")):
-        axes[0].loglog(times, states[:, group], color=colour,
+    for group, color in ((0, "tab:blue"), (1, "tab:orange")):
+        axes[0].loglog(times, states[:, group], color=color,
                        label=rf"computed $\phi_{group + 1}$")
         axes[0].loglog(times[indices], exact[indices, group], "o", ms=3.5,
                        mfc="none", color="k",
                        label=r"exact, $e^{At}$" if group == 0 else None)
-        axes[0].axhline(start[group], color=colour, ls=":", lw=0.8)
-        axes[0].axhline(end[group], color=colour, ls="--", lw=0.8)
+        axes[0].axhline(start[group], color=color, ls=":", lw=0.8)
+        axes[0].axhline(end[group], color=color, ls="--", lw=0.8)
     axes[0].set_ylabel(r"$\phi$ (cm$^{-2}$s$^{-1}$)")
     axes[0].legend(fontsize=7, ncol=2, loc="lower left")
 

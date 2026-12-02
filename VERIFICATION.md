@@ -11,18 +11,21 @@
 > The generator runs the five suites first, with every comparison recorded
 > through a `verify` fixture that asserts its tolerance, and builds the
 > tables from those records: 46 pages, 21 figures, and not one number that
-> a test did not assert. It exits nonzero if any recorded check failed, if
+> a test did not record. A row with a bound is one the test asserted; a row
+> without one is an informational measurement, marked as such. It exits
+> nonzero if any recorded check failed, if
 > a chapter has no checks, or if no PDF came out. `--no-pdf` stops after
 > writing `report.tex`, for a run without TeX. This file is the index; the
 > report is the evidence.
 
-One analytic benchmark per component. Where a discretisation stands between
+One analytic benchmark per component. Where a discretization stands between
 the code and the closed form, the benchmark measures the **order of
 convergence** rather than a single tolerance — a scheme can pass a loose
 tolerance while being wrong, but it cannot fake its convergence rate.
 
-Two suites, and they verify different things.
-`tests/test_verification.py` compares against exact solutions.
+Two kinds of suite, and they verify different things.
+`tests/test_verification.py`, and the component, thermal and system suites
+beside it, compare against exact solutions.
 `tests/test_transitions.py` starts from the *ends*: a model that is not
 being driven must not move, and one driven from one steady state to
 another must start at the first, finish at the second, and never leave the
@@ -67,6 +70,10 @@ rather than duplicated.
 | `MultigroupKinetics` | exact transient of the `(G+N)` generator, `G = 1` and `G = 2` | `test_transitions.py` |
 | `MultigroupBalance` | critical buckling `B² = (νΣ_f − Σ_a)/D` | `test_multigroup.py` |
 | `RodBank`, `ReactivityFeedback` | direct evaluation of the fitted forms | `test_reactivity.py` |
+| `InversePointKinetics` | equilibrium reads `ρ = 0` at critical and `ρ = −SΛ/n` with a source | `test_inverse_kinetics.py` |
+| `InversePointKinetics` | linear-power precursor update exact at any step, `1e-6` to `100` s, to 2e-15 | `test_inverse_kinetics.py` |
+| `InversePointKinetics` | round trip through `PointKinetics` returns its reactivity (step, ramp, far above prompt critical) | `test_inverse_kinetics.py` |
+| `InversePointKinetics` | linear power **2nd order in dt** on a ramp | `test_inverse_kinetics.py` |
 
 ## Numerics and glue
 
@@ -93,7 +100,7 @@ A model that is not being driven must not move. The sharp form is that it
 must not move *at any step size*: implicit Euler, and point kinetics'
 exact step, at a state where `A x + S = 0` return `x` identically, so a
 null transient that decays away for large steps is a balance bug rather
-than discretisation error.
+than discretization error.
 
 | component | benchmark | where |
 |---|---|---|
@@ -110,17 +117,19 @@ than discretisation error.
 | `MultigroupKinetics` | zero flux stays zero with no source | `test_multigroup.py` |
 | `DecayChain` | equilibrium under constant flux | `test_bateman.py` |
 
-The point-kinetics tolerance is written against `cond(I − dt·A)` rather
-than picked. `A` carries `1/Λ ≈ 2×10⁴` on its diagonal, so the conditioning
-grows linearly in dt — about 2.7×10⁶ at dt = 10⁴ s — and the observed drift
-tracks it. A flat tolerance would either fail at large dt or be vacuous at
-small.
+The point-kinetics tolerance is derived rather than picked. Each step is
+the exact flow `e^{A dt}`, so what drift there is is roundoff: of order
+`ε κ(V)` per step, with `V` the eigenvectors of `A`, plus at critical the
+zero eigenvalue's own roundoff, which Bauer-Fike bounds by `ε ‖A‖ κ(V)` and
+which grows with elapsed time. The bound is `10 ε κ(V)(N + ‖A‖NΔt)` over
+`N` steps at critical, and `10 ε κ(V) N` below it. The observed drift runs
+at least an order of magnitude under it at every step size.
 
 The multigroup transient needs no such allowance: for a subcritical
 source-driven state the asymptotic rate is essentially zero, the step guard
 never binds, and the equilibrium holds at `2×10⁻¹⁶` across eight decades of
 step size. The contrast is the point — the drift in the point-kinetics case
-is conditioning, not physics.
+is roundoff, not physics.
 
 ## Transitions between steady states
 
@@ -196,7 +205,7 @@ component rather than a linear stand-in for one.
 
 ## Estimation and surrogate components
 
-None of these three discretises anything, so none gets an order-of-
+None of these discretizes anything, so none gets an order-of-
 convergence study — the checks are exact arithmetic (a fixed-point
 recursion, a name conversion in front of the one-group balance, or a known
 stub function) rather than a differential equation.
@@ -212,11 +221,15 @@ stub function) rather than a differential equation.
 | `PredictionComponent` | identity map and a fixed affine map `y = Wx+b`, exact with a stub predictor | `test_component_verification.py` |
 | `PredictionComponent` | no lag inside a `Twin`: output at step `k` is the map of step `k`'s own inputs | `test_component_verification.py` |
 | `XsSetComponent` | a stub-predicted set, through `MultigroupBalance`, to the one-group closed-form `k` | `test_component_verification.py` |
+| `PredictionParameter` | evaluates to the stub's prediction of one feature, and predicts again only when an input changes | `test_ml.py` |
 
 ## Not yet covered
 
 Nothing is currently listed here. The lumped-capacitance limit, the last
 entry in this table, is now verified (see `FuelPin` above).
+`InversePointKinetics` and `PredictionParameter`, which arrived after the
+verification suites, are covered by closed forms in their own unit tests
+(see the tables above); neither has a chapter in the report yet.
 
 Two entries that used to be here are covered after all, in the unit tests
 rather than in the verification suites: the gap drop `ΔT = q''/h_gap`

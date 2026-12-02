@@ -1,8 +1,8 @@
 """Verification against closed forms, one benchmark per component.
 
-Separate from the unit tests, which check behaviour.  Every test here states
+Separate from the unit tests, which check behavior.  Every test here states
 an exact solution and measures the distance to it, and where a
-discretisation stands between the two it measures the *order* of
+discretization stands between the two it measures the *order* of
 convergence rather than a single tolerance -- a scheme can pass a loose
 tolerance while being wrong, but it cannot fake its convergence rate.
 
@@ -42,7 +42,7 @@ from tests.reference import (
     X_DECAY,
     apply,
     bateman_daughter,
-    cell_centres,
+    cell_centers,
     critical_state,
     error_ratios,
     exact_solid,
@@ -53,6 +53,7 @@ from tests.reference import (
     march_chain,
     march_kinetics,
     observed_order,
+    rate_firing_steps,
     pair_component,
     picard_errors,
     point_kinetics,
@@ -284,7 +285,7 @@ class TestFuelPinAgainstTheAnalyticCylinder:
             profile = pin.solve(PIN_POWER)
             widths.append(PIN_RADIUS / cells)
             errors.append(
-                float(np.abs(profile - exact_solid(cell_centres(pin))).max())
+                float(np.abs(profile - exact_solid(cell_centers(pin))).max())
             )
 
         for cells, error in zip(self.COUNTS, errors):
@@ -324,7 +325,7 @@ class TestFuelPinAgainstTheAnalyticCylinder:
                 computed=float(wall - PIN_COOLANT),
                 tolerance=1e-9,
                 note="Taken at the wall rather than at the outermost cell "
-                     "centre, so no half-cell offset enters, and the "
+                     "center, so no half-cell offset enters, and the "
                      "comparison holds on a ten-cell mesh as well as on a "
                      "fine one." if cells == 160 else "",
             ))
@@ -333,13 +334,13 @@ class TestFuelPinAgainstTheAnalyticCylinder:
         """The other end of the profile, on a fine mesh."""
         pin = solid_pin(400)
         profile = pin.solve(PIN_POWER)
-        centre = cell_centres(pin)[0]
+        center = cell_centers(pin)[0]
         verify(Check(
             key="pin/steady/centreline",
             quantity=r"\(T(r_0)\) on a 400-cell mesh (K)",
-            reference=float(exact_solid(centre)), computed=float(profile[0]),
+            reference=float(exact_solid(center)), computed=float(profile[0]),
             tolerance=1e-6,
-            note="At the first cell centre, where the closed form is "
+            note="At the first cell center, where the closed form is "
                  "evaluated too.",
         ))
 
@@ -470,7 +471,7 @@ class TestClosedLoopSteadyStateIsAnalytic:
 
         Taken at dt = 5 s, which is far too coarse to resolve the approach
         and costs nothing at all here: the fixed point of implicit Euler is
-        the fixed point of the equations it discretises, exactly.  A step
+        the fixed point of the equations it discretizes, exactly.  A step
         that resolved the transient would only take longer to arrive at the
         same place -- 1000 s at dt = 0.05 is still 0.3% out.
 
@@ -603,10 +604,10 @@ class TestAndersonOnALinearFixedPoint:
     def test_the_ridge_biases_the_extrapolation_in_proportion(
         self, ridge, verify
     ) -> None:
-        """The regularisation is what stops termination being exact.
+        """The regularization is what stops termination being exact.
 
         At the step where the history first spans the space the error is
-        proportional to *ridge* -- a decade of regularisation buys a decade
+        proportional to *ridge* -- a decade of regularization buys a decade
         of bias -- with a constant of about 82 for this problem, holding
         over four decades until roundoff floors it near 1e-14.  Worth
         pinning: it is the one place the default trades accuracy for
@@ -621,7 +622,7 @@ class TestAndersonOnALinearFixedPoint:
             key=f"numerics/anderson/ridge={ridge:g}",
             quantity=rf"error at termination, ridge \({scientific(ridge)}\)",
             reference=82.5 * ridge, computed=error, tolerance=0.05,
-            note="A decade of regularisation buys a decade of bias, with a "
+            note="A decade of regularization buys a decade of bias, with a "
                  "constant of about 82 for this problem."
                  if ridge == 1e-12 else "",
         ))
@@ -939,20 +940,6 @@ class TestRateDeadlinesAreExactArithmetic:
     its average.
     """
 
-    @staticmethod
-    def run_steps(interval: float, dt: float, steps: int) -> list:
-        """Which steps a rate fires on."""
-        from dt_tools.core.rates import Rate
-
-        rate = Rate(interval=interval)
-        last, fired = None, []
-        for step in range(1, steps + 1):
-            clock = step * dt
-            if rate.due(step, clock, last):
-                fired.append(step)
-                last = rate.ran(step, clock, last)
-        return fired
-
     @pytest.mark.parametrize(
         "interval,dt", [(1.0, 0.05), (0.5, 0.1), (0.3, 0.2), (360.0, 0.05)]
     )
@@ -961,7 +948,7 @@ class TestRateDeadlinesAreExactArithmetic:
     ) -> None:
         """k_n = 1 + ceil(n T / dt), for every n, exactly."""
         steps = int(round(20 * interval / dt)) + 1
-        fired = self.run_steps(interval, dt, steps)
+        fired = rate_firing_steps(interval, dt, steps)
         expected = []
         index = 0
         while True:
@@ -988,7 +975,7 @@ class TestRateDeadlinesAreExactArithmetic:
         interval itself, not the 0.4 s a run-to-run measurement would give.
         """
         interval, dt = 0.3, 0.2
-        fired = self.run_steps(interval, dt, 3001)
+        fired = rate_firing_steps(interval, dt, 3001)
         span = (fired[-1] - fired[0]) * dt
         verify(Check(
             key="numerics/cadence/mean",
@@ -1025,7 +1012,7 @@ class TestSampledReporterCount:
             sampled.report({"dt": dt, "step": step})
         sampled.close()
 
-        fired = TestRateDeadlinesAreExactArithmetic.run_steps(
+        fired = rate_firing_steps(
             interval, dt, steps
         )
         expected = len(fired) + (0 if fired[-1] == steps else 1)

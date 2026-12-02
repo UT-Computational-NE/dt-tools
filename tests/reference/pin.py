@@ -2,7 +2,7 @@
 
 Round numbers, not any facility's: the benchmarks compare the pin against
 its own steady solves and against itself at other step sizes, so they need
-the features a real pin has, not its values.  Those features are a centre
+the features a real pin has, not its values.  Those features are a center
 rod, a heated fuel layer, a gap and a clad; conductivities and heat
 capacities that vary with temperature, one of them not a polynomial; and a
 film coefficient that rises with power.  SI units, temperatures in kelvin.

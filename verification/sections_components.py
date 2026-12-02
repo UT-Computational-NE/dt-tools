@@ -26,14 +26,16 @@ from tests.reference import (
     one_group_k,
 )
 from tests.reference.filters import (
+    KALMAN_INITIAL,
+    KALMAN_MEASUREMENT,
+    KALMAN_PROCESS,
+    STEP_MEASUREMENT,
+    STEP_PROCESS,
+    STEP_STEPS,
     kalman_fixed_point,
     kalman_step_response,
     kalman_variance_sequence,
 )
-
-#: Parameters the Kalman suite uses, repeated here only for the figure.
-KALMAN_PROCESS, KALMAN_MEASUREMENT, KALMAN_INITIAL = 1e-2, 0.25, 1.0
-STEP_PROCESS, STEP_MEASUREMENT, STEP_STEPS = 0.05, 0.5, 12
 
 
 def kalman_section() -> Section:
@@ -62,13 +64,13 @@ $x_k = 1 - (1-K^*)^k$.
 Parameters below: $Q = %.4g$, $R = %.4g$ for the sequence and steady-state
 checks, and $Q = %.4g$, $R = %.4g$ for the step response.
 """ % (KALMAN_PROCESS, KALMAN_MEASUREMENT, STEP_PROCESS, STEP_MEASUREMENT)
-    discretisation = r"""
+    discretization = r"""
 None: the recursion above is exact arithmetic on a discrete-time model, not
-a discretisation of a continuous one, so there is no step or mesh to
+a discretization of a continuous one, so there is no step or mesh to
 refine and no order to measure. What plays the role of a null transient
 here is a fixed point that does not depend on the data --- the variance
 sequence is identical whatever the measurements are --- and what plays the
-role of a discretisation check is running the same recursion twice, once
+role of a discretization check is running the same recursion twice, once
 in the code and once by hand in \texttt{tests/reference/filters.py}, and
 comparing the two traces rather than a single tolerance.
 
@@ -78,7 +80,7 @@ at \texttt{finalize\_step}, which lags the published value by one step.
 That lag is checked directly, against the same filter run standalone.
 """
     section = Section("Scalar Kalman filter (estimation)", equations,
-                      discretisation)
+                      discretization)
     section.tests.append(_kalman_steady_state())
     section.tests.append(_kalman_sequences())
     section.tests.append(_kalman_constant_signal())
@@ -204,7 +206,7 @@ with $\Sigma_a = %.2f$, $\Sigma_s = %.2f$, $D = %.2f$, $B^2 = %.4f$,
 $\nu\Sigma_f = %.3f$ -- the same one-group set as the balance chapter,
 written in the predicted set's own names.
 """ % (MG_ABSORPTION, 0.40, MG_DIFFUSION, MG_BUCKLING, MG_NU_FISSION)
-    discretisation = r"""
+    discretization = r"""
 None: this is a name and shape conversion in front of the same stateless
 eigenvalue solve as \texttt{MultigroupBalance} itself, so its null-transient
 analogue is the same one -- invariance to quantities the closed form does
@@ -213,7 +215,7 @@ self-scatter entry cannot move $k$, and the flux normalisation cannot move
 an eigenvalue.
 """
     section = Section("Cross sections from a predicted set", equations,
-                      discretisation)
+                      discretization)
     section.tests.append(Test(
         "Closed-form eigenvalue",
         r"""A set built to carry \texttt{one\_group\_set}'s data, read
@@ -277,15 +279,15 @@ subclass that publishes a whole predicted set rather than a scalar, is
 driven by the same kind of stub and checked all the way through
 \texttt{MultigroupBalance} to the one-group closed-form $k$.
 """
-    discretisation = r"""
+    discretization = r"""
 None: a \texttt{PredictionComponent} is a stateless point predictor with no
-\texttt{finalize\_step}, so there is nothing to discretise and nothing to
+\texttt{finalize\_step}, so there is nothing to discretize and nothing to
 lag -- which is itself the property checked below, by changing the inputs
 from step to step and confirming the output is always the map of the
 \emph{current} step's inputs.
 """
     section = Section("Prediction component (surrogate)", equations,
-                      discretisation)
+                      discretization)
     section.tests.append(Test(
         "Identity and fixed affine maps",
         r"""A stub predictor computing $y=x$, and one computing the fixed

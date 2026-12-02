@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from dt_tools.core.rates import Rate
+
 
 def observed_order(sizes, errors) -> float:
     """Observed convergence order: the least-squares slope on log--log.
@@ -131,3 +133,24 @@ def staged_march(step, stages):
         values.append(block)
         clock = times[-1][-1]
     return np.concatenate(times), np.concatenate(values)
+
+
+def rate_firing_steps(interval: float, dt: float, steps: int) -> list[int]:
+    """The steps a :class:`~dt_tools.core.rates.Rate` fires on.
+
+    Args:
+        interval: The rate's interval, s.
+        dt: The step size, s.
+        steps: How many steps to run.
+
+    Returns:
+        The firing steps, counted from one.
+    """
+    rate = Rate(interval=interval)
+    last, fired = None, []
+    for step in range(1, steps + 1):
+        clock = step * dt
+        if rate.due(step, clock, last):
+            fired.append(step)
+            last = rate.ran(step, clock, last)
+    return fired

@@ -23,6 +23,11 @@ from __future__ import annotations
 
 import numpy as np
 
+#: The filter the Kalman closed-form tests run, shared with the report.
+KALMAN_PROCESS, KALMAN_MEASUREMENT, KALMAN_INITIAL = 1e-2, 0.25, 1.0
+#: The filter, and the length, of the step-response test.
+STEP_PROCESS, STEP_MEASUREMENT, STEP_STEPS = 0.05, 0.5, 12
+
 
 def kalman_variance_step(variance: float, process_variance: float,
                          measurement_variance: float) -> float:

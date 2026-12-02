@@ -12,7 +12,7 @@ what a test actually asserted.
 Every comparison here uses either an exact arithmetic identity (the Kalman
 recursion is the same arithmetic run twice) or a genuine closed form (the
 one-group balance) -- there is nothing in this file that measures order of
-convergence, because none of these three components discretises anything.
+convergence, because none of these three components discretizes anything.
 """
 
 from __future__ import annotations
@@ -38,6 +38,12 @@ from tests.reference import (
     one_group_k,
 )
 from tests.reference.filters import (
+    KALMAN_INITIAL,
+    KALMAN_MEASUREMENT,
+    KALMAN_PROCESS,
+    STEP_MEASUREMENT,
+    STEP_PROCESS,
+    STEP_STEPS,
     kalman_estimate_sequence,
     kalman_fixed_point,
     kalman_step_response,
@@ -84,7 +90,7 @@ class TestScalarKalmanClosedForm:
     ``tests/reference/filters.py``), or the fixed point substituted back in.
     """
 
-    PROCESS, MEASUREMENT = 1e-2, 0.25
+    PROCESS, MEASUREMENT = KALMAN_PROCESS, KALMAN_MEASUREMENT
 
     def test_steady_state_variance_and_gain(self, verify) -> None:
         """Fed a constant signal for long enough, P settles at P*."""
@@ -119,7 +125,7 @@ class TestScalarKalmanClosedForm:
         self, verify
     ) -> None:
         """Every P_k against iterating the recursion from P_0, not just P*."""
-        initial = 1.0
+        initial = KALMAN_INITIAL
         kalman = ScalarKalman(
             "x", process_variance=self.PROCESS,
             measurement_variance=self.MEASUREMENT, initial_variance=initial,
@@ -208,7 +214,7 @@ class TestScalarKalmanClosedForm:
         later gain is then the constant K*, so a subsequent unit step gives
         the closed-form sequence x_k = 1 - (1-K*)^k.
         """
-        process, measurement, steps = 0.05, 0.5, 12
+        process, measurement, steps = STEP_PROCESS, STEP_MEASUREMENT, STEP_STEPS
         fixed = kalman_fixed_point(process, measurement)
         kalman = ScalarKalman(
             "x", process_variance=process, measurement_variance=measurement,

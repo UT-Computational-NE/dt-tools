@@ -101,10 +101,15 @@ class TestPointKineticsNullTransient:
     STEPS = 200
 
     def roundoff_bound(self, reactivity: float, dt: float) -> float:
-        """The relative drift attributable to roundoff, after STEPS steps."""
+        """The relative drift attributable to roundoff, after STEPS steps.
+
+        The elapsed-time term is the critical case's zero eigenvalue; below
+        critical every eigenvalue is negative and only the per-step term
+        applies.
+        """
         matrix = kinetics_matrix(reactivity)
         conditioning = np.linalg.cond(np.linalg.eig(matrix)[1])
-        elapsed = self.STEPS * dt
+        elapsed = self.STEPS * dt if reactivity == 0.0 else 0.0
         return (self.SLACK * sys.float_info.epsilon * conditioning
                 * (self.STEPS + np.linalg.norm(matrix, 2) * elapsed))
 
@@ -421,6 +426,9 @@ class TestFuelPinBetweenSteadyStates:
         trace = march_pin(pin, cold, self.HIGH, self.DT, 400)
         floor = np.minimum(trace.min(axis=0), cold)
         excursion = floor - cold
+        # The rod at the center is unheated too, so "not heated" would
+        # also accept a dip there.
+        clad = pin._layer_mask("clad", heated_only=False)  # pylint: disable=protected-access
 
         verify(Check(
             key="pin/transition/fuel-excursion",
@@ -443,7 +451,7 @@ class TestFuelPinBetweenSteadyStates:
             key="pin/transition/clad-dip-bounded",
             quantity=r"clad dip in \((-1, -0.1)\,\)K, and in the clad",
             condition=bool(-1.0 < excursion.min() < -0.1
-                           and not pin.heated[int(excursion.argmin())]),
+                           and clad[int(excursion.argmin())]),
         ))
 
     def test_a_round_trip_closes_on_the_original_steady_state(
@@ -536,8 +544,8 @@ class TestMultigroupBalanceInvariance:
         """It appears on both sides of the balance and must cancel exactly.
 
         A one-group set has nowhere for a scattered neutron to go but back
-        into the same group, so self-scatter is a pure identity here.  Ten
-        thousand-fold changes to it must not move ``k`` at all.
+        into the same group, so self-scatter is a pure identity here.  A
+        hundred-fold change to it must not move ``k`` beyond roundoff.
         """
         verify(Check(
             key=f"mgb/invariance/scatter={scatter}",
@@ -664,8 +672,10 @@ class TestMultigroupBalanceBetweenStates:
 class TestMultigroupKineticsNullTransient:
     """The transient group solve, at a state that is not being driven.
 
-    The point-kinetics null transient drifts with ``cond(I - dt A)`` because
-    ``1/Lambda`` sits on that matrix's diagonal.  This one does not: for a
+    The point-kinetics null transient needs a bound written against
+    ``kappa(V)`` and the elapsed time, ``10 eps kappa(V) (N + ||A|| N dt)``,
+    because ``1/Lambda`` on the diagonal of ``A`` makes it stiff and its
+    critical eigenvalue is zero only to roundoff.  This one does not: for a
     subcritical source-driven state the asymptotic rate is essentially zero,
     the step guard never binds, and the equilibrium holds to machine
     precision across eight decades of step size.
@@ -687,8 +697,8 @@ class TestMultigroupKineticsNullTransient:
             computed=abs(float(kinetics.flux[0]) / expected - 1.0),
             tolerance=1e-14, absolute=True,
             note="Machine precision across eight decades of step size. The "
-                 "point kinetics null transient needed a tolerance "
-                 "proportional to $\\kappa(I-\\Delta t A)$; this one does "
+                 "point kinetics null transient needed a bound written "
+                 "against $\\kappa(V)$ and the elapsed time; this one does "
                  "not, because for a subcritical source-driven state the "
                  "asymptotic rate is essentially zero and the matrix is not "
                  "stiff in the way $1/\\Lambda$ makes the point kinetics "
@@ -767,7 +777,7 @@ class TestMultigroupKineticsBetweenSteadyStates:
 
     Marched at dt = 1 s, which does not resolve the prompt modes and does
     not need to: the destination is a steady state, and the fixed point of
-    implicit Euler is the fixed point of the equations it discretises.  The
+    implicit Euler is the fixed point of the equations it discretizes.  The
     same transition at dt = 0.05 lands on the same flux to the same
     6.7e-16, twenty times slower.
     """
@@ -1123,7 +1133,7 @@ class TestTwoGroupKineticsNullTransient:
         """``A x + s = 0`` at the component's own two-group equilibrium.
 
         The same test as in one group, on the same builder at ``G = 2``:
-        it is what says the generalised generator has the in-scatter, the
+        it is what says the generalized generator has the in-scatter, the
         two velocities and the fast-only source in the right places.
         """
         constants = two_group_constants(absorption)
@@ -1138,7 +1148,7 @@ class TestTwoGroupKineticsNullTransient:
             computed=float(np.abs(residual + forcing).max()
                            / np.abs(forcing).max()),
             tolerance=1e-12, absolute=True,
-            note="The generalised builder at two groups, against the "
+            note="The generalized builder at two groups, against the "
                  "state the component committed to."
                  if absorption == 0.14 else "",
         ))
@@ -1174,7 +1184,7 @@ class TestTwoGroupKineticsBetweenSteadyStates:
 
     At constant cross sections the coupled system is linear, so the whole
     path is ``x(t) = e^{At}(x_0 + A^{-1}s) - A^{-1}s`` with ``A`` the
-    generalised generator at ``G = 2``.  Both ends are the 2x2 closed
+    generalized generator at ``G = 2``.  Both ends are the 2x2 closed
     form, the start state is built from it, and the exact solution covers
     everything between -- so the envelope checks are joined by a pointwise
     comparison over eight decades of elapsed time.

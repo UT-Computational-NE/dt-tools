@@ -28,7 +28,7 @@ from dt_tools.core.resolve import ConvergenceError
 from tests.reference import Check
 from tests.reference.affine import GAIN_A, GAIN_B, loop_fixed_point
 from tests.reference.kinetics import BETA
-from tests.reference.marching import decay_rate
+from tests.reference.marching import decay_rate, rate_firing_steps
 from tests.reference.system import (
     THERMAL_POWER_REF,
     THERMAL_REFERENCE_TEMP,
@@ -38,10 +38,6 @@ from tests.reference.system import (
     thermal_steady_power,
     two_leg_twin,
 )
-# A plain module import, not ``from ... import TestRateDeadlinesAreExact...``:
-# pytest collects test classes from a module's own globals, so importing the
-# class by name here would make it run a second time, as part of this file.
-from tests import test_verification
 
 
 class TestAndersonInsideATwin:
@@ -273,9 +269,7 @@ class TestMultirateFixedPoint:
                 fired.append(step)
 
         expected = (
-            test_verification.TestRateDeadlinesAreExactArithmetic.run_steps(
-                interval, dt, steps
-            )
+            rate_firing_steps(interval, dt, steps)
         )
         verify(Check.holds(
             key="system/multirate/firing_steps",
@@ -349,13 +343,13 @@ class TestThermalFeedbackLoopSteadyState:
 class TestThermalFeedbackLoopSmallSignal:
     """A small reactivity step, and what linearity requires of the response.
 
-    Full linearisation of the coupled kinetics/thermal generator is not
+    Full linearization of the coupled kinetics/thermal generator is not
     attempted here; instead the minimum the task calls for when it is not:
     the response to a small +delta and a small -delta external reactivity,
     from the same steady state, must be antisymmetric to second order, and
     the two must settle at the same rate.  Both follow from expanding the
     coupled steady-state map to first order in delta and are false for a
-    generic nonlinear one, so this is a genuine check of linear behaviour
+    generic nonlinear one, so this is a genuine check of linear behavior
     at small signal, not an identity.
     """
 
