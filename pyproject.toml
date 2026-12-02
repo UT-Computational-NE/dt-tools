@@ -26,7 +26,11 @@ classifiers = [
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
-    "pylint>=3.0",
+    # Capped below 4.1, which starts reporting abstract-method on the
+    # CrossSection and ChainBatemanComponent mixins.  Both are abstract by
+    # design; lift the cap once they carry documented local disables.
+    "pylint>=3.0,<4.1",
+    "dt_tools[net]"
 ]
 viz = [
     "networkx>=3.0",
@@ -34,6 +38,9 @@ viz = [
 ]
 physics = [
     "numpy>=1.24",
+    # Only InversePointKinetics(between_samples="constant_reactivity"),
+    # which imports it when built.
+    "scipy>=1.10",
 ]
 hdf5 = [
     "numpy>=1.24",
@@ -44,6 +51,11 @@ hdf5 = [
 xs = [
     "numpy>=1.24",
     "xs_tools @ git+https://github.com/veracity-nuclear/xs_tools",
+]
+net = [
+    "msgpack>=1.0",
+    "pyzmq>=25.0",
+    "numpy>=1.24",
 ]
 
 [tool.setuptools.packages.find]
@@ -64,10 +76,13 @@ ignore-paths = ["examples", "build"]
 [tool.pylint."messages control"]
 # Each of these is a deliberate choice in this codebase, not a backlog.
 disable = [
-    # Three lazy imports are load-bearing. twin -> visualize and
-    # visualize -> twin would be circular at module level, and matplotlib
+    # Four lazy imports are load-bearing. twin -> visualize and
+    # visualize -> twin would be circular at module level, matplotlib
     # and networkx are imported inside plot_graph so that the viz extra
-    # stays genuinely optional. Hoisting any of them breaks something.
+    # stays genuinely optional, and scipy is imported only by
+    # InversePointKinetics(between_samples="constant_reactivity") so that
+    # import dt_tools.components stays light. Hoisting any of them breaks
+    # something.
     "import-outside-toplevel",
     # dt_tools.__all__ and dt_tools.core.__all__ are identical on purpose,
     # and a test asserts they stay that way.

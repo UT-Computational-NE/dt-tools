@@ -10,6 +10,7 @@ venv/
 .pytest_cache/
 .coverage
 htmlcov/
+.DS_Store
 
 # Generated verification report: the source of truth is verification/*.py
 # and the checks the test suites record.

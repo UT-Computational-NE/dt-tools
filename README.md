@@ -38,7 +38,8 @@ without becoming mandatory:
 
 ```bash
 pip install -e ".[viz]"    # networkx + matplotlib, for plot_graph
-pip install -e ".[dev]"    # pytest, coverage, pylint
+pip install -e ".[net]"    # msgpack, pyzmq, numpy, for the network streams
+pip install -e ".[dev]"    # pytest, coverage, pylint, and the network extras
 ```
 
 ## The three pieces
@@ -452,10 +453,7 @@ step through by the half hour, once, in the site's own format:
 python -m dt_tools.io.average_csv --start 01/01/2026 --end 09/19/2026 --interval 30m
 ```
 
-The CSV source and the plain reporters need only the standard library. The
-socket classes are deliberate placeholders: the wire format is not decided,
-and it determines the dependency as well as the framing.
-
+The CSV source and the plain reporters need only the standard library. 
 `Hdf5Reporter` archives a run as one group per step, so an interrupted run
 leaves every completed step readable and a key may change shape between steps:
 
@@ -484,6 +482,70 @@ archive.
 
 The trade is on reading — one key's time series means walking every group,
 which `read_series(path, key)` does. It needs `pip install dt_tools[hdf5]`.
+
+### Over the network
+
+A twin can be fed by, and publish to, programs running elsewhere: a console,
+a data acquisition system, a dashboard, another twin. Two transports carry the
+same message:
+
+```python
+from dt_tools.io import SocketSource, ZmqReporter, run
+
+with SocketSource("console.local", 6000, timeout=5.0) as src:
+    run(twin, src, ZmqReporter(port=5555, keys=["power", "fuel_temp"]))
+```
+
+| | TCP: `SocketSource`, `SocketReporter` | ZeroMQ: `ZmqSource`, `ZmqReporter` |
+|---|---|---|
+| Shape | one connection per consumer | publish/subscribe, with topics |
+| A consumer that falls behind | disconnected once its queue fills | loses messages past `hwm` |
+| A sender that restarts | ends the run | reconnected transparently |
+| Requires | msgpack; numpy unless `arrays=False` | msgpack, pyzmq; numpy unless `arrays=False` |
+
+TCP suits a fixed pair of programs that should see every step. ZeroMQ suits a
+feed several readers watch, or a sender that comes and goes.
+
+**The message is the interface, not the class.** Each message is a MessagePack
+map:
+
+```
+{"v": 1, "seq": <int>, "timestamp_ns": <int>, "data": {<str>: <value>}}
+```
+
+`data` is the step: string keys to null, bool, int, float, str, or lists of
+these. `timestamp_ns` is the send time, which a source's `max_age` checks
+against its own clock. `seq` counts published steps, so a gap marks a lost one,
+and a sender may omit it. `v` lets the format change without an old reader
+misreading a new message, and fields a reader does not know are ignored. A
+sender in C or LabVIEW therefore needs a MessagePack library and nothing from
+`dt_tools`, and a reporter's output is read the same way. Over ZeroMQ a message
+is `[payload]` or `[topic, payload]`; a source given a topic matches it
+exactly, not by ZeroMQ's prefix rule.
+
+**Arrays arrive as arrays.** MessagePack has no array type, so a numpy array
+is sent as a nested list, without its dtype. A source turns a list of numbers
+back into a numpy array before the twin sees it; otherwise `flux * 2` would
+repeat the list instead of doubling it. A list that is not purely numeric
+(strings, None, maps) is left as it is. Pass `arrays=False` to receive lists,
+which also removes the need for numpy. Converting an array costs a Python
+object per element, so reduce a large field with `Translated` before it
+reaches a network reporter.
+
+**Delivery is best effort; encoding is not.** A consumer that disconnects or
+falls behind is dropped, and the twin carries on: a run should not stop
+because someone closed a dashboard. A value the format cannot carry, such as a
+complex number, raises `TypeError` from `report`, because it fails on every
+step until the twin changes, and a reporter that skipped it silently would
+publish nothing while appearing to work. `Reporters` still hands the step to
+every other reporter before the error propagates. On the receiving side, a
+malformed message raises `ValueError`, and a sample older than `max_age`
+raises `StaleSampleError`.
+
+**A live source can carry events.** Both sources implement `poll`, so either
+can serve as the event stream of `Joined` without a quiet sender stalling the
+twin. Leave `drain` off for an event stream: it keeps only the newest message
+and discards the rest.
 
 ## Checkpoints
 

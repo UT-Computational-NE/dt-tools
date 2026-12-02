@@ -7,6 +7,9 @@ state. All three are group-count agnostic, so the same tests validate one,
 six and eight groups.
 """
 
+import math
+import re
+
 import numpy as np
 import pytest
 
@@ -22,6 +25,10 @@ from dt_tools.components.parameters import Function, Interpolated
 
 BETA = 0.0070
 GEN_TIME = 4.6e-5
+
+#: The dt an :class:`UnresolvedStepError` advises, and the e-folds it reports.
+ADVICE = re.compile(r"Take dt <= (\S+) s")
+EFOLDS = re.compile(r"e-folds it (\S+) times")
 
 #: Synthetic eight-group data. **Not** nuclear data -- it is the six-group
 #: set with its two largest groups split, which is enough to prove the solver
@@ -54,7 +61,7 @@ def inhour_rate(data, reactivity, beta_eff=BETA, generation_time=GEN_TIME):
 
     ``rho = w*Lambda + sum(beta_i * w / (w + lambda_i))``, which is the
     asymptotic exponential rate for a constant reactivity. Bisected rather
-    than solved with scipy, which is not a dependency.
+    than solved with scipy, which point kinetics does not need.
     """
     fractions, decay = data.fractions, data.decay_constants
 
@@ -433,6 +440,72 @@ class TestStepLimit:
         component.finalize_step(ctx)  # converged within the limit: commits
         assert component.power > 1.0
 
+    def test_following_the_advice_commits(self) -> None:
+        """The dt the message advises is one the limit accepts.
+
+        $0.6121 at 10 s was advised 2.96 s, which was refused again.
+        """
+        for dollars in [0.6121, *np.linspace(0.6, 3.0, 200)]:
+            reactivity = dollars * BETA
+            component = PointKinetics(parameters()).initialise(power=1.0)
+            with pytest.raises(UnresolvedStepError) as info:
+                component.finalize_step({"rho_total": reactivity, "dt": 10.0})
+            advised = float(ADVICE.search(str(info.value)).group(1))
+            component.finalize_step({"rho_total": reactivity, "dt": advised})
+
+    def test_advice_a_hair_under_a_round_dt_commits(self) -> None:
+        """A limit an ulp below ``growth * dt`` for a three-figure dt: the
+        quotient can round back up onto that dt, which the limit refuses."""
+        reactivity = 2.0 * BETA
+        _, rate = parameters().evaluate({}).propagate(
+            reactivity, np.ones(7), 1.0
+        )
+        for figures in range(100, 1000):
+            limit = math.nextafter(rate * figures * 1e-4, 0.0)
+            component = PointKinetics(
+                parameters(), step_limit=limit
+            ).initialise(power=1.0)
+            with pytest.raises(UnresolvedStepError) as info:
+                component.finalize_step({"rho_total": reactivity, "dt": 1.0})
+            advised = float(ADVICE.search(str(info.value)).group(1))
+            component.finalize_step({"rho_total": reactivity, "dt": advised})
+
+    def test_the_printed_efolds_exceed_the_limit(self) -> None:
+        """A step just past the limit does not read as "1 times ... past 1"."""
+        component = PointKinetics(parameters()).initialise(power=1.0)
+        reactivity = 2.0 * BETA
+        rate = inhour_rate(U235_THERMAL_6GROUP, reactivity)
+        dt = (1.0 + 1e-7) / rate
+        with pytest.raises(UnresolvedStepError) as info:
+            component.finalize_step({"rho_total": reactivity, "dt": dt})
+        assert float(EFOLDS.search(str(info.value)).group(1)) > 1.0
+
+    def test_an_overflow_past_the_limit_advises_a_dt(self) -> None:
+        """$3 at 100 s is 36,520 e-folds: the limit is what to point at."""
+        component = PointKinetics(parameters()).initialise(power=1.0)
+        with pytest.raises(UnresolvedStepError, match="Take dt <=") as info:
+            component.execute({"rho_total": 3.0 * BETA, "dt": 100.0})
+        assert info.value.step_limit == pytest.approx(1.0)
+
+    def test_an_overflow_within_the_limit_says_overflowed(self) -> None:
+        """$3 at 3 s is about 910 e-folds: inside a limit of 1000, but
+        past what a float holds, so a smaller dt is the only advice."""
+        component = PointKinetics(
+            parameters(), step_limit=1000.0
+        ).initialise(power=1.0)
+        with pytest.raises(UnresolvedStepError, match="overflowed") as info:
+            component.execute({"rho_total": 3.0 * BETA, "dt": 3.0})
+        assert info.value.step_limit is None
+
+    def test_a_zero_state_does_not_overflow(self) -> None:
+        """No power and no source stays at zero, however fast the mode."""
+        component = PointKinetics(
+            parameters(source=0.0), step_limit=None
+        ).initialise(power=0.0)
+        march(component, 3.0 * BETA, 100.0, 1)
+        assert component.power == 0.0
+        assert np.all(component.state == 0.0)
+
     @pytest.mark.parametrize("limit", [0.0, -1.0])
     def test_the_limit_must_be_positive(self, limit: float) -> None:
         """A limit of zero would refuse every growing step."""
@@ -461,6 +534,62 @@ class TestComponent:
         ctx = {"rho_total": 0.0, "dt": 0.01}
         component.execute(ctx)
         assert ctx["precursors"].size == 8
+
+    def test_commit_reuses_the_converged_sweep(self, monkeypatch) -> None:
+        """finalize_step at the last sweep's inputs does not solve again,
+        and any change to those inputs does."""
+        component = PointKinetics(parameters()).initialise(power=1.0)
+        evaluated = type(parameters().evaluate({}))
+        solves = []
+        solve = evaluated.propagate
+        monkeypatch.setattr(
+            evaluated,
+            "propagate",
+            lambda *args: solves.append(args) or solve(*args),
+        )
+        ctx = {"rho_total": 0.5 * BETA, "dt": 0.01}
+        component.execute(ctx)
+        component.finalize_step(ctx)
+        assert len(solves) == 1
+        component.execute(ctx)  # same inputs, but a new committed state
+        ctx["dt"] = 0.02
+        component.execute(ctx)
+        assert len(solves) == 3
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            ("beta_eff", lambda t: 0.0073 - 1e-6 * t),
+            ("generation_time", lambda t: GEN_TIME * (1.0 + 0.01 * (t - 300.0))),
+            ("source", lambda t: 1.0 + 0.1 * (t - 300.0)),
+            (
+                "fractions",
+                lambda t: U235_THERMAL_6GROUP.fractions
+                * np.r_[1.0 + 0.1 * (t - 300.0), np.ones(5)],
+            ),
+            (
+                "decay_constants",
+                lambda t: U235_THERMAL_6GROUP.decay_constants
+                * (1.0 + 0.01 * (t - 300.0)),
+            ),
+        ],
+    )
+    def test_a_parameter_that_moves_is_solved_again(self, field, value) -> None:
+        """A commit whose parameters moved since the last sweep, with the
+        same reactivity, dt and state, gives what a fresh commit gives."""
+        function = Function(lambda ctx: value(ctx["T"]), {"T"})
+
+        def component():
+            return PointKinetics(
+                parameters(**{field: function})
+            ).initialise(power=1.0, ctx={"T": 300.0})
+
+        swept = component()
+        swept.execute({"rho_total": 0.002, "dt": 0.1, "T": 300.0})
+        swept.finalize_step({"rho_total": 0.002, "dt": 0.1, "T": 310.0})
+        fresh = component()
+        fresh.finalize_step({"rho_total": 0.002, "dt": 0.1, "T": 310.0})
+        np.testing.assert_array_equal(swept.state, fresh.state)
 
     def test_keys_are_configurable(self) -> None:
         """So two kinetics models can coexist."""
