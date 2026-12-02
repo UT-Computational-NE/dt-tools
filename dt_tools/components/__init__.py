@@ -23,9 +23,11 @@ from dt_tools.components.control import (
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     DelayedNeutronData,
+    InversePointKinetics,
     KineticsParameters,
     PointKinetics,
     PromptCriticalError,
+    UnresolvedStepError,
 )
 from dt_tools.components.multigroup import (
     MultigroupBalance,
@@ -86,6 +88,7 @@ __all__ = [
     "Function",
     "Gap",
     "Interpolated",
+    "InversePointKinetics",
     "KineticsParameters",
     "Layer",
     "Material",
@@ -108,6 +111,7 @@ __all__ = [
     "ThermalConvergenceError",
     "Transition",
     "U235_THERMAL_6GROUP",
+    "UnresolvedStepError",
     "as_cross_section",
     "as_parameter",
     "in_dollars",

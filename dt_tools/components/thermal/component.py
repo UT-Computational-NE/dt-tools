@@ -154,6 +154,8 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
             fuel temperature to report.
     """
 
+    state_attrs = ("_temperature",)
+
     def __init__(  # pylint: disable=too-many-arguments
         self,
         pin: FuelPin,
@@ -363,6 +365,11 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         self._cache_key = None
         self._cache = None
         return self
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Put back a saved profile, through :meth:`set_profile`."""
+        super().load_state_dict(state)
+        self.set_profile(self._temperature)
 
     def set_profile(self, temperature: Sequence[float]) -> "FuelTemperature":
         """Replace the committed profile, for a restart.

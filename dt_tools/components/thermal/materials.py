@@ -3,14 +3,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from dt_tools.components.thermal.properties import (
     Function,
     PropertyLike,
     as_property,
 )
+from dt_tools.core.checkpoint import Checkpointable
 
 __all__ = ["Gap", "Layer", "Material"]
+
+
+class _Scaled(Checkpointable):  # pylint: disable=too-few-public-methods
+    """A property times a constant, as a callable a checkpoint can store."""
+
+    def __init__(self, factor: float, prop: PropertyLike) -> None:
+        self.factor = float(factor)
+        self.prop = as_property(prop)
+
+    def __call__(self, temperature: Any) -> Any:
+        """The scaled value at *temperature*."""
+        return self.factor * self.prop(temperature)
+
+    def __repr__(self) -> str:
+        """Return a string representation."""
+        return f"{self.factor:g} * {self.prop!r}"
 
 
 @dataclass
@@ -75,11 +93,10 @@ class Material:
         """
         if density <= 0:
             raise ValueError(f"{name!r}: density must be > 0, got {density}")
-        cp = as_property(specific_heat)
         return cls(
             name=name,
             conductivity=conductivity,
-            heat_capacity=Function(lambda t, cp=cp: density * cp(t)),
+            heat_capacity=Function(_Scaled(density, specific_heat)),
         )
 
 

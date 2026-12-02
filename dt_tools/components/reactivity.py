@@ -59,6 +59,7 @@ from dt_tools.components.parameters import (
     ParameterLike,
     as_parameter,
 )
+from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.core.component import Component
 
 try:
@@ -133,7 +134,7 @@ def in_dollars(worth: ParameterLike, beta_eff: ParameterLike) -> Parameter:
     return _Dollars(worth, beta_eff)
 
 
-class ControlRod:
+class ControlRod(Checkpointable):
     """One control rod: a name and an integral worth curve.
 
     Deliberately thin.  The curve is an ordinary

@@ -15,6 +15,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from typing import Union
 
+from dt_tools.core.checkpoint import Checkpointable
+
 try:
     import numpy as np
 except ImportError as exc:  # pragma: no cover - exercised by install shape
@@ -35,7 +37,7 @@ __all__ = [
 
 
 # A callable protocol: __call__ is the entire interface, by design.
-class Property(ABC):  # pylint: disable=too-few-public-methods
+class Property(Checkpointable, ABC):  # pylint: disable=too-few-public-methods
     """A material property evaluated at a temperature.
 
     Implementations must accept an array of temperatures and return an array

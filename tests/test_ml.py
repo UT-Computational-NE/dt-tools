@@ -11,7 +11,12 @@ import numpy as np
 import pytest
 
 from dt_tools import Component, Twin
-from dt_tools.components.ml import PredictionComponent, mltools_predict
+from dt_tools.components import ReactivityFeedback
+from dt_tools.components.ml import (
+    PredictionComponent,
+    PredictionParameter,
+    mltools_predict,
+)
 
 
 class StubStrategy:
@@ -273,6 +278,69 @@ class TestTwinIntegration:
         second = component(StubStrategy(inputs=("a",), outputs=("y",)), name="second")
         with pytest.raises(CollisionError):
             Twin().add_all([first, second]).validate({"a": 1.0})
+
+
+class TestPredictionParameter:
+    """One predicted feature, as a parameter a component evaluates."""
+
+    def test_depends_on_is_the_strategys_inputs(self) -> None:
+        """Nothing restated: the parameter reads what the model reads."""
+        strategy = StubStrategy(inputs=("rod_TR", "rod_RR"), outputs=("beta",))
+        parameter = PredictionParameter(strategy, "beta", predict=strategy)
+        assert parameter.depends_on == frozenset({"rod_TR", "rod_RR"})
+
+    def test_evaluates_to_the_feature_as_a_float(self) -> None:
+        """A size-1 prediction comes back as a number."""
+        strategy = StubStrategy()
+        value = PredictionParameter(strategy, "y", predict=strategy)(
+            {"a": 2.0, "b": 3.0})
+        assert isinstance(value, float) and value == pytest.approx(5.0)
+
+    def test_picks_one_feature_of_several(self) -> None:
+        """A model predicting two quantities gives either as a parameter."""
+        strategy = StubStrategy(outputs=("y", "z"),
+                                fn=lambda v: {"y": v["a"], "z": v["b"]})
+        parameter = PredictionParameter(strategy, "z", predict=strategy)
+        assert parameter({"a": 2.0, "b": 3.0}) == pytest.approx(3.0)
+
+    def test_predicts_again_only_when_an_input_changes(self) -> None:
+        """Parked inputs are one prediction, however often it is asked."""
+        strategy = StubStrategy()
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        for _ in range(5):
+            parameter({"a": 2.0, "b": 3.0, "unrelated": 1.0})
+        parameter({"a": 2.0, "b": 4.0})
+        assert strategy.calls == 2
+
+    def test_a_feature_the_model_does_not_predict_is_refused(self) -> None:
+        """Named at construction, not at the first evaluation."""
+        strategy = StubStrategy()
+        with pytest.raises(ValueError, match="'w'"):
+            PredictionParameter(strategy, "w", predict=strategy)
+
+    def test_an_untrained_strategy_is_refused(self) -> None:
+        """As for the component."""
+        with pytest.raises(ValueError, match="not trained"):
+            PredictionParameter(StubStrategy(trained=False), "y")
+
+    def test_its_inputs_reach_the_owning_components_requires(self) -> None:
+        """A feedback coefficient from a surface: the component requires the
+        surface's inputs, and the resolver checks them."""
+        strategy = StubStrategy(inputs=("fuel_temp",), outputs=("alpha",),
+                                fn=lambda v: -1.0e-5 * v["fuel_temp"] / 300.0)
+        feedback = ReactivityFeedback(
+            value_key="fuel_temp",
+            coefficient=PredictionParameter(strategy, "alpha", predict=strategy),
+            reactivity_key="rho_temp")
+        assert "fuel_temp" in feedback.requires
+        ctx = Twin().add(feedback).run({"fuel_temp": 600.0})
+        assert ctx["rho_temp"] == pytest.approx(-2.0e-5 * 600.0, rel=1e-6)
+
+    def test_repr_names_the_wiring(self) -> None:
+        """Strategy type, feature and inputs."""
+        strategy = StubStrategy(inputs=("x",), outputs=("y",))
+        text = repr(PredictionParameter(strategy, "y", predict=strategy))
+        assert "StubStrategy" in text and "'y'" in text and "['x']" in text
 
 
 class TestFloat32Precision:

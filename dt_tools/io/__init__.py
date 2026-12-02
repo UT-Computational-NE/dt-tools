@@ -27,8 +27,8 @@ several times per step.
 ==========================  ==============================================
 
 Everything here is standard library only.
-:class:`~dt_tools.io.hdf5.Hdf5Reporter` needs ``h5py`` and is imported from
-its own module.
+:class:`~dt_tools.io.hdf5.Hdf5Reporter` and :mod:`dt_tools.io.checkpoint`
+need ``h5py`` and are imported from their own modules.
 
 Example:
     >>> from dt_tools.io import CsvSource, MemoryReporter, run
@@ -51,6 +51,7 @@ from dt_tools.io.reporters import (
     SeriesSpec,
     SocketReporter,
     Translated,
+    ZmqReporter,
 )
 from dt_tools.io.chained_csv import ChainedCsvSource
 from dt_tools.io.comparison import Agreement, ComparisonReporter, PairSpec
@@ -64,6 +65,8 @@ from dt_tools.io.sources import (
     SocketSource,
     Source,
     as_seconds,
+    ZmqSource,
+    StaleSampleError,
 )
 
 __all__ = [
@@ -94,4 +97,7 @@ __all__ = [
     "as_seconds",
     "pipe",
     "run",
+    "ZmqReporter",
+    "ZmqSource",
+    "StaleSampleError",
 ]
