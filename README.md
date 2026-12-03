@@ -483,6 +483,46 @@ archive.
 The trade is on reading — one key's time series means walking every group,
 which `read_series(path, key)` does. It needs `pip install dt_tools[hdf5]`.
 
+`ComparisonReporter` scores the twin against the plant as the run goes, and
+prints the score at close. The source's row is in the context beside the
+prediction, so a pair is two keys — or a key and a number, `("rho_total", 0.0)`,
+for a residual that should vanish:
+
+```python
+score = ComparisonReporter(
+    [PairSpec("power", "LinPower"),
+     PairSpec("fuel_temp", "FuelTemp1", label="fuel temp", units="C",
+              predicted_transform=lambda k: k - 273.15)],
+    gates={"all": None, "at power": lambda s: s["LinPower"] > 1e5},
+    settle=600.0,              # unscored for ten minutes after reaching power
+    path="agreement.csv",
+)
+run(twin, source, [archive, score])
+```
+
+```
+Twin against measurement   2,880 steps, 48.00 h
+  at power: scored once held 10.0 min
+
+power   power vs LinPower
+  gate          n     time    bias    std    MAE   RMSE  max|e|  NRMSE        r
+  all       2,880  48.00 h   +3277   7547   6523   8228   27928  2.45%   0.9999
+  at power    940  15.67 h  +10083   5857  10266  11660   27928  1.17%  -0.0257
+
+fuel temp [C]   fuel_temp vs FuelTemp1
+  gate          n     time    bias    std    MAE   RMSE  max|e|  NRMSE        r
+  all       2,879  47.98 h  -2.980  2.213  3.164  3.712   10.73  2.34%   0.9999
+  at power    940  15.67 h  -2.980  2.224  3.158  3.718   10.73  0.87%   0.0121
+  skipped, a value missing or not finite: all 1
+```
+
+The statistics are running sums, so memory does not grow with the run; there
+is no median. `r` measures how the two move together, and means little where
+the plant holds steady, as it does at power here. `group_by` scores every gate per day or per experiment as
+well, and `lag=1` scores each measurement against the prediction a step
+before it, for a twin stepping a recording rather than windows.
+`score.agreement("fuel temp", "at power").rmse` reads one number back.
+
 ### Over the network
 
 A twin can be fed by, and publish to, programs running elsewhere: a console,
