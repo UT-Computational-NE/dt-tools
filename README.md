@@ -686,6 +686,8 @@ CI runs the suite on Python 3.11, 3.12 and 3.13, lints, verifies the core
 still imports with no extras installed, runs every example, and builds the
 package.
 
+The coding standards are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 Copyright 2026 The University of Texas at Austin.
