@@ -1204,6 +1204,10 @@ class TestHoldLastGood:
         with pytest.raises(ValueError, match=match):
             HoldLastGood("power", **kwargs)
 
+
+class TestHoldLastGoodLifecycle:
+    """When a hold advances: only a committed step, in either role."""
+
     @pytest.mark.parametrize("sample", [None, 51.0], ids=["bad", "good"])
     def test_estimate_does_not_advance_the_filter(self, sample) -> None:
         """The Filter contract: the same answer on every sweep."""
