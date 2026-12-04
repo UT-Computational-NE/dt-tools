@@ -145,6 +145,7 @@ class TestPairs:
             ([], ValueError),
             ([("power", "a"), ("power", "b")], ValueError),
             ([("power",)], TypeError),
+            ([("power", "a", "b")], TypeError),
             (["power"], TypeError),
             ([(5, "b")], TypeError),
         ],
@@ -219,6 +220,18 @@ class TestSkipped:
         result = score.agreement("power")
         assert (result.n, result.skipped) == (2, 1)
         assert result.max_abs == 0.0
+
+    @pytest.mark.parametrize("bad", [float("nan"), None, "OFFLINE"])
+    @pytest.mark.parametrize("side", ["fuel_temp", "tc"])
+    def test_a_transform_is_handed_numbers_only(self, side, bad) -> None:
+        """A value to be skipped never reaches it, on either side."""
+        pair = PairSpec("fuel_temp", "tc", units="C",
+                        predicted_transform=lambda k: k - 273.15,
+                        measured_transform=lambda k: k - 273.15)
+        step = {"fuel_temp": 573.15, "tc": 573.15, "dt": 1.0}
+        score = _feed(_score([pair]), [step, {**step, side: bad}])
+        result = score.agreement("fuel_temp")
+        assert (result.n, result.skipped) == (1, 1)
 
     def test_a_key_missing_after_the_first_step(self) -> None:
         """A dropped sample, not a misspelling."""
@@ -484,6 +497,18 @@ class TestGroups:
         assert rows[2].split()[0] == "total"
         assert rows[2].index("total") == rows[1].index("day")
 
+    def test_the_group_column_is_left_justified(self) -> None:
+        """A label column, like the gate, not a number column."""
+        score = _feed(
+            _score(group_by=lambda s: s["run"]),
+            _steps([1.0] * 2, [1.0] * 2, run=["a", "bb"]),
+        )
+        lines = score.summary().splitlines()
+        head = next(line for line in lines if line.split()[:1] == ["gate"])
+        column = head.index("group")
+        rows = [line[column:column + 5] for line in lines[-3:]]
+        assert rows == ["a    ", "bb   ", "total"]
+
 
 class TestLag:
     """A prediction scored against a later step's measurement."""
@@ -586,6 +611,12 @@ class TestPrintout:
         lines = score.summary().splitlines()
         assert "power   power vs measured" in lines
         assert "rho   rho vs 0.5" in lines
+
+    def test_a_reference_prints_in_short_form(self) -> None:
+        """Zero as 0, not 0.0."""
+        score = _feed(_score([("rho_total", 0.0)]),
+                      [{"rho_total": 1e-3, "dt": 1.0}])
+        assert "rho_total   rho_total vs 0" in score.summary().splitlines()
 
     def test_a_column_of_zeros_has_no_decimals(self) -> None:
         """Perfect agreement prints as 0, not in exponent form."""
