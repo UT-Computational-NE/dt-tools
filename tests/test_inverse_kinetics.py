@@ -485,6 +485,11 @@ class TestContract:
         with pytest.raises(ValueError, match="needs 7"):
             component.set_state([1.0, 2.0])
 
+    def test_length_is_checked_before_power(self) -> None:
+        """A short state with a bad power is reported as short."""
+        with pytest.raises(ValueError, match="needs 7"):
+            InversePointKinetics(parameters()).set_state([0.0, 1.0])
+
     def test_an_unknown_mode_is_rejected(self) -> None:
         """Only the two named assumptions exist."""
         with pytest.raises(ValueError, match=r"^ipk: between_samples must"):
@@ -515,3 +520,27 @@ class TestContract:
         ctx = {"dt": 1.0, "power": 1.0}
         component.execute(ctx)
         assert ctx["rho_measured"] == pytest.approx(0.0, abs=1e-15)
+
+
+@pytest.mark.parametrize("cls", [PointKinetics, InversePointKinetics])
+class TestSharedState:
+    """The state layout both directions keep: power, then the precursors."""
+
+    def test_a_wrong_length_says_what_it_needs(self, cls) -> None:
+        """The same message from either class."""
+        with pytest.raises(ValueError) as caught:
+            cls(parameters()).set_state([1.0, 2.0])
+        assert str(caught.value) == (
+            "state has 2 entries but this model has 6 groups, so it needs 7 "
+            "(power plus one per group)"
+        )
+
+    def test_a_checkpoint_saves_only_the_state(self, cls) -> None:
+        """One key, and a fresh component loads it back exactly."""
+        values = [50.0] + [float(k) for k in range(1, 7)]
+        saved = cls(parameters()).set_state(values).state_dict()
+        assert set(saved) == {"state"}
+
+        restored = cls(parameters())
+        restored.load_state_dict(saved)
+        assert restored.state.tolist() == values
