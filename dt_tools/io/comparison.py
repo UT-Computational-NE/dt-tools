@@ -22,7 +22,7 @@ import sys
 from collections import deque
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import asdict, dataclass, fields
-from numbers import Real
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any, TextIO, Union
 
@@ -477,7 +477,7 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
     Raises:
         TypeError: If a pair is malformed, a condition or *group_by* is
             not callable, a *settle* is not a number, or *lag* is not an
-            int.
+            integer.
         ValueError: If there are no pairs or no gates, two pairs share a
             name, a *settle* is negative or not finite, *lag* is negative,
             *settle* names a gate with no condition, or *path* is neither
@@ -519,7 +519,7 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
             raise TypeError(
                 f"group_by must be callable, got {type(group_by).__name__}"
             )
-        if not isinstance(lag, int) or isinstance(lag, bool):
+        if not isinstance(lag, Integral) or isinstance(lag, bool):
             raise TypeError(
                 f"lag is a whole number of steps, got {type(lag).__name__}"
             )
@@ -534,7 +534,7 @@ class ComparisonReporter(Reporter):  # pylint: disable=too-many-instance-attribu
         self._gates = [_Gate(name, when, times[name], len(self.pairs))
                        for name, when in gates.items()]
         self.group_by = group_by
-        self.lag = lag
+        self.lag = int(lag)
         self.path = None if path is None else Path(path)
         self.title = title
         self.dt_key = dt_key

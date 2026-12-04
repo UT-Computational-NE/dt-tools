@@ -527,6 +527,30 @@ class TestLag:
         with pytest.raises(TypeError, match="lag"):
             _score(lag=lag)
 
+    def test_a_numpy_integer_lag(self) -> None:
+        """Scored as the same lag, such as one found by np.argmax."""
+        np = pytest.importorskip("numpy")
+        measured = [float(k * k) for k in range(10)]
+        steps = _steps(measured[1:] + [100.0], measured)
+
+        score = _feed(_score(lag=np.int64(1)), steps)
+
+        assert score.agreement("power") == _feed(
+            _score(lag=1), steps
+        ).agreement("power")
+        assert score.summary().splitlines()[0].endswith(", lag 1 step")
+
+    def test_a_numpy_integer_lag_is_kept_as_an_int(self) -> None:
+        """So results and the files written from them see a plain int."""
+        np = pytest.importorskip("numpy")
+        assert type(_score(lag=np.int64(1)).lag) is int
+
+    def test_a_negative_numpy_integer_lag_is_refused(self) -> None:
+        """As a negative int is."""
+        np = pytest.importorskip("numpy")
+        with pytest.raises(ValueError, match="lag"):
+            _score(lag=np.int64(-1))
+
     def test_the_summary_says_so(self) -> None:
         """On the title line."""
         assert "lag 2 steps" in _score(lag=2).summary().splitlines()[0]
