@@ -157,25 +157,27 @@ class TestRestart:
     @pytest.mark.parametrize("load", ["rebuild", "restore"])
     def test_a_hold_restarts_partway_through_a_gap(self, tmp_path, load):
         """The next bad sample is held as if the run had not stopped."""
-        def twin():
+        def make_twin():
+            """A twin that does nothing but hold power."""
             return Twin().add_filter(HoldLastGood("power", above=0.0))
 
-        def held(twin_, samples):
+        def held(twin, samples):
+            """The power and its held count at each step."""
             return [
                 (ctx["power"], ctx["power_held"])
-                for ctx in (twin_.step({"power": p}) for p in samples)
+                for ctx in (twin.step({"power": p}) for p in samples)
             ]
 
         samples = [50.0, 51.0, None, "", float("nan"), 0.0, 52.0]
-        expected = held(twin(), samples)
+        expected = held(make_twin(), samples)
 
-        original = twin()
+        original = make_twin()
         held(original, samples[:4])
         save_checkpoint(original, tmp_path / "gap.h5")
         if load == "rebuild":
             restarted = load_checkpoint(tmp_path / "gap.h5")
         else:
-            restarted = restore_checkpoint(twin(), tmp_path / "gap.h5")
+            restarted = restore_checkpoint(make_twin(), tmp_path / "gap.h5")
         assert held(restarted, samples[4:]) == expected[4:]
         assert expected[4:] == [(51.0, 3), (51.0, 4), (52.0, 0)]
 

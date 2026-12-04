@@ -1,10 +1,11 @@
 """Signal conditioning at the two ends of a step.
 
 A measured rod position is noisy; so is a power reconstructed by a reduced
-order model.  A filter smooths such a signal **in place** -- it reads a
-context key and writes the same key back, so nothing downstream has to know
-whether a value was filtered, and the context never carries a ``power`` beside
-a ``power_raw``.
+order model; and a measured power sometimes arrives missing.  A filter
+conditions such a signal **in place** -- smoothing it, or holding it over a
+gap -- by reading a context key and writing the same key back, so nothing
+downstream has to know whether a value was filtered, and the context never
+carries a ``power`` beside a ``power_raw``.
 
 A :class:`Filter` is deliberately **not** a
 :class:`~dt_tools.core.component.Component`.  It declares no ``requires`` and
@@ -229,14 +230,15 @@ class GapError(FilterError):
         self.max_held = max_held
         if held == 0:
             reason = (
-                f"the first sample of {key!r} is bad ({value!r}), so there "
-                "is no last good value to hold. Start the twin on a good "
-                "sample."
+                f"{key!r} has no last good value to hold: no step has "
+                f"committed a good sample yet, and this one is bad "
+                f"({value!r}). Start the twin on a good sample."
             )
         else:
+            samples = "sample" if max_held == 1 else "samples"
             reason = (
                 f"{key!r} has been bad for more than {max_held} consecutive "
-                f"samples (now {value!r}). Check the instrument, or raise "
+                f"{samples} (now {value!r}). Check the instrument, or raise "
                 "max_held if a gap that long is expected."
             )
         super().__init__(reason)
@@ -520,8 +522,9 @@ class HoldLastGood(Filter):
 
     A bad sample is a measured value that is missing, not finite, or outside
     the range the quantity can physically take: ``None`` (a MessagePack
-    ``null``), an empty or blank string (an empty CSV cell), NaN or ±inf, or
-    a number not strictly inside the bounds.  A good sample is passed on as
+    ``null``), an empty or blank string (an empty CSV cell), NaN or ±inf (or
+    an int too large for a float), or a number not strictly inside the
+    bounds.  A good sample is passed on as
     a ``float``.  A gap -- one or more consecutive bad samples -- is bridged
     by holding the last good value across it, and nothing else: no
     interpolation, no extrapolation.
@@ -558,8 +561,8 @@ class HoldLastGood(Filter):
             raises.  None for no limit.
 
     Raises:
-        ValueError: If *key* is empty, *max_held* is below 1, or *above* is
-            not below *below*.
+        ValueError: If *key* is empty, *max_held* is below 1, a bound is
+            NaN, or *above* is not below *below*.
         GapError: When conditioning, if the first sample the filter sees is
             bad, so there is nothing to hold, or a gap runs past
             *max_held*.
@@ -584,6 +587,12 @@ class HoldLastGood(Filter):
                 f"max_held must be at least 1, or None for no limit; got "
                 f"{max_held}"
             )
+        for name, bound in (("above", above), ("below", below)):
+            if bound is not None and math.isnan(bound):
+                raise ValueError(
+                    f"{name} is NaN, so it would bound nothing; pass a number, "
+                    "or None for no bound"
+                )
         if above is not None and below is not None and above >= below:
             raise ValueError(
                 f"above must be less than below, or every sample is bad; got "
@@ -618,9 +627,14 @@ class HoldLastGood(Filter):
                 f"{type(self).__name__} on {self.key!r} needs a real number, "
                 f"got {value!r}. That is a wiring mistake, not a gap: only "
                 "None, a blank string or a non-finite or out-of-range number "
-                "is a bad sample."
+                "is a bad sample. Convert it to a number in the source or "
+                "reader, or filter a different key."
             )
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:
+            # An int too large for a float is out of range, as inf is.
+            return True
         return (
             not math.isfinite(number)
             or (self.above is not None and number <= self.above)

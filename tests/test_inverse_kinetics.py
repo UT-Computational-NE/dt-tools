@@ -522,6 +522,7 @@ class TestHoldingAGap:
 
     @staticmethod
     def _twin():
+        """Inverse kinetics in equilibrium at 50 W, with power held."""
         return (
             Twin()
             .add(InversePointKinetics(parameters()).initialize(50.0))

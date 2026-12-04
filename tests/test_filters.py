@@ -1093,6 +1093,10 @@ class TestHoldLastGood:
         hold = HoldLastGood("power", above=0.0, below=100.0)
         assert feed(hold, [50.0, bad]) == [50.0, 50.0]
 
+    def test_an_int_too_large_for_a_float_is_held(self) -> None:
+        """It has no finite float, so it is out of range like inf."""
+        assert feed(HoldLastGood("power"), [50.0, 10**400]) == [50.0, 50.0]
+
     def test_a_good_sample_passes_through_as_a_float(self) -> None:
         """An int from a reader comes out as a float."""
         out = feed(HoldLastGood("power"), [50])
@@ -1157,7 +1161,7 @@ class TestHoldLastGood:
 
     def test_a_bad_first_sample_raises(self) -> None:
         """There is nothing to hold, and no fallback by design."""
-        with pytest.raises(GapError, match="first sample") as info:
+        with pytest.raises(GapError, match="no last good value") as info:
             feed(HoldLastGood("power", above=0.0), [0.0])
         assert info.value.key == "power"
         assert info.value.value == 0.0
@@ -1173,6 +1177,8 @@ class TestHoldLastGood:
             ({"max_held": 0}, "max_held"),
             ({"above": 1.0, "below": 0.0}, "above"),
             ({"above": 1.0, "below": 1.0}, "above"),
+            ({"above": float("nan")}, "NaN"),
+            ({"below": float("nan")}, "NaN"),
         ],
     )
     def test_unusable_settings_rejected(self, kwargs, match) -> None:
@@ -1198,6 +1204,21 @@ class TestHoldLastGood:
         hold.estimate(None, {})
         hold.load_state_dict(saved)
         assert hold.diagnostics() == {"power_held": 0}
+
+    def test_a_commit_drops_the_estimated_count(self) -> None:
+        """Driven by hand, the count published is the committed one."""
+        hold = HoldLastGood("power")
+        feed(hold, [50.0])
+        hold.estimate(None, {})
+        hold.commit(51.0)
+        assert hold.diagnostics() == {"power_held": 0}
+
+    def test_a_good_sample_seen_only_by_run_is_not_held(self) -> None:
+        """Only a step commits one, and the error says so."""
+        twin = Twin().add(Doubler()).add_filter(HoldLastGood("tc"))
+        twin.run({"tc": 10.0})
+        with pytest.raises(GapError, match="no step has committed"):
+            twin.step({"tc": None})
 
     def test_run_conditions_but_only_step_advances(self) -> None:
         """Repeated runs hold the same value and count; steps count on."""
