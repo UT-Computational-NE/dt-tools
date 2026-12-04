@@ -181,6 +181,35 @@ class TestRestart:
         assert held(restarted, samples[4:]) == expected[4:]
         assert expected[4:] == [(51.0, 3), (51.0, 4), (52.0, 0)]
 
+    @pytest.mark.parametrize("load", ["rebuild", "restore"])
+    def test_a_hold_of_an_int_too_large_for_a_float_saves(
+        self, tmp_path, load
+    ):
+        """Huge ints held, or passed, still leave a state a file can hold."""
+        def make_twin():
+            """A twin that does nothing but hold power."""
+            return Twin().add_filter(HoldLastGood("power", above=0.0))
+
+        def held(twin, samples):
+            """The power and its held count at each step."""
+            return [
+                (ctx["power"], ctx["power_held"])
+                for ctx in (twin.step({"power": p}) for p in samples)
+            ]
+
+        samples = [10**20, -10**400, 10**400, None, 52.0]
+        expected = held(make_twin(), samples)
+
+        original = make_twin()
+        held(original, samples[:3])
+        save_checkpoint(original, tmp_path / "huge.h5")
+        if load == "rebuild":
+            restarted = load_checkpoint(tmp_path / "huge.h5")
+        else:
+            restarted = restore_checkpoint(make_twin(), tmp_path / "huge.h5")
+        assert held(restarted, samples[3:]) == expected[3:]
+        assert expected[3:] == [(1e20, 3), (52.0, 0)]
+
     def test_a_state_only_file_says_how_to_load_it(self, tmp_path):
         """Pointing at restore_checkpoint rather than failing on a missing group."""
         save_checkpoint(reactor(), tmp_path / "state.h5", rebuild=False)

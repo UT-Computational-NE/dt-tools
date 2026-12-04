@@ -333,6 +333,16 @@ context never carries a `power` beside a `power_raw`:
 twin.add_filter(ScalarKalman("detector", measurement_variance=4.0))
 ```
 
+A filter can also repair a **gap**: `HoldLastGood` replaces a bad sample —
+missing, not finite, or out of range — with the last good value of its key,
+and publishes `{key}_held`, the number of samples held in a row. Register it
+before any smoothing filter on the same key, and set `max_held` in a twin
+that runs unattended; a longer gap raises `GapError`:
+
+```python
+twin.add_filter(HoldLastGood("power", above=0.0, max_held=10))
+```
+
 A filter is not a component. It has no `requires` or `provides`, never appears
 in the graph, and so can neither create a cycle nor cut one.
 
@@ -650,6 +660,7 @@ it names what to do about it:
 | `FilterKeyError` | a filtered key nothing provides or seeds — a silent no-op otherwise |
 | `FilterCollisionError` | a filter diagnostic that would overwrite a component's output, a seeded input, or another filter's |
 | `FilterReuseError` | one filter object registered in place and also owned by an `Estimator`, so advanced twice |
+| `GapError` | a bad sample `HoldLastGood` cannot hold: the first one it sees, or one past `max_held` (raised while stepping) |
 | `SearchDidNotConvergeError` | a control search whose bracket would not close, usually a noisy gauge |
 | `TargetUnreachableError` | a strict control search whose target is outside the knob's range |
 

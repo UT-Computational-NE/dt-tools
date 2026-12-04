@@ -1148,6 +1148,20 @@ class TestHoldLastGood:
         assert info.value.value == -1.0
         assert info.value.held == 2
 
+    def test_a_limit_of_one_says_sample(self) -> None:
+        """Singular, for the one sample it would have held."""
+        hold = HoldLastGood("power", max_held=1)
+        feed(hold, [50.0, None])
+        with pytest.raises(GapError, match="more than 1 consecutive sample "):
+            feed(hold, [None])
+
+    def test_a_bound_too_large_for_a_float_is_infinite(self) -> None:
+        """No OverflowError: ±10**400 bounds like ±inf."""
+        hold = HoldLastGood("power", above=-10**400, below=10**400)
+        assert feed(hold, [-1e308, 1e308, float("inf")]) == [
+            -1e308, 1e308, 1e308
+        ]
+
     def test_a_good_sample_resets_the_limit(self) -> None:
         """The limit is on consecutive bad samples, not on all of them."""
         nan = float("nan")
@@ -1162,10 +1176,11 @@ class TestHoldLastGood:
     def test_a_bad_first_sample_raises(self) -> None:
         """There is nothing to hold, and no fallback by design."""
         with pytest.raises(GapError, match="no last good value") as info:
-            feed(HoldLastGood("power", above=0.0), [0.0])
+            feed(HoldLastGood("power", above=0.0, max_held=3), [0.0])
         assert info.value.key == "power"
         assert info.value.value == 0.0
         assert info.value.held == 0
+        assert info.value.max_held is None
 
     def test_a_gap_error_is_a_filter_error(self) -> None:
         """So one except clause catches every filter failure."""
@@ -1179,6 +1194,9 @@ class TestHoldLastGood:
             ({"above": 1.0, "below": 1.0}, "above"),
             ({"above": float("nan")}, "NaN"),
             ({"below": float("nan")}, "NaN"),
+            ({"max_held": 2.5}, "max_held"),
+            ({"max_held": True}, "max_held"),
+            ({"max_held": float("inf")}, "max_held"),
         ],
     )
     def test_unusable_settings_rejected(self, kwargs, match) -> None:

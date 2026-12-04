@@ -115,7 +115,7 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from numbers import Real
+from numbers import Integral, Real
 from typing import Any
 
 from dt_tools.core.checkpoint import Checkpointable
@@ -517,6 +517,21 @@ class ScalarKalman(Filter):
         }
 
 
+def _as_float(number: Any) -> float:
+    """*number* as a float, or ±inf for an int too large for one.
+
+    Args:
+        number: A real number.
+
+    Returns:
+        The float, infinite when *number* is out of a float's range.
+    """
+    try:
+        return float(number)
+    except OverflowError:
+        return math.inf if number > 0 else -math.inf
+
+
 class HoldLastGood(Filter):
     """Replaces a bad sample with the last good value of its key.
 
@@ -524,10 +539,9 @@ class HoldLastGood(Filter):
     the range the quantity can physically take: ``None`` (a MessagePack
     ``null``), an empty or blank string (an empty CSV cell), NaN or ±inf (or
     an int too large for a float), or a number not strictly inside the
-    bounds.  A good sample is passed on as
-    a ``float``.  A gap -- one or more consecutive bad samples -- is bridged
-    by holding the last good value across it, and nothing else: no
-    interpolation, no extrapolation.
+    bounds.  A good sample is passed on as a ``float``.  A gap -- one or
+    more consecutive bad samples -- is bridged by holding the last good
+    value across it, and nothing else: no interpolation, no extrapolation.
 
     Publishes ``{key}_held``, the number of consecutive samples held **for
     the current step**: 0 when this step's sample was good, 1 for the first
@@ -561,8 +575,8 @@ class HoldLastGood(Filter):
             raises.  None for no limit.
 
     Raises:
-        ValueError: If *key* is empty, *max_held* is below 1, a bound is
-            NaN, or *above* is not below *below*.
+        ValueError: If *key* is empty, *max_held* is not a whole number
+            of at least 1, a bound is NaN, or *above* is not below *below*.
         GapError: When conditioning, if the first sample the filter sees is
             bad, so there is nothing to hold, or a gap runs past
             *max_held*.
@@ -582,24 +596,32 @@ class HoldLastGood(Filter):
         max_held: int | None = None,
     ) -> None:
         super().__init__(key)
-        if max_held is not None and max_held < 1:
+        if max_held is not None and (
+            isinstance(max_held, bool)
+            or not isinstance(max_held, Integral)
+            or max_held < 1
+        ):
             raise ValueError(
-                f"max_held must be at least 1, or None for no limit; got "
-                f"{max_held}"
+                f"max_held must be a whole number of samples, at least 1, or "
+                f"None for no limit; got {max_held!r}"
             )
-        for name, bound in (("above", above), ("below", below)):
+        self.above = None if above is None else _as_float(above)
+        self.below = None if below is None else _as_float(below)
+        for name, bound in (("above", self.above), ("below", self.below)):
             if bound is not None and math.isnan(bound):
                 raise ValueError(
                     f"{name} is NaN, so it would bound nothing; pass a number, "
                     "or None for no bound"
                 )
-        if above is not None and below is not None and above >= below:
+        if (
+            self.above is not None
+            and self.below is not None
+            and self.above >= self.below
+        ):
             raise ValueError(
                 f"above must be less than below, or every sample is bad; got "
                 f"above={above}, below={below}"
             )
-        self.above = None if above is None else float(above)
-        self.below = None if below is None else float(below)
         self.max_held = None if max_held is None else int(max_held)
         self._last_good: float | None = None
         self._held = 0
@@ -613,8 +635,30 @@ class HoldLastGood(Filter):
         """The held-count key."""
         return frozenset({f"{self.key}_held"})
 
+    def apply_to(self, ctx: Any) -> None:
+        """Condition the key, keeping a number as a float.
+
+        The base class keeps the raw input for :meth:`commit_step`, and it
+        is checkpointed with the rest of the state.  An int too large for a
+        float -- or for the 64 bits a checkpoint stores an int in -- would
+        not save, so a number is stored as the float it is judged as.
+
+        Args:
+            ctx: The mutable context.
+        """
+        value = ctx[self.key]
+        if isinstance(value, Real) and not isinstance(value, bool):
+            ctx[self.key] = _as_float(value)
+        super().apply_to(ctx)
+
     def _is_bad(self, value: Any) -> bool:
         """Whether *value* is a bad sample.
+
+        Args:
+            value: The sample.
+
+        Returns:
+            True for a missing, non-finite or out-of-range sample.
 
         Raises:
             TypeError: If *value* is neither a real number nor one of the
@@ -630,11 +674,7 @@ class HoldLastGood(Filter):
                 "is a bad sample. Convert it to a number in the source or "
                 "reader, or filter a different key."
             )
-        try:
-            number = float(value)
-        except OverflowError:
-            # An int too large for a float is out of range, as inf is.
-            return True
+        number = _as_float(value)
         return (
             not math.isfinite(number)
             or (self.above is not None and number <= self.above)
@@ -642,9 +682,20 @@ class HoldLastGood(Filter):
         )
 
     def _hold(self, value: Any) -> tuple[float, int]:
-        """The value to pass on and this step's held count, not stored."""
+        """The value to pass on and this step's held count, not stored.
+
+        Args:
+            value: The sample.
+
+        Returns:
+            ``(value to pass on, consecutive held count)``.
+
+        Raises:
+            GapError: If there is no last good value yet, or the gap has
+                already held *max_held* samples.
+        """
         if not self._is_bad(value):
-            return float(value), 0
+            return _as_float(value), 0
         if self._last_good is None:
             raise GapError(self.key, value, 0)
         if self.max_held is not None and self._held >= self.max_held:
