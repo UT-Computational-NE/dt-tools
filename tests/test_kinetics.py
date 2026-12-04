@@ -395,20 +395,34 @@ class TestAbovePromptCritical:
         assert march(component, 0.99 * BETA, 0.1, 5) > 1.0
 
 
-class TestStepLimit:
+class TestEfoldLimit:
     """A step whose power outruns any feedback is refused."""
 
     def test_an_unresolved_step_raises_on_commit(self) -> None:
         """$2 at 10 ms e-folds 1.5 times, past the default limit of one."""
         component = PointKinetics(parameters()).initialise(power=1.0)
-        with pytest.raises(UnresolvedStepError, match="step_limit=1") as info:
+        with pytest.raises(UnresolvedStepError, match="efold_limit=1") as info:
             Twin().add(component).step({"rho_total": 2.0 * BETA, "dt": 0.01})
         error = info.value
+        assert "or efold_limit=None if" in str(error)
         assert error.growth_rate == pytest.approx(
             inhour_rate(U235_THERMAL_6GROUP, 2.0 * BETA), rel=1e-6
         )
         assert error.dt == pytest.approx(0.01)
         assert component.power == pytest.approx(1.0)
+
+    def test_a_tighter_limit_is_enforced(self) -> None:
+        """$2 at 5 ms e-folds 0.75 times: inside the default, past 0.5."""
+        default = PointKinetics(parameters()).initialise(power=1.0)
+        assert march(default, 2.0 * BETA, 0.005, 1) > 1.0
+        component = PointKinetics(
+            parameters(), efold_limit=0.5
+        ).initialise(power=1.0)
+        with pytest.raises(
+            UnresolvedStepError, match="efold_limit=0.5"
+        ) as info:
+            component.finalize_step({"rho_total": 2.0 * BETA, "dt": 0.005})
+        assert info.value.efold_limit == pytest.approx(0.5)
 
     def test_the_message_names_the_units_trap(self) -> None:
         """Reactivity in dollars is the usual cause of tripping this."""
@@ -421,14 +435,14 @@ class TestStepLimit:
     def test_the_limit_can_be_removed(self) -> None:
         """For a reactivity that really is constant across the step."""
         component = PointKinetics(
-            parameters(), step_limit=None
+            parameters(), efold_limit=None
         ).initialise(power=1.0)
         assert march(component, 2.0 * BETA, 0.01, 2) > 1.0
 
     def test_overflow_raises_without_a_limit(self) -> None:
         """Even on a sweep: an infinite power is no use to an iteration."""
         component = PointKinetics(
-            parameters(), step_limit=None
+            parameters(), efold_limit=None
         ).initialise(power=1.0)
         with pytest.raises(UnresolvedStepError, match="overflowed"):
             component.execute({"rho_total": 1.0, "dt": 1.0})
@@ -466,7 +480,7 @@ class TestStepLimit:
         for figures in range(100, 1000):
             limit = math.nextafter(rate * figures * 1e-4, 0.0)
             component = PointKinetics(
-                parameters(), step_limit=limit
+                parameters(), efold_limit=limit
             ).initialise(power=1.0)
             with pytest.raises(UnresolvedStepError) as info:
                 component.finalize_step({"rho_total": reactivity, "dt": 1.0})
@@ -488,22 +502,22 @@ class TestStepLimit:
         component = PointKinetics(parameters()).initialise(power=1.0)
         with pytest.raises(UnresolvedStepError, match="Take dt <=") as info:
             component.execute({"rho_total": 3.0 * BETA, "dt": 100.0})
-        assert info.value.step_limit == pytest.approx(1.0)
+        assert info.value.efold_limit == pytest.approx(1.0)
 
     def test_an_overflow_within_the_limit_says_overflowed(self) -> None:
         """$3 at 3 s is about 910 e-folds: inside a limit of 1000, but
         past what a float holds, so a smaller dt is the only advice."""
         component = PointKinetics(
-            parameters(), step_limit=1000.0
+            parameters(), efold_limit=1000.0
         ).initialise(power=1.0)
         with pytest.raises(UnresolvedStepError, match="overflowed") as info:
             component.execute({"rho_total": 3.0 * BETA, "dt": 3.0})
-        assert info.value.step_limit is None
+        assert info.value.efold_limit is None
 
     def test_a_zero_state_does_not_overflow(self) -> None:
         """No power and no source stays at zero, however fast the mode."""
         component = PointKinetics(
-            parameters(source=0.0), step_limit=None
+            parameters(source=0.0), efold_limit=None
         ).initialise(power=0.0)
         march(component, 3.0 * BETA, 100.0, 1)
         assert component.power == 0.0
@@ -512,8 +526,20 @@ class TestStepLimit:
     @pytest.mark.parametrize("limit", [0.0, -1.0])
     def test_the_limit_must_be_positive(self, limit: float) -> None:
         """A limit of zero would refuse every growing step."""
-        with pytest.raises(ValueError, match="step_limit must be > 0"):
-            PointKinetics(parameters(), step_limit=limit)
+        with pytest.raises(ValueError, match="efold_limit must be > 0"):
+            PointKinetics(parameters(), efold_limit=limit)
+
+    def test_the_old_name_is_refused(self) -> None:
+        """No alias: ``step_limit`` is MultigroupKinetics's, which differs."""
+        with pytest.raises(TypeError, match="step_limit"):
+            PointKinetics(parameters(), step_limit=1.0)  # type: ignore[call-arg]
+
+    def test_the_error_keeps_only_the_new_name(self) -> None:
+        """The error names the limit as the constructor does."""
+        component = PointKinetics(parameters()).initialise(power=1.0)
+        with pytest.raises(UnresolvedStepError) as info:
+            component.finalize_step({"rho_total": 2.0 * BETA, "dt": 0.01})
+        assert not hasattr(info.value, "step_limit")
 
 
 class TestComponent:
@@ -703,7 +729,7 @@ class TestExactStep:
     def test_one_step_matches_a_fine_reference(self, data, dollars) -> None:
         """Power and every precursor, with a source so its term is tested."""
         component = PointKinetics(
-            parameters(data, source=0.15), step_limit=None
+            parameters(data, source=0.15), efold_limit=None
         ).initialise(power=1.0)
         expected = reference(component, dollars * BETA, 0.02)
         ctx = {"rho_total": dollars * BETA, "dt": 0.02}
@@ -716,8 +742,8 @@ class TestExactStep:
         """No step-size error at constant reactivity. At $0.9 and 1 s,
         implicit Euler returned a negative power."""
         reactivity = dollars * BETA
-        one = PointKinetics(parameters(), step_limit=None).initialise(1.0)
-        many = PointKinetics(parameters(), step_limit=None).initialise(1.0)
+        one = PointKinetics(parameters(), efold_limit=None).initialise(1.0)
+        many = PointKinetics(parameters(), efold_limit=None).initialise(1.0)
         march(one, reactivity, dt, 1)
         march(many, reactivity, dt / 1000, 1000)
         assert one.power > 0.0

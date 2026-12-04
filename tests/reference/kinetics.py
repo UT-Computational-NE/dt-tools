@@ -146,7 +146,7 @@ def point_kinetics(source: float = 0.0) -> PointKinetics:
             U235_THERMAL_6GROUP, beta_eff=BETA,
             generation_time=GENERATION, source=source,
         ),
-        step_limit=None,
+        efold_limit=None,
     )
 
 
