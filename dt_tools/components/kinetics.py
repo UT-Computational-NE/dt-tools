@@ -1023,12 +1023,18 @@ class InversePointKinetics(_PointKineticsState):
 
     Power must be finite and positive.  In a plain loop, re-initialize with
     :meth:`initialize` or :meth:`set_state` at the next good sample after a
-    gap.  **In a twin, one bad sample ends the run**, so drop or repair
-    non-finite and non-positive samples before the twin sees them, in the
-    source or reader.  A smoothing filter is not a repair: a NaN passes
-    straight through :class:`~dt_tools.core.filters.ScalarKalman`, and a
-    dropout to zero it only drags down, which reads as a large negative
-    reactivity for several samples.
+    gap.  **In a twin, one bad sample ends the run**, so hold the last good
+    power over the gap with :class:`~dt_tools.core.filters.HoldLastGood`::
+
+        twin.add_filter(HoldLastGood("power", above=0.0, max_held=10))
+
+    A held power looks like a constant one, so during a hold the
+    reconstructed reactivity relaxes toward zero whatever the reactor is
+    doing: treat it as unknown while the filter's ``power_held`` is above
+    zero.  A smoothing filter is not a repair: a NaN passes straight through
+    :class:`~dt_tools.core.filters.ScalarKalman`, and a dropout to zero it
+    only drags down, which reads as a large negative reactivity for several
+    samples.
 
     Example:
         Post-processing a recorded history needs no twin::
