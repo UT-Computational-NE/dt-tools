@@ -635,22 +635,6 @@ class HoldLastGood(Filter):
         """The held-count key."""
         return frozenset({f"{self.key}_held"})
 
-    def apply_to(self, ctx: Any) -> None:
-        """Condition the key, keeping a number as a float.
-
-        The base class keeps the raw input for :meth:`commit_step`, and it
-        is checkpointed with the rest of the state.  An int too large for a
-        float -- or for the 64 bits a checkpoint stores an int in -- would
-        not save, so a number is stored as the float it is judged as.
-
-        Args:
-            ctx: The mutable context.
-        """
-        value = ctx[self.key]
-        if isinstance(value, Real) and not isinstance(value, bool):
-            ctx[self.key] = _as_float(value)
-        super().apply_to(ctx)
-
     def _is_bad(self, value: Any) -> bool:
         """Whether *value* is a bad sample.
 
@@ -712,6 +696,24 @@ class HoldLastGood(Filter):
         held_value, self._held = self._hold(value)
         self._last_good = held_value
         self._pending_held = None
+
+    def state_dict(self) -> dict[str, Any]:
+        """The state, with the last raw input saved as a float.
+
+        The raw input is kept as it arrived, so a :class:`GapError` and the
+        context carry the sample itself.  Saved, an int too large for a
+        float -- or for the 64 bits a checkpoint stores an int in -- would
+        not fit, so a number is saved as the float it is judged as: ±inf
+        past a float's range, which is still a bad sample.
+
+        Returns:
+            As :meth:`~dt_tools.core.checkpoint.Checkpointable.state_dict`.
+        """
+        state = super().state_dict()
+        raw = state["last_input"]
+        if isinstance(raw, Real) and not isinstance(raw, bool):
+            state["last_input"] = _as_float(raw)
+        return state
 
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
         """Put back the saved state, dropping any uncommitted count."""

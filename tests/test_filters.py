@@ -1235,6 +1235,25 @@ class TestHoldLastGoodLifecycle:
         hold.commit(51.0)
         assert hold.diagnostics() == {"power_held": 0}
 
+    def test_a_gap_error_in_a_twin_carries_the_raw_sample(self) -> None:
+        """The bad sample as it arrived, not as it would be saved."""
+        twin = Twin().add(Doubler()).add_filter(HoldLastGood("tc"))
+        with pytest.raises(GapError) as info:
+            twin.step({"tc": 10**400})
+        assert info.value.value == 10**400
+        assert isinstance(info.value.value, int)
+
+    def test_an_estimator_holds_an_int_too_large_for_a_float(self) -> None:
+        """Decision 2 in the Estimator role, which skips apply_to."""
+        estimator = Estimator(
+            "hold", HoldLastGood("power", above=0.0), estimate_key="p_est",
+        )
+        estimator.finalize_step({"power": 50.0})
+        estimator.finalize_step({"power": 10**400})
+        ctx = {}
+        estimator.execute(ctx)
+        assert (ctx["p_est"], ctx["power_held"]) == (50.0, 1)
+
     def test_a_good_sample_seen_only_by_run_is_not_held(self) -> None:
         """Only a step commits one, and the error says so."""
         twin = Twin().add(Doubler()).add_filter(HoldLastGood("tc"))
