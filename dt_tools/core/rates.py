@@ -14,7 +14,7 @@ inside a coupled group cannot move, so the residual test does not see it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +22,6 @@ from dt_tools.core.checkpoint import Checkpointable
 
 if TYPE_CHECKING:
     from dt_tools.core.component import Component
-    from dt_tools.core.filters import Filter
 
 __all__ = ["Ran", "Rate", "Schedule"]
 
@@ -289,7 +288,7 @@ class Schedule(Checkpointable):
                 running.add(component.name)
         return running
 
-    def seed(self, ctx: Any) -> None:
+    def seed(self, ctx: Any, without: Collection[str]) -> None:
         """Put the held values into a fresh context.
 
         The context is rebuilt every step, so a component that does not run
@@ -297,15 +296,19 @@ class Schedule(Checkpointable):
 
         Args:
             ctx: The context being seeded.
+            without: Held keys to leave out.
         """
-        ctx.update(self._held)
+        ctx.update(
+            {key: value for key, value in self._held.items()
+             if key not in without}
+        )
 
     def hold(
         self,
         components: Iterable[Component],
         ctx: Any,
         due: set[str],
-        filters: Iterable[Filter] = (),
+        diagnostics: Mapping[str, Iterable[str]],
     ) -> None:
         """Remember what the rate-limited components published.
 
@@ -315,17 +318,15 @@ class Schedule(Checkpointable):
         with the held value: asking it again would report the state its
         commit has since moved on to.
 
+        What the step ended without is forgotten, so a diagnostic left out
+        beside a caller's value stays out while that value is the one held.
+
         Args:
             components: The twin's components.
             ctx: The context at the end of the step.
             due: Names of the components that ran.
-            filters: The twin's filters.
+            diagnostics: Each filtered key's diagnostic keys.
         """
-        diagnostics: dict[str, set[str]] = {}
-        for conditioner in filters:
-            diagnostics.setdefault(conditioner.key, set()).update(
-                conditioner.diagnostic_keys
-            )
         for component in components:
             rate = self.rates.get(component.name)
             if rate is None:
@@ -338,6 +339,8 @@ class Schedule(Checkpointable):
                 for held in (key, *diagnostics.get(key, ())):
                     if held in ctx:
                         self._held[held] = ctx[held]
+                    else:
+                        self._held.pop(held, None)
 
     def stale_keys(
         self, components: Iterable[Component], due: set[str]

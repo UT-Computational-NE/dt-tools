@@ -75,6 +75,11 @@ variance and an innovation that do not belong with the held value.  A
 :class:`HoldLastGood` part-way through a gap repeats its count, so
 ``{key}_held`` stays above zero for as long as the held value does.
 
+An input that overrides the held key drops them.  The filter is not applied
+to the caller's value, so a count or a variance beside it would describe
+something else.  They stay out while the caller's value is the one held,
+and come back when the provider next runs.
+
 Filtering inside a loop
 -----------------------
 

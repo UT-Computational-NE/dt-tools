@@ -426,8 +426,8 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         On a step the component skips, its keys keep the values it last
         published.  So do the diagnostics of a filter on one of those keys:
         the filter is not applied, and its diagnostics repeat what it
-        published when the component last ran.  See
-        :mod:`dt_tools.core.filters`.
+        published when the component last ran, unless an input overrides
+        the key.  See :mod:`dt_tools.core.filters`.
 
         Args:
             component: The component to add.
@@ -587,11 +587,31 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         ctx.update(self.initial_data)
         # Under the initial data and the inputs: a caller overriding a key
         # by hand means it, and the hold is only standing in for a
-        # component that did not run.
-        self.schedule.seed(ctx)
+        # component that did not run. A filter's held diagnostics describe
+        # the held value, so they go with it.
+        diagnostics = self._diagnostics_by_key()
+        self.schedule.seed(
+            ctx,
+            without={
+                name for key in inputs or () for name in diagnostics.get(key, ())
+            },
+        )
         if inputs:
             ctx.update(inputs)
         return ctx
+
+    def _diagnostics_by_key(self) -> dict[str, set[str]]:
+        """The diagnostic keys of the filters on each key.
+
+        Returns:
+            Filtered key to the keys its filters publish beside it.
+        """
+        diagnostics: dict[str, set[str]] = {}
+        for conditioner in self.filters:
+            diagnostics.setdefault(conditioner.key, set()).update(
+                conditioner.diagnostic_keys
+            )
+        return diagnostics
 
     def _execute(self, ctx: Context, due: set[str] | None = None) -> None:
         """Resolve the plan and run it against *ctx*.
@@ -667,7 +687,9 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         for conditioner in self._filters_for(due):
             conditioner.commit_step()
         self._finalize(ctx, due)
-        self.schedule.hold(self.components, ctx, due, self.filters)
+        self.schedule.hold(
+            self.components, ctx, due, self._diagnostics_by_key()
+        )
         return ctx
 
     def _filters_for(self, due: set[str] | None) -> list[Filter]:

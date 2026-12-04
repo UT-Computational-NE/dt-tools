@@ -36,7 +36,7 @@ class Counter(Component):
         self.total += step
 
 
-class Samples(Component):
+class SampledPower(Component):
     """Publishes the next of a list of power samples each time it runs."""
 
     name = "rom"
@@ -299,7 +299,7 @@ class TestHeldFilterDiagnostics:
         """A skipped step repeats the count, so a reader sees no hole."""
         twin = (
             Twin()
-            .add(Samples([50.0, None]), every=2)
+            .add(SampledPower([50.0, None]), every=2)
             .add_filter(HoldLastGood("power"))
         )
         held = [twin.step()["power_held"] for _ in range(4)]
@@ -310,7 +310,7 @@ class TestHeldFilterDiagnostics:
         kalman = ScalarKalman("power", measurement_variance=4.0)
         twin = (
             Twin()
-            .add(Samples([10.0, 14.0]), every=2)
+            .add(SampledPower([10.0, 14.0]), every=2)
             .add_filter(kalman)
         )
         contexts = [twin.step() for _ in range(4)]
@@ -328,12 +328,43 @@ class TestHeldFilterDiagnostics:
         hold = HoldLastGood("power")
         twin = (
             Twin()
-            .add(Samples([50.0, None, None]), every=2)
+            .add(SampledPower([50.0, None, None]), every=2)
             .add_filter(hold)
         )
         held = [twin.step()["power_held"] for _ in range(5)]
         assert held == [0, 0, 1, 1, 2]
         assert hold.diagnostics() == {"power_held": 2}
+
+    @pytest.mark.parametrize(
+        "conditioner", [HoldLastGood("power"), ScalarKalman("power")],
+        ids=repr,
+    )
+    def test_an_input_over_a_held_key_drops_its_diagnostics(
+        self, conditioner
+    ) -> None:
+        """They describe the held value, not the one the caller passed.
+
+        The filter is not applied to the caller's value, so a count or a
+        variance beside it would describe something else.  Nor do they come
+        back while the caller's value is the one held.
+        """
+        twin = (
+            Twin()
+            .add(SampledPower([50.0, 60.0]), every=3)
+            .add_filter(conditioner)
+        )
+        diagnostics = sorted(conditioner.diagnostic_keys)
+        contexts = [
+            twin.step(inputs)
+            for inputs in (None, {"power": 77.0}, None, None)
+        ]
+        assert [ctx["power"] for ctx in contexts[:3]] == [
+            pytest.approx(50.0), 77.0, 77.0,
+        ]
+        for skipped in contexts[1:3]:
+            assert not set(diagnostics) & skipped.keys()
+        # The provider runs again, and so does the filter.
+        assert set(diagnostics) <= contexts[3].keys()
 
     def test_a_filter_on_an_input_is_untouched(self) -> None:
         """It runs before the plan on every step, so it has nothing held."""
