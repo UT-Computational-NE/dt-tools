@@ -6,6 +6,7 @@ behaviour -- placement, ordering, and the two ways of getting it wrong -- is
 checked through a real ``Twin``.
 """
 
+import math
 import random
 
 import pytest
@@ -89,6 +90,13 @@ class Feedback(Component):
 
     def execute(self, ctx) -> None:
         ctx["feedback"] = -1.0e-7 * (ctx["power"] - 1.0e6)
+
+
+class Passthrough(Filter):
+    """The value back, unchanged."""
+
+    def estimate(self, value, ctx):
+        return value
 
 
 def feed(conditioner, samples):
@@ -692,6 +700,26 @@ class TestCustomFilter:
 
         twin = Twin().add(Doubler()).add_filter(Scaled("tc"))
         assert twin.step({"tc": 3.0, "gain": 4.0})["tc"] == pytest.approx(12.0)
+
+    @pytest.mark.parametrize(
+        ("sample", "saved"),
+        [(-10**400, -math.inf), (10**400, math.inf), (10**20, 1e20), (5, 5.0)],
+    )
+    def test_a_real_last_input_is_saved_as_a_float(self, sample, saved) -> None:
+        """±inf past a float's range, so a checkpoint can always hold it."""
+
+        passthrough = Passthrough("tc")
+        Twin().add_filter(passthrough).step({"tc": sample})
+        last_input = passthrough.state_dict()["last_input"]
+        assert type(last_input) is float  # pylint: disable=unidiomatic-typecheck
+        assert last_input == saved
+
+    def test_a_bool_last_input_is_saved_as_a_bool(self) -> None:
+        """A bool is a Real to Python, but not a number to save as one."""
+
+        passthrough = Passthrough("flag")
+        Twin().add_filter(passthrough).step({"flag": True})
+        assert passthrough.state_dict()["last_input"] is True
 
     def test_the_base_class_cannot_be_instantiated(self) -> None:
         """estimate is abstract."""
