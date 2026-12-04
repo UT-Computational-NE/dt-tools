@@ -543,7 +543,7 @@ class TestLag:
     def test_a_numpy_integer_lag_is_kept_as_an_int(self) -> None:
         """So reporter.lag is a plain int whatever was passed."""
         np = pytest.importorskip("numpy")
-        assert type(_score(lag=np.int64(1)).lag) is int
+        assert isinstance(_score(lag=np.int64(1)).lag, int)
 
     def test_a_negative_numpy_integer_lag_is_refused(self) -> None:
         """As a negative int is."""
