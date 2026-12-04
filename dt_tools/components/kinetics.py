@@ -50,15 +50,17 @@ Requires numpy, and scipy for ``InversePointKinetics`` with
 """
 
 # Past the 1000-line cap. Point kinetics and its inverse share their
-# parameters, state layout and exact step, so they live together; the
-# delayed-neutron data could move to its own module if this grows again.
+# parameters, their state (_PointKineticsState) and exact step, so they
+# live together; the delayed-neutron data could move to its own module if
+# this grows again.
 # pylint: disable=too-many-lines
 
 from __future__ import annotations
 
 import math
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Literal, get_args
+from typing import Any, Literal, Self, get_args
 
 from dt_tools.components.parameters import ParameterLike, as_parameter
 from dt_tools.core.checkpoint import Checkpointable
@@ -134,14 +136,14 @@ class UnresolvedStepError(RuntimeError):
 
     A step holds reactivity constant, so feedback cannot act inside it.  The
     solve itself is exact at any step; what fails is the coupling, once power
-    e-folds more than ``step_limit`` times before feedback sees it.
+    e-folds more than ``efold_limit`` times before feedback sees it.
 
     Attributes:
         reactivity: The reactivity of the step, Δk/k.
         beta_eff: The delayed fraction.
         growth_rate: The asymptotic growth rate at that reactivity, 1/s.
         dt: The step size, s.
-        step_limit: The limit on ``growth_rate * dt``, or None if the step
+        efold_limit: The limit on ``growth_rate * dt``, or None if the step
             overflowed within it, or with no limit set.
     """
 
@@ -151,23 +153,23 @@ class UnresolvedStepError(RuntimeError):
         beta_eff: float,
         growth_rate: float,
         dt: float,
-        step_limit: float | None,
+        efold_limit: float | None,
     ) -> None:
         self.reactivity = reactivity
         self.beta_eff = beta_eff
         self.growth_rate = growth_rate
         self.dt = dt
-        self.step_limit = step_limit
+        self.efold_limit = efold_limit
         efolds = growth_rate * dt
-        if step_limit is None:
+        if efold_limit is None:
             efolds_text = f"{efolds:.4g}"
             advice = "The power overflowed; take a smaller dt."
         else:
-            efolds_text = _above(efolds, step_limit)
+            efolds_text = _above(efolds, efold_limit)
             advice = (
-                f"That is past step_limit={step_limit:.3g}. Take dt <= "
-                f"{_round_down(step_limit / growth_rate)} s, or "
-                "step_limit=None if the reactivity really is constant across "
+                f"That is past efold_limit={efold_limit:.3g}. Take dt <= "
+                f"{_round_down(efold_limit / growth_rate)} s, or "
+                "efold_limit=None if the reactivity really is constant across "
                 "the step."
             )
         super().__init__(
@@ -549,7 +551,110 @@ class _Evaluated:
         )
 
 
-class PointKinetics(Component):
+class _PointKineticsState(Component, ABC):
+    """The committed state point kinetics and its inverse both keep.
+
+    Power first, then one precursor inventory per group.  A subclass names
+    its main output in :attr:`_output_key`; the precursors join it when
+    ``precursor_key`` is set.
+
+    Args:
+        parameters: The parameter set.
+        name: Component name.
+        precursor_key: Publish the precursor inventory under this key as
+            well, or None.
+    """
+
+    state_attrs = ("_state",)
+
+    def __init__(
+        self,
+        parameters: KineticsParameters,
+        name: str,
+        precursor_key: str | None,
+    ) -> None:
+        self.parameters = parameters
+        self._name = str(name)
+        self.precursor_key = precursor_key
+        self._state = np.zeros(parameters.groups + 1)
+
+    @property
+    @abstractmethod
+    def _output_key(self) -> str:
+        """The context key of the main output."""
+        ...
+
+    @property
+    def name(self) -> str:
+        """Component name."""
+        return self._name
+
+    @property
+    def provides(self) -> set[str]:
+        """The main output, and the precursors if asked for."""
+        keys = {self._output_key}
+        if self.precursor_key is not None:
+            keys.add(self.precursor_key)
+        return keys
+
+    def _publish(self, ctx: Any, output: float, state: np.ndarray) -> None:
+        """Write *output*, and the precursors of *state* if asked for."""
+        ctx[self._output_key] = output
+        if self.precursor_key is not None:
+            ctx[self.precursor_key] = state[1:].copy()
+
+    @property
+    def state(self) -> np.ndarray:
+        """A copy of the committed state: power first, then the precursors."""
+        return self._state.copy()
+
+    @property
+    def power(self) -> float:
+        """The committed power."""
+        return float(self._state[0])
+
+    def _commit_critical(
+        self, power: float, ctx: Mapping[str, Any] | None
+    ) -> None:
+        """Commit the critical equilibrium at *power*."""
+        evaluated = self.parameters.evaluate(ctx or {})
+        self._state = np.concatenate(
+            [[float(power)], evaluated.critical_precursors(power)]
+        )
+
+    def _checked_state(self, state: Sequence[float]) -> np.ndarray:
+        """*state* as a flat float copy, checked against the group count.
+
+        Raises:
+            ValueError: If the length does not match the group count.
+        """
+        values = np.asarray(state, dtype=float).ravel()
+        expected = self.parameters.groups + 1
+        if values.size != expected:
+            raise ValueError(
+                f"state has {values.size} entries but this model has "
+                f"{self.parameters.groups} groups, so it needs {expected} "
+                "(power plus one per group)"
+            )
+        return values.copy()
+
+    def set_state(self, state: Sequence[float]) -> Self:
+        """Replace the committed state, for a restart.
+
+        Args:
+            state: Power first, then one entry per precursor group.
+
+        Returns:
+            Self, for chaining.
+
+        Raises:
+            ValueError: If the length does not match the group count.
+        """
+        self._state = self._checked_state(state)
+        return self
+
+
+class PointKinetics(_PointKineticsState):
     """Reactor power from reactivity, by point kinetics.
 
     Advances the ``(1 + N)`` system by its matrix exponential, which is exact
@@ -576,7 +681,7 @@ class PointKinetics(Component):
     Reactivity is held constant across a step, so feedback acts only between
     steps.  Through $1 the growth rate climbs from delayed-neutron to prompt
     timescales -- for a TRIGA, 7.5/s at $1 and 150/s at $2 -- and the step
-    must shrink to match: ``step_limit`` caps the e-folds of power per step
+    must shrink to match: ``efold_limit`` caps the e-folds of power per step
     and raises :class:`UnresolvedStepError` beyond it.  The limit is checked
     once per step, in ``finalize_step``, so a transient overshoot part-way
     through an iteration does not abort a model that converges within it.  A
@@ -599,19 +704,17 @@ class PointKinetics(Component):
         precursor_key: Publish the precursor inventory under this key as
             well.  None keeps it private, which is usually right -- it is
             state, not an output.
-        step_limit: Largest ``growth_rate * dt`` a converged step may take.
+        efold_limit: Largest ``growth_rate * dt`` a converged step may take.
             None removes the limit, for a reactivity that really is constant;
-            an overflowing step raises regardless.  Not the ``step_limit`` of
-            :class:`~dt_tools.components.multigroup.MultigroupKinetics`: both
-            cap e-folds per step, but that one guards implicit Euler's
-            singularity before the solve, and this one guards the feedback
-            coupling after an exact solve.
+            an overflowing step raises regardless.  Compare ``step_limit``
+            on :class:`~dt_tools.components.multigroup.MultigroupKinetics`:
+            both cap e-folds per step, but this one is checked after an exact
+            solve, for the feedback coupling, and that one before each
+            implicit-Euler substep, for its singularity.
 
     Raises:
-        ValueError: If *step_limit* is not positive.
+        ValueError: If *efold_limit* is not positive.
     """
-
-    state_attrs = ("_state",)
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -622,26 +725,23 @@ class PointKinetics(Component):
         dt_key: str = "dt",
         power_key: str = "power",
         precursor_key: str | None = None,
-        step_limit: float | None = 1.0,
+        efold_limit: float | None = 1.0,
     ) -> None:
-        if step_limit is not None and step_limit <= 0.0:
-            raise ValueError(f"step_limit must be > 0, got {step_limit}")
-        self.parameters = parameters
-        self._name = str(name)
+        if efold_limit is not None and efold_limit <= 0.0:
+            raise ValueError(f"efold_limit must be > 0, got {efold_limit}")
+        super().__init__(parameters, name, precursor_key)
         self.reactivity_key = reactivity_key
         self.dt_key = dt_key
         self.power_key = power_key
-        self.precursor_key = precursor_key
-        self.step_limit = None if step_limit is None else float(step_limit)
-        self._state = np.zeros(parameters.groups + 1)
+        self.efold_limit = None if efold_limit is None else float(efold_limit)
         self._last: tuple[tuple, tuple[np.ndarray, float]] | None = None
 
     # -- Component contract ------------------------------------------
 
     @property
-    def name(self) -> str:
-        """Component name."""
-        return self._name
+    def _output_key(self) -> str:
+        """The power."""
+        return self.power_key
 
     @property
     def requires(self) -> set[str]:
@@ -649,14 +749,6 @@ class PointKinetics(Component):
         return {self.reactivity_key, self.dt_key} | set(
             self.parameters.depends_on
         )
-
-    @property
-    def provides(self) -> set[str]:
-        """The power, and the precursors if asked for."""
-        keys = {self.power_key}
-        if self.precursor_key is not None:
-            keys.add(self.precursor_key)
-        return keys
 
     def execute(self, ctx: Any) -> None:
         """Advance one step from the committed state and publish the power.
@@ -669,28 +761,26 @@ class PointKinetics(Component):
             UnresolvedStepError: If the power overflows.
         """
         state, _ = self._advance(ctx)
-        ctx[self.power_key] = float(state[0])
-        if self.precursor_key is not None:
-            ctx[self.precursor_key] = state[1:].copy()
+        self._publish(ctx, float(state[0]), state)
 
     def finalize_step(self, ctx: Mapping[str, Any]) -> None:
-        """Commit the converged step, checking it against ``step_limit``.
+        """Commit the converged step, checking it against ``efold_limit``.
 
         Raises:
             ValueError: If the step size is not positive.
             UnresolvedStepError: If the converged step e-folds the power more
-                than ``step_limit`` times, or the power overflows.
+                than ``efold_limit`` times, or the power overflows.
         """
         state, growth = self._advance(ctx)
-        if self.step_limit is not None:
+        if self.efold_limit is not None:
             dt = float(ctx[self.dt_key])
-            if growth * dt > self.step_limit:
+            if growth * dt > self.efold_limit:
                 raise UnresolvedStepError(
                     float(ctx[self.reactivity_key]),
                     self.parameters.evaluate(ctx).beta_eff,
                     growth,
                     dt,
-                    self.step_limit,
+                    self.efold_limit,
                 )
         self._state = state
 
@@ -726,7 +816,7 @@ class PointKinetics(Component):
             return self._last[1]
         state, growth = evaluated.propagate(reactivity, self._state, dt)
         if not np.all(np.isfinite(state)):
-            limit = self.step_limit
+            limit = self.efold_limit
             if limit is not None and growth * dt <= limit:
                 limit = None
             raise UnresolvedStepError(
@@ -737,20 +827,10 @@ class PointKinetics(Component):
 
     # -- State --------------------------------------------------------
 
-    @property
-    def state(self) -> np.ndarray:
-        """A copy of the committed state: power first, then the precursors."""
-        return self._state.copy()
-
-    @property
-    def power(self) -> float:
-        """The committed power."""
-        return float(self._state[0])
-
     def initialise(
         self, power: float, ctx: Mapping[str, Any] | None = None
     ) -> "PointKinetics":
-        """Commit the critical steady state at *power*.
+        """Commit the critical equilibrium at *power*.
 
         The precursors are put at the inventory that holds this power with
         zero reactivity, so a run that starts critical does not begin with a
@@ -768,10 +848,7 @@ class PointKinetics(Component):
         """
         if power < 0.0:
             raise ValueError(f"power must be >= 0, got {power}")
-        evaluated = self.parameters.evaluate(ctx or {})
-        self._state = np.concatenate(
-            [[float(power)], evaluated.critical_precursors(power)]
-        )
+        self._commit_critical(power, ctx)
         return self
 
     def equilibrium(
@@ -809,29 +886,6 @@ class PointKinetics(Component):
         self._state = np.linalg.solve(
             evaluated.matrix(reactivity), -evaluated.source_vector()
         )
-        return self
-
-    def set_state(self, state: Sequence[float]) -> "PointKinetics":
-        """Replace the committed state, for a restart.
-
-        Args:
-            state: Power first, then one entry per precursor group.
-
-        Returns:
-            Self, for chaining.
-
-        Raises:
-            ValueError: If the length does not match the group count.
-        """
-        values = np.asarray(state, dtype=float).ravel()
-        expected = self.parameters.groups + 1
-        if values.size != expected:
-            raise ValueError(
-                f"state has {values.size} entries but this model has "
-                f"{self.parameters.groups} groups, so it needs {expected} "
-                "(power plus one per group)"
-            )
-        self._state = values.copy()
         return self
 
     def __repr__(self) -> str:
@@ -907,7 +961,7 @@ def _bracket(
     return low, high
 
 
-class InversePointKinetics(Component):
+class InversePointKinetics(_PointKineticsState):
     """Reactivity from measured power, by inverse point kinetics.
 
     The inverse partner of :class:`PointKinetics`: the same parameters, the
@@ -1011,8 +1065,6 @@ class InversePointKinetics(Component):
             installed.
     """
 
-    state_attrs = ("_state",)
-
     def __init__(  # pylint: disable=too-many-arguments
         self,
         parameters: KineticsParameters,
@@ -1030,14 +1082,11 @@ class InversePointKinetics(Component):
                 f"{list(get_args(_BetweenSamples))}, "
                 f"got {between_samples!r}"
             )
-        self.parameters = parameters
-        self._name = str(name)
+        super().__init__(parameters, name, precursor_key)
         self.power_key = power_key
         self.dt_key = dt_key
         self.reactivity_key = reactivity_key
-        self.precursor_key = precursor_key
         self.between_samples = between_samples
-        self._state = np.zeros(parameters.groups + 1)
         # The mode is chosen once, here, and scipy imported with it, so a
         # missing scipy fails at setup rather than mid-run.
         self._brentq: Callable[..., float] | None = None
@@ -1049,22 +1098,14 @@ class InversePointKinetics(Component):
     # -- Component contract ------------------------------------------
 
     @property
-    def name(self) -> str:
-        """Component name."""
-        return self._name
+    def _output_key(self) -> str:
+        """The reactivity."""
+        return self.reactivity_key
 
     @property
     def requires(self) -> set[str]:
         """Power, the step size, and whatever the parameters read."""
         return {self.power_key, self.dt_key} | set(self.parameters.depends_on)
-
-    @property
-    def provides(self) -> set[str]:
-        """The reactivity, and the precursors if asked for."""
-        keys = {self.reactivity_key}
-        if self.precursor_key is not None:
-            keys.add(self.precursor_key)
-        return keys
 
     def execute(self, ctx: Any) -> None:
         """Step to the measured power and publish the reactivity.
@@ -1077,9 +1118,7 @@ class InversePointKinetics(Component):
                 finite and positive, or the step size is not.
         """
         reactivity, state = self._advance(ctx)
-        ctx[self.reactivity_key] = reactivity
-        if self.precursor_key is not None:
-            ctx[self.precursor_key] = state[1:].copy()
+        self._publish(ctx, reactivity, state)
 
     def finalize_step(self, ctx: Mapping[str, Any]) -> None:
         """Commit the measured power and the precursors it implies.
@@ -1182,16 +1221,6 @@ class InversePointKinetics(Component):
 
     # -- State --------------------------------------------------------
 
-    @property
-    def state(self) -> np.ndarray:
-        """A copy of the committed state: power first, then the precursors."""
-        return self._state.copy()
-
-    @property
-    def power(self) -> float:
-        """The committed power."""
-        return float(self._state[0])
-
     def initialize(
         self, power: float, ctx: Mapping[str, Any] | None = None
     ) -> "InversePointKinetics":
@@ -1207,14 +1236,10 @@ class InversePointKinetics(Component):
         Raises:
             ValueError: If *power* is not finite and positive.
         """
-        value = self._checked_power(power, "power")
-        evaluated = self.parameters.evaluate(ctx or {})
-        self._state = np.concatenate(
-            [[value], evaluated.critical_precursors(value)]
-        )
+        self._commit_critical(self._checked_power(power, "power"), ctx)
         return self
 
-    def set_state(self, state: Sequence[float]) -> "InversePointKinetics":
+    def set_state(self, state: Sequence[float]) -> Self:
         """Replace the committed state, for a restart.
 
         Args:
@@ -1227,16 +1252,9 @@ class InversePointKinetics(Component):
             ValueError: If the length does not match the group count, or the
                 power is not finite and positive.
         """
-        values = np.asarray(state, dtype=float).ravel()
-        expected = self.parameters.groups + 1
-        if values.size != expected:
-            raise ValueError(
-                f"state has {values.size} entries but this model has "
-                f"{self.parameters.groups} groups, so it needs {expected} "
-                "(power plus one per group)"
-            )
+        values = self._checked_state(state)
         self._checked_power(values[0], "the state's power")
-        self._state = values.copy()
+        self._state = values
         return self
 
     def __repr__(self) -> str:

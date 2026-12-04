@@ -40,7 +40,7 @@ def parameters(data=U235_THERMAL_6GROUP, **kwargs):
 def simulate(params, times, reactivity, extra=None, start=50.0):
     """Power and state at each sample from exact PointKinetics steps, holding
     ``reactivity[k]`` across the interval that ends at ``times[k + 1]``."""
-    forward = PointKinetics(params, step_limit=None)
+    forward = PointKinetics(params, efold_limit=None)
     forward.initialise(start, ctx=None if extra is None else extra(0))
     power, states = [start], [forward.state]
     for k, (dt, rho) in enumerate(zip(np.diff(times), reactivity)):
@@ -485,6 +485,11 @@ class TestContract:
         with pytest.raises(ValueError, match="needs 7"):
             component.set_state([1.0, 2.0])
 
+    def test_length_is_checked_before_power(self) -> None:
+        """A short state with a bad power is reported as short."""
+        with pytest.raises(ValueError, match="needs 7"):
+            InversePointKinetics(parameters()).set_state([0.0, 1.0])
+
     def test_an_unknown_mode_is_rejected(self) -> None:
         """Only the two named assumptions exist."""
         with pytest.raises(ValueError, match=r"^ipk: between_samples must"):
@@ -515,6 +520,50 @@ class TestContract:
         ctx = {"dt": 1.0, "power": 1.0}
         component.execute(ctx)
         assert ctx["rho_measured"] == pytest.approx(0.0, abs=1e-15)
+
+
+@pytest.mark.parametrize("cls", [PointKinetics, InversePointKinetics])
+class TestSharedState:
+    """The state layout both directions keep: power, then the precursors."""
+
+    @pytest.mark.parametrize("size", [2, 8])
+    def test_a_wrong_length_says_what_it_needs(self, cls, size) -> None:
+        """The same message from either class, short or long."""
+        with pytest.raises(ValueError) as caught:
+            cls(parameters()).set_state([1.0] * size)
+        assert str(caught.value) == (
+            f"state has {size} entries but this model has 6 groups, so it "
+            "needs 7 (power plus one per group)"
+        )
+
+    def test_the_name_is_a_string(self, cls) -> None:
+        """Whatever it was given."""
+        assert cls(parameters(), name=123).name == "123"
+
+    def test_a_checkpoint_saves_only_the_state(self, cls) -> None:
+        """One key, and a fresh component loads it back exactly."""
+        values = [50.0] + [float(k) for k in range(1, 7)]
+        saved = cls(parameters()).set_state(values).state_dict()
+        assert set(saved) == {"state"}
+
+        restored = cls(parameters())
+        restored.load_state_dict(saved)
+        assert restored.state.tolist() == values
+
+    def test_a_fresh_component_holds_zeros_for_each_entry(self, cls) -> None:
+        """Power and six precursors, all zero, before anything is set."""
+        assert cls(parameters()).state.tolist() == [0.0] * 7
+
+    def test_published_precursors_are_a_copy(self, cls) -> None:
+        """Editing the published inventory leaves the committed one alone."""
+        ctx = {"dt": 0.1, "power": 51.0, "rho_total": 0.1 * BETA}
+        component = cls(parameters(), precursor_key="precursors")
+        component.set_state([50.0] + [1.0e4] * 6)
+        component.execute(ctx)
+        component.finalize_step(ctx)
+        committed = component.state[1:].tolist()
+        ctx["precursors"][:] = -1.0
+        assert component.state[1:].tolist() == committed
 
 
 class TestHoldingAGap:
