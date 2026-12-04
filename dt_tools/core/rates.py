@@ -22,6 +22,7 @@ from dt_tools.core.checkpoint import Checkpointable
 
 if TYPE_CHECKING:
     from dt_tools.core.component import Component
+    from dt_tools.core.filters import Filter
 
 __all__ = ["Ran", "Rate", "Schedule"]
 
@@ -300,15 +301,31 @@ class Schedule(Checkpointable):
         ctx.update(self._held)
 
     def hold(
-        self, components: Iterable[Component], ctx: Any, due: set[str]
+        self,
+        components: Iterable[Component],
+        ctx: Any,
+        due: set[str],
+        filters: Iterable[Filter] = (),
     ) -> None:
         """Remember what the rate-limited components published.
+
+        With each key, the diagnostics of any filter on it.  A filter runs
+        only where its key is produced, so on a step that holds the key it
+        publishes nothing.  What it published on the last run is what goes
+        with the held value: asking it again would report the state its
+        commit has since moved on to.
 
         Args:
             components: The twin's components.
             ctx: The context at the end of the step.
             due: Names of the components that ran.
+            filters: The twin's filters.
         """
+        diagnostics: dict[str, set[str]] = {}
+        for conditioner in filters:
+            diagnostics.setdefault(conditioner.key, set()).update(
+                conditioner.diagnostic_keys
+            )
         for component in components:
             rate = self.rates.get(component.name)
             if rate is None:
@@ -318,8 +335,9 @@ class Schedule(Checkpointable):
                     self.steps, self.clock, self._last_ran.get(component.name)
                 )
             for key in component.provides:
-                if key in ctx:
-                    self._held[key] = ctx[key]
+                for held in (key, *diagnostics.get(key, ())):
+                    if held in ctx:
+                        self._held[held] = ctx[held]
 
     def stale_keys(
         self, components: Iterable[Component], due: set[str]

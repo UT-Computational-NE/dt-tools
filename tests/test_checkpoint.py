@@ -61,6 +61,27 @@ class Poisons(ChainBatemanComponent):
     name = "poisons"
 
 
+class SampledPower(Component):
+    """Publishes the next of a list of power samples each time it runs."""
+
+    name = "rom"
+    requires = set()
+    provides = {"power"}
+    state_attrs = ("runs",)
+
+    def __init__(self, samples):
+        self.samples = list(samples)
+        self.runs = 0
+
+    def execute(self, ctx):
+        """Publish this run's sample."""
+        ctx["power"] = self.samples[self.runs]
+
+    def finalize_step(self, ctx):
+        """Move on to the next sample."""
+        self.runs += 1
+
+
 def flux_from_power(ctx):
     """Core-average flux, n/cm^2/s."""
     return ctx["power"] * 1.0e7
@@ -180,6 +201,40 @@ class TestRestart:
             restarted = restore_checkpoint(make_twin(), tmp_path / "gap.h5")
         assert held(restarted, samples[4:]) == expected[4:]
         assert expected[4:] == [(51.0, 3), (51.0, 4), (52.0, 0)]
+
+    @pytest.mark.parametrize("load", ["rebuild", "restore"])
+    def test_held_filter_diagnostics_restart(self, tmp_path, load):
+        """A skipped step after a restart repeats what the run step showed."""
+        def make_twin():
+            """A held and a smoothed power, from a model on every other step."""
+            return (
+                Twin()
+                .add(SampledPower([50.0, None]), every=2)
+                .add_filter(HoldLastGood("power"))
+                .add_filter(ScalarKalman("power", measurement_variance=4.0))
+            )
+
+        keys = ("power", "power_held", "power_variance", "power_innovation")
+
+        def diagnostics(twin, steps):
+            """The held and filtered keys at each step."""
+            return [
+                {key: ctx[key] for key in keys}
+                for ctx in (twin.step() for _ in range(steps))
+            ]
+
+        expected = diagnostics(make_twin(), 4)
+
+        # Saved after the second run, so the next step is a skipped one.
+        original = make_twin()
+        diagnostics(original, 3)
+        save_checkpoint(original, tmp_path / "skip.h5")
+        if load == "rebuild":
+            restarted = load_checkpoint(tmp_path / "skip.h5")
+        else:
+            restarted = restore_checkpoint(make_twin(), tmp_path / "skip.h5")
+        assert diagnostics(restarted, 1) == expected[3:]
+        assert expected[3] == expected[2]
 
     @pytest.mark.parametrize("load", ["rebuild", "restore"])
     def test_a_hold_of_an_int_too_large_for_a_float_saves(

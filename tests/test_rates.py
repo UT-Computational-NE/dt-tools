@@ -2,7 +2,7 @@
 
 import pytest
 
-from dt_tools import Component, Twin
+from dt_tools import Component, HoldLastGood, ScalarKalman, Twin
 from dt_tools.core.filters import Filter
 from dt_tools.core.rates import Rate
 
@@ -34,6 +34,27 @@ class Counter(Component):
         step = float(ctx[self.dt_key])
         self.steps_seen.append(step)
         self.total += step
+
+
+class Samples(Component):
+    """Publishes the next of a list of power samples each time it runs."""
+
+    name = "rom"
+    requires = set()
+    provides = {"power"}
+    state_attrs = ("runs",)
+
+    def __init__(self, samples):
+        self.samples = list(samples)
+        self.runs = 0
+
+    def execute(self, ctx):
+        """Publish this run's sample."""
+        ctx["power"] = self.samples[self.runs]
+
+    def finalize_step(self, ctx):
+        """Move on to the next sample."""
+        self.runs += 1
 
 
 class TestCadence:
@@ -269,6 +290,63 @@ class TestHolding:
         for _ in range(5):
             twin.step({"dt": 1.0})
         assert counter.runs == len(counter.steps_seen) == 1
+
+
+class TestHeldFilterDiagnostics:
+    """What a filter on a held key leaves behind."""
+
+    def test_a_hold_count_is_there_on_every_step(self) -> None:
+        """A skipped step repeats the count, so a reader sees no hole."""
+        twin = (
+            Twin()
+            .add(Samples([50.0, None]), every=2)
+            .add_filter(HoldLastGood("power"))
+        )
+        held = [twin.step()["power_held"] for _ in range(4)]
+        assert held == [0, 0, 1, 1]
+
+    def test_a_kalman_filter_repeats_what_it_published(self) -> None:
+        """Not what it would report now, which is a step further on."""
+        kalman = ScalarKalman("power", measurement_variance=4.0)
+        twin = (
+            Twin()
+            .add(Samples([10.0, 14.0]), every=2)
+            .add_filter(kalman)
+        )
+        contexts = [twin.step() for _ in range(4)]
+        for ran, skipped in (contexts[0:2], contexts[2:4]):
+            for key in ("power_variance", "power_innovation"):
+                assert skipped[key] == ran[key]
+        # The commit after a run moves the filter on, so asking it again
+        # would have published something the last real step did not.
+        assert kalman.diagnostics()["power_variance"] != (
+            contexts[3]["power_variance"]
+        )
+
+    def test_a_hold_mid_gap_does_not_count_the_skipped_step(self) -> None:
+        """The skipped step measured nothing, so nothing more was held."""
+        hold = HoldLastGood("power")
+        twin = (
+            Twin()
+            .add(Samples([50.0, None, None]), every=2)
+            .add_filter(hold)
+        )
+        held = [twin.step()["power_held"] for _ in range(5)]
+        assert held == [0, 0, 1, 1, 2]
+        assert hold.diagnostics() == {"power_held": 2}
+
+    def test_a_filter_on_an_input_is_untouched(self) -> None:
+        """It runs before the plan on every step, so it has nothing held."""
+        twin = (
+            Twin()
+            .add(Counter("slow"), every=2)
+            .add_filter(HoldLastGood("power"))
+        )
+        held = [
+            twin.step({"dt": 1.0, "power": p})["power_held"]
+            for p in (50.0, None, None, 51.0)
+        ]
+        assert held == [0, 1, 2, 0]
 
 
 class TestInAPlan:

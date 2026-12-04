@@ -59,6 +59,22 @@ There is only one valid placement per key, so it is not a choice:
 the resolver builds, and :meth:`~dt_tools.core.twin.Twin.add_filter` takes no
 ``pre=``/``post=`` argument to get wrong.
 
+On a step that skips the provider
+---------------------------------
+
+A component on a rate (``Twin.add(..., every=...)`` or ``interval=...``)
+does not run on every step, and on a step it skips, its keys keep the values
+it last published.  A filter on one of those keys is not applied on that
+step, and is not committed: nothing measured the key again.
+
+Its diagnostics are held with the key.  The skipped step repeats the values
+the filter published on the provider's last run, rather than asking the
+filter again: a :class:`ScalarKalman` reports its state as last committed,
+and the commit came after it published, so asking again would give a
+variance and an innovation that do not belong with the held value.  A
+:class:`HoldLastGood` part-way through a gap repeats its count, so
+``{key}_held`` stays above zero for as long as the held value does.
+
 Filtering inside a loop
 -----------------------
 

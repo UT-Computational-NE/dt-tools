@@ -423,6 +423,12 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         without advancing it, so it runs all of it.  See
         :mod:`dt_tools.core.rates`.
 
+        On a step the component skips, its keys keep the values it last
+        published.  So do the diagnostics of a filter on one of those keys:
+        the filter is not applied, and its diagnostics repeat what it
+        published when the component last ran.  See
+        :mod:`dt_tools.core.filters`.
+
         Args:
             component: The component to add.
             every: Run on every *n*-th step.
@@ -661,7 +667,7 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         for conditioner in self._filters_for(due):
             conditioner.commit_step()
         self._finalize(ctx, due)
-        self.schedule.hold(self.components, ctx, due)
+        self.schedule.hold(self.components, ctx, due, self.filters)
         return ctx
 
     def _filters_for(self, due: set[str] | None) -> list[Filter]:
