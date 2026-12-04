@@ -40,7 +40,7 @@ def parameters(data=U235_THERMAL_6GROUP, **kwargs):
 def simulate(params, times, reactivity, extra=None, start=50.0):
     """Power and state at each sample from exact PointKinetics steps, holding
     ``reactivity[k]`` across the interval that ends at ``times[k + 1]``."""
-    forward = PointKinetics(params, step_limit=None)
+    forward = PointKinetics(params, efold_limit=None)
     forward.initialise(start, ctx=None if extra is None else extra(0))
     power, states = [start], [forward.state]
     for k, (dt, rho) in enumerate(zip(np.diff(times), reactivity)):
