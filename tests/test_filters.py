@@ -8,6 +8,7 @@ checked through a real ``Twin``.
 
 import math
 import random
+from fractions import Fraction
 
 import pytest
 
@@ -703,7 +704,13 @@ class TestCustomFilter:
 
     @pytest.mark.parametrize(
         ("sample", "saved"),
-        [(-10**400, -math.inf), (10**400, math.inf), (10**20, 1e20), (5, 5.0)],
+        [
+            (-10**400, -math.inf),
+            (10**400, math.inf),
+            (10**20, 1e20),
+            (5, 5.0),
+            (Fraction(1, 4), 0.25),
+        ],
     )
     def test_a_real_last_input_is_saved_as_a_float(self, sample, saved) -> None:
         """±inf past a float's range, so a checkpoint can always hold it."""
