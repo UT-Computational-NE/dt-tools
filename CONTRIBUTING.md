@@ -37,9 +37,7 @@ nobody notices. This came up in every review round, more than any other rule.
 
 **Example:** `GapError` says "1 consecutive sample", not "1 consecutive
 samples", when `max_held=1`. Change `max_held == 1` to `max_held == 2` in
-`GapError.__init__`, and `test_a_limit_of_one_says_sample` fails. For a guard like
-`x != y`, break it both ways (`x < y` and `x > y`), since a test on one side
-only survives the other.
+`GapError.__init__`, and `test_a_limit_of_one_says_sample` fails.
 
 ## 2. Advice in an error message is tested by following it
 
@@ -51,8 +49,8 @@ that follows it proves it works.
 
 **Example:** `UnresolvedStepError` advises "Take dt <= ... s".
 `test_following_the_advice_commits` reads that `dt` from the message and
-steps with it, which must commit. It found that $0.6121 at 10 s was advised
-a `dt` that was then refused again.
+steps with it, which must commit. It found that a reactivity of $0.6121 at
+10 s was advised a `dt` that was then refused again.
 
 ## 3. An error message ends with what to do
 
@@ -106,9 +104,9 @@ the context.
 **Why:** the user needs the value as it arrived to find what went wrong.
 The file format's limits are the checkpoint's problem, not theirs.
 
-**Example:** `HoldLastGood` must checkpoint a held `10**400`, an int too
-large for a float or for the 64 bits a checkpoint stores an int in. In #52,
-converting it in `apply_to` changed `GapError.value`. The conversion now
-lives in `HoldLastGood.state_dict`, and
+**Example:** `HoldLastGood` must checkpoint a last input of `10**400`, an int
+too large for a float or for the 64 bits a checkpoint stores an int in. In #52,
+converting it in `apply_to` changed `GapError.value`. The conversion now lives
+in `HoldLastGood.state_dict`, and
 `test_a_gap_error_in_a_twin_carries_the_raw_sample` checks that
 `GapError.value` is still the int `10**400`.
