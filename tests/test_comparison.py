@@ -534,14 +534,14 @@ class TestLag:
         steps = _steps(measured[1:] + [100.0], measured)
 
         score = _feed(_score(lag=np.int64(1)), steps)
+        plain = _feed(_score(lag=1), steps)
 
-        assert score.agreement("power") == _feed(
-            _score(lag=1), steps
-        ).agreement("power")
-        assert score.summary().splitlines()[0].endswith(", lag 1 step")
+        assert score.agreement("power") == plain.agreement("power")
+        assert (score.summary().splitlines()[0]
+                == plain.summary().splitlines()[0])
 
     def test_a_numpy_integer_lag_is_kept_as_an_int(self) -> None:
-        """So results and the files written from them see a plain int."""
+        """So reporter.lag is a plain int whatever was passed."""
         np = pytest.importorskip("numpy")
         assert type(_score(lag=np.int64(1)).lag) is int
 
