@@ -15,8 +15,11 @@ from dt_tools import (
     Estimator,
     Filter,
     FilterCollisionError,
+    FilterError,
     FilterKeyError,
     FilterReuseError,
+    GapError,
+    HoldLastGood,
     ScalarKalman,
     Twin,
 )
@@ -1067,3 +1070,182 @@ class TestRegistrationHazards:
         damping.commit(1.0)
         gain = damping.estimate(2.0, {}) - damping.estimate(1.0, {})
         assert 0.0 < gain < 1.0
+
+
+class TestHoldLastGood:
+    """A bad sample replaced by the last good value of its key."""
+
+    def test_a_bad_sample_takes_the_last_good_value(self) -> None:
+        """The good samples on either side pass through untouched."""
+        assert feed(HoldLastGood("power", above=0.0), [50.0, 0.0, 51.0]) == [
+            50.0, 50.0, 51.0
+        ]
+
+    @pytest.mark.parametrize(
+        "bad",
+        [None, "", "   ", float("nan"), float("inf"), float("-inf"),
+         -1.0, 0.0, 100.0, 120.0],
+        ids=["none", "empty", "blank", "nan", "inf", "-inf", "negative",
+             "equal-to-above", "equal-to-below", "past-below"],
+    )
+    def test_each_kind_of_bad_sample_is_held(self, bad) -> None:
+        """Missing, not finite, or out of range -- and the bounds are strict."""
+        hold = HoldLastGood("power", above=0.0, below=100.0)
+        assert feed(hold, [50.0, bad]) == [50.0, 50.0]
+
+    def test_a_good_sample_passes_through_as_a_float(self) -> None:
+        """An int from a reader comes out as a float."""
+        out = feed(HoldLastGood("power"), [50])
+        assert out == [50.0]
+        assert isinstance(out[0], float)
+
+    @pytest.mark.parametrize(
+        "wrong", ["NA", "50.0", True, [50.0]], ids=["NA", "numeric-string",
+                                                    "bool", "list"]
+    )
+    def test_a_value_that_is_not_a_number_is_a_wiring_mistake(
+        self, wrong
+    ) -> None:
+        """Not a gap: nothing about it is a missing measurement."""
+        hold = HoldLastGood("power")
+        feed(hold, [50.0])
+        with pytest.raises(TypeError, match="'power'"):
+            feed(hold, [wrong])
+
+    @staticmethod
+    def _held(hold, samples):
+        """``{key}_held`` at each step, as the framework publishes it."""
+        counts = []
+        for sample in samples:
+            ctx = {hold.key: sample}
+            hold.apply_to(ctx)
+            counts.append(ctx[f"{hold.key}_held"])
+            hold.commit_step()
+        return counts
+
+    def test_the_held_count_is_for_the_current_step(self) -> None:
+        """0 for a good sample, then 1, 2, 3 across a gap, then back to 0."""
+        nan = float("nan")
+        hold = HoldLastGood("power", above=0.0)
+        assert self._held(hold, [50.0, nan, None, 0.0, 51.0, 52.0]) == [
+            0, 1, 2, 3, 0, 0
+        ]
+        assert hold.diagnostic_keys == {"power_held"}
+
+    def test_a_gap_longer_than_max_held_raises(self) -> None:
+        """Two held, and the third raises, naming what it saw."""
+        nan = float("nan")
+        hold = HoldLastGood("power", above=0.0, max_held=2)
+        assert feed(hold, [50.0, nan, None]) == [50.0, 50.0, 50.0]
+        with pytest.raises(GapError, match="more than 2") as info:
+            feed(hold, [-1.0])
+        assert info.value.max_held == 2
+        assert info.value.key == "power"
+        assert info.value.value == -1.0
+        assert info.value.held == 2
+
+    def test_a_good_sample_resets_the_limit(self) -> None:
+        """The limit is on consecutive bad samples, not on all of them."""
+        nan = float("nan")
+        hold = HoldLastGood("power", max_held=1)
+        assert feed(hold, [50.0, nan, 51.0, nan]) == [50.0, 50.0, 51.0, 51.0]
+
+    def test_no_limit_by_default(self) -> None:
+        """max_held=None holds for as long as the gap lasts."""
+        samples = [50.0] + [None] * 1000
+        assert feed(HoldLastGood("power"), samples) == [50.0] * 1001
+
+    def test_a_bad_first_sample_raises(self) -> None:
+        """There is nothing to hold, and no fallback by design."""
+        with pytest.raises(GapError, match="first sample") as info:
+            feed(HoldLastGood("power", above=0.0), [0.0])
+        assert info.value.key == "power"
+        assert info.value.value == 0.0
+        assert info.value.held == 0
+
+    def test_a_gap_error_is_a_filter_error(self) -> None:
+        """So one except clause catches every filter failure."""
+        assert issubclass(GapError, FilterError)
+
+    @pytest.mark.parametrize(
+        "kwargs,match",
+        [
+            ({"max_held": 0}, "max_held"),
+            ({"above": 1.0, "below": 0.0}, "above"),
+            ({"above": 1.0, "below": 1.0}, "above"),
+        ],
+    )
+    def test_unusable_settings_rejected(self, kwargs, match) -> None:
+        """At construction, not at the first sample."""
+        with pytest.raises(ValueError, match=match):
+            HoldLastGood("power", **kwargs)
+
+    @pytest.mark.parametrize("sample", [None, 51.0], ids=["bad", "good"])
+    def test_estimate_does_not_advance_the_filter(self, sample) -> None:
+        """The Filter contract: the same answer on every sweep."""
+        hold = HoldLastGood("power")
+        feed(hold, [50.0, None])
+        before = hold.state_dict()
+        answers = {hold.estimate(sample, {}) for _ in range(5)}
+        assert len(answers) == 1
+        assert hold.state_dict() == before
+
+    def test_loading_a_state_drops_an_uncommitted_count(self) -> None:
+        """A count estimated but never committed is not the loaded state's."""
+        hold = HoldLastGood("power")
+        feed(hold, [50.0])
+        saved = hold.state_dict()
+        hold.estimate(None, {})
+        hold.load_state_dict(saved)
+        assert hold.diagnostics() == {"power_held": 0}
+
+    def test_run_conditions_but_only_step_advances(self) -> None:
+        """Repeated runs hold the same value and count; steps count on."""
+        twin = Twin().add(Doubler()).add_filter(HoldLastGood("tc"))
+        twin.step({"tc": 10.0})
+        for _ in range(3):
+            ctx = twin.run({"tc": None})
+            assert (ctx["tc"], ctx["tc_held"]) == (10.0, 1)
+        assert twin.step({"tc": None})["tc_held"] == 1
+        assert twin.step({"tc": None})["tc_held"] == 2
+
+    def test_inside_an_estimator_it_publishes_at_finalize(self) -> None:
+        """The held value, one step late, like any estimator."""
+        estimator = Estimator(
+            "hold", HoldLastGood("power_rom"), estimate_key="power",
+            initial=0.0,
+        )
+        published = []
+        for measurement in [50.0, None, None, 51.0]:
+            ctx = {}
+            estimator.execute(ctx)
+            published.append((ctx["power"], ctx["power_rom_held"]))
+            estimator.finalize_step({"power_rom": measurement})
+        ctx = {}
+        estimator.execute(ctx)
+        published.append((ctx["power"], ctx["power_rom_held"]))
+        assert published == [
+            (0.0, 0), (50.0, 0), (50.0, 1), (50.0, 2), (51.0, 0)
+        ]
+
+    def test_a_held_count_colliding_with_an_output_is_rejected(self) -> None:
+        """{key}_held is declared, so the existing check covers it."""
+        class Clash(Component):
+            """Provides the key HoldLastGood uses for its count."""
+
+            name = "clash"
+            requires = set()
+            provides = {"tc_held"}
+
+            def execute(self, ctx) -> None:
+                ctx["tc_held"] = 0
+
+        twin = Twin().add(Doubler()).add(Clash()).add_filter(HoldLastGood("tc"))
+        with pytest.raises(FilterCollisionError) as info:
+            twin.step({"tc": 1.0})
+        assert info.value.key == "tc_held"
+        assert "clash" in info.value.owner
+
+    def test_repr_names_the_key(self) -> None:
+        """As every filter does."""
+        assert repr(HoldLastGood("power")) == "HoldLastGood('power')"

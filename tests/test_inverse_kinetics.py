@@ -13,7 +13,7 @@ from decimal import Decimal, localcontext
 import numpy as np
 import pytest
 
-from dt_tools import Twin
+from dt_tools import HoldLastGood, Twin
 from dt_tools.components.parameters import Function
 from dt_tools.components import kinetics
 from dt_tools.components.kinetics import (
@@ -515,3 +515,29 @@ class TestContract:
         ctx = {"dt": 1.0, "power": 1.0}
         component.execute(ctx)
         assert ctx["rho_measured"] == pytest.approx(0.0, abs=1e-15)
+
+
+class TestHoldingAGap:
+    """A bad sample held at the last good power, inside a twin (#52)."""
+
+    @staticmethod
+    def _twin():
+        return (
+            Twin()
+            .add(InversePointKinetics(parameters()).initialize(50.0))
+            .add_filter(HoldLastGood("power", above=0.0))
+        )
+
+    @pytest.mark.parametrize(
+        "bad", [0.0, -1.0, float("nan"), float("inf"), None, ""],
+        ids=["zero", "negative", "nan", "inf", "none", "empty"],
+    )
+    def test_one_bad_sample_does_not_end_the_run(self, bad) -> None:
+        """At steady 50 W, the reactivity stays at zero across it."""
+        samples = [50.0] * 3 + [bad] + [50.0] * 6
+        twin = self._twin()
+        steps = [twin.step({"dt": 1.0, "power": p}) for p in samples]
+        assert [ctx["rho_measured"] for ctx in steps] == pytest.approx(
+            [0.0] * len(samples), abs=1e-15
+        )
+        assert [ctx["power_held"] for ctx in steps] == [0, 0, 0, 1] + [0] * 6

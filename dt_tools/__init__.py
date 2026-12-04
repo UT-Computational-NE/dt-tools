@@ -13,6 +13,8 @@ from dt_tools.core.filters import (
     FilterError,
     FilterKeyError,
     FilterReuseError,
+    GapError,
+    HoldLastGood,
     ScalarKalman,
 )
 from dt_tools.core.resolve import (
@@ -46,6 +48,8 @@ __all__ = [
     "FilterError",
     "FilterKeyError",
     "FilterReuseError",
+    "GapError",
+    "HoldLastGood",
     "Mapped",
     "MissingFinalizeKeysError",
     "MissingInitialGuessError",

@@ -19,6 +19,7 @@ from dt_tools import (
     Component,
     Derived,
     Estimator,
+    HoldLastGood,
     Mapped,
     ScalarKalman,
     Twin,
@@ -152,6 +153,31 @@ class TestRestart:
 
         fresh = restore_checkpoint(reactor(), tmp_path / "state.h5")
         assert_same(march(fresh, 5, 8), expected[5:])
+
+    @pytest.mark.parametrize("load", ["rebuild", "restore"])
+    def test_a_hold_restarts_partway_through_a_gap(self, tmp_path, load):
+        """The next bad sample is held as if the run had not stopped."""
+        def twin():
+            return Twin().add_filter(HoldLastGood("power", above=0.0))
+
+        def held(twin_, samples):
+            return [
+                (ctx["power"], ctx["power_held"])
+                for ctx in (twin_.step({"power": p}) for p in samples)
+            ]
+
+        samples = [50.0, 51.0, None, "", float("nan"), 0.0, 52.0]
+        expected = held(twin(), samples)
+
+        original = twin()
+        held(original, samples[:4])
+        save_checkpoint(original, tmp_path / "gap.h5")
+        if load == "rebuild":
+            restarted = load_checkpoint(tmp_path / "gap.h5")
+        else:
+            restarted = restore_checkpoint(twin(), tmp_path / "gap.h5")
+        assert held(restarted, samples[4:]) == expected[4:]
+        assert expected[4:] == [(51.0, 3), (51.0, 4), (52.0, 0)]
 
     def test_a_state_only_file_says_how_to_load_it(self, tmp_path):
         """Pointing at restore_checkpoint rather than failing on a missing group."""
