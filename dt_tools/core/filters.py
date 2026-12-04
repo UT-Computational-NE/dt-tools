@@ -354,7 +354,8 @@ class Filter(Checkpointable, ABC):
             As :meth:`~dt_tools.core.checkpoint.Checkpointable.state_dict`.
         """
         state = super().state_dict()
-        raw = state["last_input"]
+        # Absent when a subclass's state_attrs replace the base ones.
+        raw = state.get("last_input")
         if isinstance(raw, Real) and not isinstance(raw, bool):
             state["last_input"] = _as_float(raw)
         return state

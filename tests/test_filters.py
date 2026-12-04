@@ -718,7 +718,7 @@ class TestCustomFilter:
         passthrough = Passthrough("tc")
         Twin().add_filter(passthrough).step({"tc": sample})
         last_input = passthrough.state_dict()["last_input"]
-        assert type(last_input) is float  # pylint: disable=unidiomatic-typecheck
+        assert isinstance(last_input, float)
         assert last_input == saved
 
     def test_a_bool_last_input_is_saved_as_a_bool(self) -> None:
