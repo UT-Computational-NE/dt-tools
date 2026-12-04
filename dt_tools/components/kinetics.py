@@ -830,7 +830,7 @@ class PointKinetics(_PointKineticsState):
     def initialise(
         self, power: float, ctx: Mapping[str, Any] | None = None
     ) -> "PointKinetics":
-        """Commit the critical steady state at *power*.
+        """Commit the critical equilibrium at *power*.
 
         The precursors are put at the inventory that holds this power with
         zero reactivity, so a run that starts critical does not begin with a

@@ -544,3 +544,18 @@ class TestSharedState:
         restored = cls(parameters())
         restored.load_state_dict(saved)
         assert restored.state.tolist() == values
+
+    def test_a_fresh_component_holds_zeros_for_each_entry(self, cls) -> None:
+        """Power and six precursors, all zero, before anything is set."""
+        assert cls(parameters()).state.tolist() == [0.0] * 7
+
+    def test_published_precursors_are_a_copy(self, cls) -> None:
+        """Editing the published inventory leaves the committed one alone."""
+        ctx = {"dt": 0.1, "power": 51.0, "rho_total": 0.1 * BETA}
+        component = cls(parameters(), precursor_key="precursors")
+        component.set_state([50.0] + [1.0e4] * 6)
+        component.execute(ctx)
+        component.finalize_step(ctx)
+        committed = component.state[1:].tolist()
+        ctx["precursors"][:] = -1.0
+        assert component.state[1:].tolist() == committed
