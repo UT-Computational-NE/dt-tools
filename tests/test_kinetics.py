@@ -5,6 +5,9 @@ equation for the asymptotic rate, the prompt jump for the immediate
 response, and the source-driven equilibrium for the subcritical steady
 state. All three are group-count agnostic, so the same tests validate one,
 six and eight groups.
+
+The state contract it shares with InversePointKinetics is tested for both
+classes in ``test_inverse_kinetics.TestSharedState``.
 """
 
 import math
