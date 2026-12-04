@@ -401,6 +401,7 @@ class TestEfoldLimit:
         with pytest.raises(UnresolvedStepError, match="efold_limit=1") as info:
             Twin().add(component).step({"rho_total": 2.0 * BETA, "dt": 0.01})
         error = info.value
+        assert "or efold_limit=None if" in str(error)
         assert error.growth_rate == pytest.approx(
             inhour_rate(U235_THERMAL_6GROUP, 2.0 * BETA), rel=1e-6
         )
