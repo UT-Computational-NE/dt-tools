@@ -5,6 +5,7 @@ import pytest
 from dt_tools import Component, HoldLastGood, ScalarKalman, Twin
 from dt_tools.core.filters import Filter
 from dt_tools.core.rates import Rate
+from tests.components import SampledPower
 
 
 class Counter(Component):
@@ -34,27 +35,6 @@ class Counter(Component):
         step = float(ctx[self.dt_key])
         self.steps_seen.append(step)
         self.total += step
-
-
-class SampledPower(Component):
-    """Publishes the next of a list of power samples each time it runs."""
-
-    name = "rom"
-    requires = set()
-    provides = {"power"}
-    state_attrs = ("runs",)
-
-    def __init__(self, samples):
-        self.samples = list(samples)
-        self.runs = 0
-
-    def execute(self, ctx):
-        """Publish this run's sample."""
-        ctx["power"] = self.samples[self.runs]
-
-    def finalize_step(self, ctx):
-        """Move on to the next sample."""
-        self.runs += 1
 
 
 class TestCadence:
@@ -274,6 +254,35 @@ class TestHolding:
         # Ten steps of hold between each change, and it only ever goes up.
         assert reader.values == sorted(reader.values)
         assert len(set(reader.values)) == slow.runs
+
+    def test_a_key_a_run_takes_away_keeps_its_held_value(self) -> None:
+        """Only a filter's diagnostics are forgotten when they go missing."""
+
+        class Retracting(Component):
+            """Publishes power on its first run, and removes it on its second."""
+
+            name = "rom"
+            requires = set()
+            provides = {"power"}
+            state_attrs = ("runs",)
+
+            def __init__(self):
+                self.runs = 0
+
+            def execute(self, ctx):
+                """Publish, or take the key away."""
+                if self.runs == 0:
+                    ctx["power"] = 50.0
+                else:
+                    del ctx["power"]
+
+            def finalize_step(self, ctx):
+                """Count the run."""
+                self.runs += 1
+
+        twin = Twin().add(Retracting(), every=2)
+        power = [twin.step().get("power") for _ in range(4)]
+        assert power == [50.0, 50.0, None, 50.0]
 
     def test_an_input_still_wins_over_a_held_value(self) -> None:
         """A caller overriding a key by hand means it."""

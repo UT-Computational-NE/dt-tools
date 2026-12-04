@@ -568,17 +568,22 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         """
         # Create context with initial data
         self._check_filters(inputs)
-        ctx = self._seed(inputs)
+        ctx = self._seed(inputs, self._diagnostics_by_key())
         for conditioner in self.seeded_filters():
             conditioner.apply_to(ctx)
         self._execute(ctx)
         return ctx
 
-    def _seed(self, inputs: dict[str, Any] | None) -> Context:
+    def _seed(
+        self,
+        inputs: dict[str, Any] | None,
+        diagnostics: Mapping[str, set[str]],
+    ) -> Context:
         """Build a fresh context from the initial data and the inputs.
 
         Args:
             inputs: Per-call inputs, which win over the initial data.
+            diagnostics: As :meth:`_diagnostics_by_key` returns them.
 
         Returns:
             The seeded context.
@@ -589,7 +594,6 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         # by hand means it, and the hold is only standing in for a
         # component that did not run. A filter's held diagnostics describe
         # the held value, so they go with it.
-        diagnostics = self._diagnostics_by_key()
         self.schedule.seed(
             ctx,
             without={
@@ -678,7 +682,8 @@ class Twin:  # pylint: disable=too-many-instance-attributes
             return ctx
 
         self._check_filters(inputs)
-        ctx = self._seed(inputs)
+        diagnostics = self._diagnostics_by_key()
+        ctx = self._seed(inputs, diagnostics)
         elapsed = self.schedule.tick(ctx)
         due = self.schedule.due(self.components, ctx, elapsed)
         for conditioner in self.seeded_filters():
@@ -687,9 +692,7 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         for conditioner in self._filters_for(due):
             conditioner.commit_step()
         self._finalize(ctx, due)
-        self.schedule.hold(
-            self.components, ctx, due, self._diagnostics_by_key()
-        )
+        self.schedule.hold(self.components, ctx, due, diagnostics)
         return ctx
 
     def _filters_for(self, due: set[str] | None) -> list[Filter]:

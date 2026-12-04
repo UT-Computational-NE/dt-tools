@@ -312,14 +312,9 @@ class Schedule(Checkpointable):
     ) -> None:
         """Remember what the rate-limited components published.
 
-        With each key, the diagnostics of any filter on it.  A filter runs
-        only where its key is produced, so on a step that holds the key it
-        publishes nothing.  What it published on the last run is what goes
-        with the held value: asking it again would report the state its
-        commit has since moved on to.
-
-        What the step ended without is forgotten, so a diagnostic left out
-        beside a caller's value stays out while that value is the one held.
+        Each key is held with its filters' diagnostics, and a diagnostic
+        the step ended without is forgotten.  See
+        :mod:`dt_tools.core.filters` for why.
 
         Args:
             components: The twin's components.
@@ -336,11 +331,13 @@ class Schedule(Checkpointable):
                     self.steps, self.clock, self._last_ran.get(component.name)
                 )
             for key in component.provides:
-                for held in (key, *diagnostics.get(key, ())):
-                    if held in ctx:
-                        self._held[held] = ctx[held]
+                if key in ctx:
+                    self._held[key] = ctx[key]
+                for name in diagnostics.get(key, ()):
+                    if name in ctx:
+                        self._held[name] = ctx[name]
                     else:
-                        self._held.pop(held, None)
+                        self._held.pop(name, None)
 
     def stale_keys(
         self, components: Iterable[Component], due: set[str]
