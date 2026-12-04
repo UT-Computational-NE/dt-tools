@@ -1,6 +1,7 @@
 """Scoring a twin against the measurements it was handed."""
 
 import csv
+import enum
 import io
 import json
 import math
@@ -544,6 +545,11 @@ class TestLag:
         """So reporter.lag is a plain int whatever was passed."""
         np = pytest.importorskip("numpy")
         assert isinstance(_score(lag=np.int64(1)).lag, int)
+
+    def test_an_int_subclass_lag_is_kept_as_a_plain_int(self) -> None:
+        """Not as the subclass, such as an IntEnum member."""
+        lag = enum.IntEnum("Lag", {"ONE": 1}).ONE
+        assert _score(lag=lag).lag.__class__ is int
 
     def test_a_negative_numpy_integer_lag_is_refused(self) -> None:
         """As a negative int is."""
