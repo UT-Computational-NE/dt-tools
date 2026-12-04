@@ -526,14 +526,19 @@ class TestContract:
 class TestSharedState:
     """The state layout both directions keep: power, then the precursors."""
 
-    def test_a_wrong_length_says_what_it_needs(self, cls) -> None:
-        """The same message from either class."""
+    @pytest.mark.parametrize("size", [2, 8])
+    def test_a_wrong_length_says_what_it_needs(self, cls, size) -> None:
+        """The same message from either class, short or long."""
         with pytest.raises(ValueError) as caught:
-            cls(parameters()).set_state([1.0, 2.0])
+            cls(parameters()).set_state([1.0] * size)
         assert str(caught.value) == (
-            "state has 2 entries but this model has 6 groups, so it needs 7 "
-            "(power plus one per group)"
+            f"state has {size} entries but this model has 6 groups, so it "
+            "needs 7 (power plus one per group)"
         )
+
+    def test_the_name_is_a_string(self, cls) -> None:
+        """Whatever it was given."""
+        assert cls(parameters(), name=123).name == "123"
 
     def test_a_checkpoint_saves_only_the_state(self, cls) -> None:
         """One key, and a fresh component loads it back exactly."""
