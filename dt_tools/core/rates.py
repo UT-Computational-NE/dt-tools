@@ -14,7 +14,7 @@ inside a coupled group cannot move, so the residual test does not see it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -288,7 +288,7 @@ class Schedule(Checkpointable):
                 running.add(component.name)
         return running
 
-    def seed(self, ctx: Any) -> None:
+    def seed(self, ctx: Any, without: Collection[str]) -> None:
         """Put the held values into a fresh context.
 
         The context is rebuilt every step, so a component that does not run
@@ -296,18 +296,31 @@ class Schedule(Checkpointable):
 
         Args:
             ctx: The context being seeded.
+            without: Held keys to leave out.
         """
-        ctx.update(self._held)
+        ctx.update(
+            {key: value for key, value in self._held.items()
+             if key not in without}
+        )
 
     def hold(
-        self, components: Iterable[Component], ctx: Any, due: set[str]
+        self,
+        components: Iterable[Component],
+        ctx: Any,
+        due: set[str],
+        diagnostics: Mapping[str, Iterable[str]],
     ) -> None:
         """Remember what the rate-limited components published.
+
+        Each key is held with its filters' diagnostics, and a diagnostic
+        the step ended without is forgotten.  See
+        :mod:`dt_tools.core.filters` for why.
 
         Args:
             components: The twin's components.
             ctx: The context at the end of the step.
             due: Names of the components that ran.
+            diagnostics: Each filtered key's diagnostic keys.
         """
         for component in components:
             rate = self.rates.get(component.name)
@@ -320,6 +333,11 @@ class Schedule(Checkpointable):
             for key in component.provides:
                 if key in ctx:
                     self._held[key] = ctx[key]
+                for name in diagnostics.get(key, ()):
+                    if name in ctx:
+                        self._held[name] = ctx[name]
+                    else:
+                        self._held.pop(name, None)
 
     def stale_keys(
         self, components: Iterable[Component], due: set[str]
