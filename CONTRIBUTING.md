@@ -107,6 +107,6 @@ The file format's limits are the checkpoint's problem, not theirs.
 **Example:** `HoldLastGood` must checkpoint a last input of `10**400`, an int
 too large for a float or for the 64 bits a checkpoint stores an int in. In #52,
 converting it in `apply_to` changed `GapError.value`. The conversion now lives
-in `HoldLastGood.state_dict`, and
+in `Filter.state_dict`, for every filter (#65), and
 `test_a_gap_error_in_a_twin_carries_the_raw_sample` checks that
 `GapError.value` is still the int `10**400`.

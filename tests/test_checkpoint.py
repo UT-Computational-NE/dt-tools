@@ -19,6 +19,7 @@ from dt_tools import (
     Component,
     Derived,
     Estimator,
+    Filter,
     HoldLastGood,
     Mapped,
     ScalarKalman,
@@ -101,6 +102,29 @@ def reactor() -> Twin:
     twin.set_initial("fuel_temp", float(fuel.profile.mean()))
     twin.set_initial("power", P0)
     return twin
+
+
+class Passthrough(Filter):
+    """A user-written filter: the value back, unchanged."""
+
+    def estimate(self, value, ctx):
+        return value
+
+
+class Smoother(Filter):
+    """A user-written filter that lists only its own state, as README shows."""
+
+    state_attrs = ("_ema",)
+
+    def __init__(self, key):
+        super().__init__(key)
+        self._ema = None
+
+    def estimate(self, value, ctx):
+        return value if self._ema is None else 0.5 * (self._ema + value)
+
+    def commit(self, value):
+        self._ema = self.estimate(value, {})
 
 
 def pin_powers(ctx):
@@ -244,6 +268,55 @@ class TestRestart:
             restarted = restore_checkpoint(make_twin(), tmp_path / "huge.h5")
         assert held(restarted, samples[3:]) == expected[3:]
         assert expected[3:] == [(1e20, 3), (52.0, 0)]
+
+    @pytest.mark.parametrize("load", ["rebuild", "restore"])
+    @pytest.mark.parametrize("make_filter", [ScalarKalman, Passthrough])
+    def test_a_filter_whose_last_input_is_beyond_64_bits_saves(
+        self, tmp_path, load, make_filter
+    ):
+        """Any filter, not only a hold: the last input is saved as a float."""
+        def make_twin():
+            """A twin that does nothing but filter x."""
+            return Twin().add_filter(make_filter("x"))
+
+        def filtered(twin, samples):
+            """The context at each step."""
+            return [dict(twin.step({"x": x}).data) for x in samples]
+
+        samples = [3 * 10**19, 10**20, 2 * 10**20, 5, 7.5]
+        expected = filtered(make_twin(), samples)
+
+        original = make_twin()
+        filtered(original, samples[:2])
+        save_checkpoint(original, tmp_path / "huge.h5")
+        if load == "rebuild":
+            restarted = load_checkpoint(tmp_path / "huge.h5")
+        else:
+            restarted = restore_checkpoint(make_twin(), tmp_path / "huge.h5")
+        assert_same(filtered(restarted, samples[2:]), expected[2:])
+
+    @pytest.mark.parametrize("load", ["rebuild", "restore"])
+    def test_a_filter_whose_state_leaves_out_its_last_input_saves(
+        self, tmp_path, load
+    ):
+        """A subclass may replace the base state_attrs, not extend them."""
+        def filtered(twin, samples):
+            """The context at each step."""
+            return [dict(twin.step({"x": x}).data) for x in samples]
+
+        samples = [1.0, 3.0, 2.0, 6.0]
+        expected = filtered(Twin().add_filter(Smoother("x")), samples)
+
+        original = Twin().add_filter(Smoother("x"))
+        filtered(original, samples[:2])
+        save_checkpoint(original, tmp_path / "smoother.h5")
+        if load == "rebuild":
+            restarted = load_checkpoint(tmp_path / "smoother.h5")
+        else:
+            restarted = restore_checkpoint(
+                Twin().add_filter(Smoother("x")), tmp_path / "smoother.h5"
+            )
+        assert_same(filtered(restarted, samples[2:]), expected[2:])
 
     def test_a_state_only_file_says_how_to_load_it(self, tmp_path):
         """Pointing at restore_checkpoint rather than failing on a missing group."""

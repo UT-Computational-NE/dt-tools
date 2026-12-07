@@ -265,6 +265,21 @@ class GapError(FilterError):
         super().__init__(reason)
 
 
+def _as_float(number: Any) -> float:
+    """*number* as a float, or ±inf for an int too large for one.
+
+    Args:
+        number: A real number.
+
+    Returns:
+        The float, infinite when *number* is out of a float's range.
+    """
+    try:
+        return float(number)
+    except OverflowError:
+        return math.inf if number > 0 else -math.inf
+
+
 class Filter(Checkpointable, ABC):
     """Conditions one context key in place, once per step.
 
@@ -342,6 +357,29 @@ class Filter(Checkpointable, ABC):
         """
         if self._seen:
             self.commit(self._last_input)
+
+    def state_dict(self) -> dict[str, Any]:
+        """The state, with a real last input saved as a float.
+
+        The raw input is kept as it arrived, so the context and any error
+        carry the sample itself.  Saved, an int too large for the 64 bits a
+        checkpoint stores an int in would not fit, so a real number is saved
+        as a float: ±inf past a float's range.  Any other last input --
+        None, a bool, a non-number -- is saved as it is.
+
+        Losing precision costs nothing: a restored last input is never
+        folded in, because a twin always runs :meth:`apply_to`, which
+        overwrites it, before :meth:`commit_step` reads it.
+
+        Returns:
+            As :meth:`~dt_tools.core.checkpoint.Checkpointable.state_dict`.
+        """
+        state = super().state_dict()
+        # Absent when a subclass's state_attrs replace the base ones.
+        raw = state.get("last_input")
+        if isinstance(raw, Real) and not isinstance(raw, bool):
+            state["last_input"] = _as_float(raw)
+        return state
 
     @abstractmethod
     def estimate(self, value: Any, ctx: Mapping[str, Any]) -> Any:
@@ -538,21 +576,6 @@ class ScalarKalman(Filter):
         }
 
 
-def _as_float(number: Any) -> float:
-    """*number* as a float, or ±inf for an int too large for one.
-
-    Args:
-        number: A real number.
-
-    Returns:
-        The float, infinite when *number* is out of a float's range.
-    """
-    try:
-        return float(number)
-    except OverflowError:
-        return math.inf if number > 0 else -math.inf
-
-
 class HoldLastGood(Filter):
     """Replaces a bad sample with the last good value of its key.
 
@@ -717,24 +740,6 @@ class HoldLastGood(Filter):
         held_value, self._held = self._hold(value)
         self._last_good = held_value
         self._pending_held = None
-
-    def state_dict(self) -> dict[str, Any]:
-        """The state, with the last raw input saved as a float.
-
-        The raw input is kept as it arrived, so a :class:`GapError` and the
-        context carry the sample itself.  Saved, an int too large for a
-        float -- or for the 64 bits a checkpoint stores an int in -- would
-        not fit, so a number is saved as the float it is judged as: ±inf
-        past a float's range, which is still a bad sample.
-
-        Returns:
-            As :meth:`~dt_tools.core.checkpoint.Checkpointable.state_dict`.
-        """
-        state = super().state_dict()
-        raw = state["last_input"]
-        if isinstance(raw, Real) and not isinstance(raw, bool):
-            state["last_input"] = _as_float(raw)
-        return state
 
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
         """Put back the saved state, dropping any uncommitted count."""
