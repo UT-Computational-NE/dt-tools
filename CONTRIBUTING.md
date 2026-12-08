@@ -78,8 +78,9 @@ flag in the context is scored as a measurement.
 
 **Example:** `_is_number` in `dt_tools/io/comparison.py`, which
 `ComparisonReporter` uses for `settle` and for a pair's reference. Its `lag`
-check does the same for `int`, and `test_a_lag_is_a_whole_number_of_steps`
-passes it `True`.
+check does the same for `Integral`, and
+`test_a_lag_is_a_whole_number_of_steps` passes it `True`. `HoldLastGood`'s
+`max_held` check in `dt_tools/core/filters.py` is another.
 
 ## 5. A constructor checks each argument as it was given
 

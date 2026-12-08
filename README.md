@@ -677,7 +677,7 @@ Each directory under `examples/` is runnable with `python run.py`.
 ## Development
 
 ```bash
-pip install -e ".[dev,viz]"
+pip install -e ".[dev,viz,physics,hdf5]"
 pytest                    # the suite
 pylint dt_tools           # the package is held at 10.00/10
 ```
