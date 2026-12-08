@@ -306,7 +306,7 @@ class TestRestart:
             """The context at each step."""
             return [dict(twin.step({"x": x}).data) for x in samples]
 
-        samples = [1.0, 3.0, 2.0, 6.0]
+        samples = [1.0, 3.0, 5.0, 6.0]
         expected = filtered(make_twin(), samples)
 
         original = make_twin()
@@ -314,6 +314,8 @@ class TestRestart:
         save_checkpoint(original, tmp_path / "smoother.h5")
         restarted = reload(make_twin, tmp_path / "smoother.h5")
         assert_same(filtered(restarted, samples[2:]), expected[2:])
+        # A fresh Smoother would give 5.0 first, so a lost _ema shows.
+        assert [ctx["x"] for ctx in expected[2:]] == [3.5, 4.75]
 
     def test_a_state_only_file_says_how_to_load_it(self, tmp_path):
         """Pointing at restore_checkpoint rather than failing on a missing group."""
