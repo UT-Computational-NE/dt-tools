@@ -153,6 +153,16 @@ def assert_same(left: list[dict], right: list[dict]) -> None:
             )
 
 
+def rebuild(_make_twin, path) -> Twin:
+    """The twin rebuilt from *path* alone, with none built by hand."""
+    return load_checkpoint(path)
+
+
+def restore(make_twin, path) -> Twin:
+    """The state in *path*, restored into a twin from *make_twin*."""
+    return restore_checkpoint(make_twin(), path)
+
+
 class TestRestart:
     def test_a_rebuilt_twin_steps_on_exactly_as_the_original(self, tmp_path):
         """Bit for bit, from the file alone."""
@@ -179,8 +189,8 @@ class TestRestart:
         fresh = restore_checkpoint(reactor(), tmp_path / "state.h5")
         assert_same(march(fresh, 5, 8), expected[5:])
 
-    @pytest.mark.parametrize("load", ["rebuild", "restore"])
-    def test_a_hold_restarts_partway_through_a_gap(self, tmp_path, load):
+    @pytest.mark.parametrize("reload", [rebuild, restore])
+    def test_a_hold_restarts_partway_through_a_gap(self, tmp_path, reload):
         """The next bad sample is held as if the run had not stopped."""
         def make_twin():
             """A twin that does nothing but hold power."""
@@ -199,15 +209,12 @@ class TestRestart:
         original = make_twin()
         held(original, samples[:4])
         save_checkpoint(original, tmp_path / "gap.h5")
-        if load == "rebuild":
-            restarted = load_checkpoint(tmp_path / "gap.h5")
-        else:
-            restarted = restore_checkpoint(make_twin(), tmp_path / "gap.h5")
+        restarted = reload(make_twin, tmp_path / "gap.h5")
         assert held(restarted, samples[4:]) == expected[4:]
         assert expected[4:] == [(51.0, 3), (51.0, 4), (52.0, 0)]
 
-    @pytest.mark.parametrize("load", ["rebuild", "restore"])
-    def test_held_filter_diagnostics_restart(self, tmp_path, load):
+    @pytest.mark.parametrize("reload", [rebuild, restore])
+    def test_held_filter_diagnostics_restart(self, tmp_path, reload):
         """A skipped step after a restart repeats what the run step showed."""
         def make_twin():
             """A held and a smoothed power, from a model on every other step."""
@@ -233,16 +240,13 @@ class TestRestart:
         original = make_twin()
         diagnostics(original, 3)
         save_checkpoint(original, tmp_path / "skip.h5")
-        if load == "rebuild":
-            restarted = load_checkpoint(tmp_path / "skip.h5")
-        else:
-            restarted = restore_checkpoint(make_twin(), tmp_path / "skip.h5")
+        restarted = reload(make_twin, tmp_path / "skip.h5")
         assert diagnostics(restarted, 1) == expected[3:]
         assert expected[3] == expected[2]
 
-    @pytest.mark.parametrize("load", ["rebuild", "restore"])
+    @pytest.mark.parametrize("reload", [rebuild, restore])
     def test_a_hold_of_an_int_too_large_for_a_float_saves(
-        self, tmp_path, load
+        self, tmp_path, reload
     ):
         """Huge ints held, or passed, still leave a state a file can hold."""
         def make_twin():
@@ -262,17 +266,14 @@ class TestRestart:
         original = make_twin()
         held(original, samples[:3])
         save_checkpoint(original, tmp_path / "huge.h5")
-        if load == "rebuild":
-            restarted = load_checkpoint(tmp_path / "huge.h5")
-        else:
-            restarted = restore_checkpoint(make_twin(), tmp_path / "huge.h5")
+        restarted = reload(make_twin, tmp_path / "huge.h5")
         assert held(restarted, samples[3:]) == expected[3:]
         assert expected[3:] == [(1e20, 3), (52.0, 0)]
 
-    @pytest.mark.parametrize("load", ["rebuild", "restore"])
+    @pytest.mark.parametrize("reload", [rebuild, restore])
     @pytest.mark.parametrize("make_filter", [ScalarKalman, Passthrough])
     def test_a_filter_whose_last_input_is_beyond_64_bits_saves(
-        self, tmp_path, load, make_filter
+        self, tmp_path, reload, make_filter
     ):
         """Any filter, not only a hold: the last input is saved as a float."""
         def make_twin():
@@ -289,33 +290,29 @@ class TestRestart:
         original = make_twin()
         filtered(original, samples[:2])
         save_checkpoint(original, tmp_path / "huge.h5")
-        if load == "rebuild":
-            restarted = load_checkpoint(tmp_path / "huge.h5")
-        else:
-            restarted = restore_checkpoint(make_twin(), tmp_path / "huge.h5")
+        restarted = reload(make_twin, tmp_path / "huge.h5")
         assert_same(filtered(restarted, samples[2:]), expected[2:])
 
-    @pytest.mark.parametrize("load", ["rebuild", "restore"])
+    @pytest.mark.parametrize("reload", [rebuild, restore])
     def test_a_filter_whose_state_leaves_out_its_last_input_saves(
-        self, tmp_path, load
+        self, tmp_path, reload
     ):
         """A subclass may replace the base state_attrs, not extend them."""
+        def make_twin():
+            """A twin that does nothing but smooth x."""
+            return Twin().add_filter(Smoother("x"))
+
         def filtered(twin, samples):
             """The context at each step."""
             return [dict(twin.step({"x": x}).data) for x in samples]
 
         samples = [1.0, 3.0, 2.0, 6.0]
-        expected = filtered(Twin().add_filter(Smoother("x")), samples)
+        expected = filtered(make_twin(), samples)
 
-        original = Twin().add_filter(Smoother("x"))
+        original = make_twin()
         filtered(original, samples[:2])
         save_checkpoint(original, tmp_path / "smoother.h5")
-        if load == "rebuild":
-            restarted = load_checkpoint(tmp_path / "smoother.h5")
-        else:
-            restarted = restore_checkpoint(
-                Twin().add_filter(Smoother("x")), tmp_path / "smoother.h5"
-            )
+        restarted = reload(make_twin, tmp_path / "smoother.h5")
         assert_same(filtered(restarted, samples[2:]), expected[2:])
 
     def test_a_state_only_file_says_how_to_load_it(self, tmp_path):
