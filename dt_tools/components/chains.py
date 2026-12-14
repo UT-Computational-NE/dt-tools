@@ -13,9 +13,10 @@ overridden afterwards by building one directly instead.
 
 .. warning::
 
-   The data below are the standard textbook values for U-235 thermal
-   fission at 2200 m/s, adequate for a demonstration or a scoping model.
-   They are *not* evaluated library data and carry no spectrum weighting.
+   The data below are textbook values for U-235 thermal fission at
+   2200 m/s, adequate for a demonstration or a scoping model.  They are
+   *not* a consistent evaluated library and carry no spectrum weighting.
+   :data:`NUCLEAR_DATA` says where each one comes from.
    For quantitative work, pass cross sections from your own evaluation --
    which is what the ``*_xs`` arguments are for, and what
    :mod:`dt_tools.components.xs` exists to make state-dependent.
@@ -53,6 +54,19 @@ __all__ = [
 #: thermal fission yields (atoms per fission) for the chains below.
 #: Exposed so a model can read the values it is relying on, or build a
 #: variant chain from them.
+#:
+#: Sources:
+#:
+#: - Yields: J. R. Lamarsh and A. J. Baratta, *Introduction to Nuclear
+#:   Engineering*, 3rd ed. (Prentice Hall, 2001), Table 7.5, from M. E. Meek
+#:   and B. F. Rider, GE report NEDO-12154 (1972).  The table lists the
+#:   chain yield carried here on Nd-149 as the yield of Pm-149.
+#: - Xe-135 cross section: Lamarsh and Baratta, p. 377.
+#: - Sm-149 cross section: S. F. Mughabghab, *Neutron Cross Sections*,
+#:   Vol. 1, Part B (Academic Press, 1984).
+#: - Half-lives: ENSDF, via NNDC NuDat.  Xe-135 and Pm-149 match the
+#:   current evaluations.  I-135 (6.57 h) and Nd-149 (1.728 h) sit inside
+#:   the uncertainty of the current 6.58(3) h and 1.726(5) h.
 NUCLEAR_DATA = {
     # Xenon chain.  I-135 carries the cumulative chain yield; Xe-135 has a
     # small independent yield on top of what iodine decay feeds it.

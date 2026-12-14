@@ -29,7 +29,7 @@ import numpy as np
 
 # The reactor this example runs on is repository data, not library data:
 # dt_tools solves clad fuel pins and does not carry any facility's.  See
-# fixtures/triga.py, and netl_triga_dt.facility.element for its real home.
+# fixtures/triga.py; its real home is UT's facility model (not public).
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from dt_tools import Component, Twin  # noqa: E402

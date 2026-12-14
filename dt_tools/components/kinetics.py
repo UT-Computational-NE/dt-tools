@@ -277,9 +277,16 @@ class DelayedNeutronData(Checkpointable):
         )
 
 
-#: Six-group delayed neutron data for U-235 thermal fission, matching
-#: ``rom_refactor/dt_config.py``.  Precursors, longest-lived first: Br-87,
-#: I-137, Br-89, I-138, Br-90, Br-91.
+#: Six-group delayed neutron data for U-235.  Precursors, longest-lived
+#: first: Br-87, I-137, Br-89, I-138, Br-90, Br-91.
+#:
+#: Despite the name, these are Keepin's U-235 *fast*-fission groups
+#: (G. R. Keepin, *Physics of Nuclear Kinetics*, Addison-Wesley, 1965;
+#: G. R. Keepin, T. F. Wimett and R. K. Zeigler, Phys. Rev. 107 (1957)
+#: 1044).  Keepin's thermal-fission groups differ: decay constants 0.0124,
+#: 0.0305, 0.111, 0.301, 1.14 and 3.01 1/s.  The fractions match his fast
+#: set exactly, as do four of the decay constants.  Groups 2 and 3 do not:
+#: Keepin prints 0.0317 and 0.115 1/s, not 0.0318 and 0.116.
 #:
 #: There is deliberately no eight-group set here.  The solver does not care
 #: how many groups there are, so pass your own::
