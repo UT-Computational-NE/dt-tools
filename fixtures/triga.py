@@ -1,21 +1,21 @@
 """A UT TRIGA fuel element, for this repository's tests and examples.
 
-Correlations and dimensions from UT's model of the NETL TRIGA, its
-TRIGA Mark II.  Temperatures in kelvin, lengths in metres.
+Correlations and dimensions from UT's model of its NETL TRIGA Mark II.
+Temperatures in kelvin, lengths in metres.
 
 Where the numbers come from:
 
 - *Published.*  The Zircaloy conductivity is MATPRO's.  The gap
-  conductance is the standard TRIGA value.  The fuel radius and active
-  length are a standard stainless-clad TRIGA element's.  The UZrH heat
-  capacity reproduces a mix of published uranium and zirconium-hydride
-  fits.  Each function's docstring gives its source.
-- *UT NETL TRIGA only.*  The surface heat transfer fit, the element count
-  and the rest of the geometry describe UT's reactor.  They are not
-  general TRIGA correlations.
-- *Unsourced.*  The zirconium heat capacity, the UZrH conductivity and
-  both stainless steel fits come from UT's facility model (not public).
-  No published source for them has been identified.
+  conductance is the standard TRIGA value.  The fuel radius, active length
+  and clad thickness are a standard stainless-clad TRIGA element's.  The
+  UZrH specific heat reproduces a mix of published uranium and
+  zirconium-hydride fits.  Each function's docstring gives its source.
+- *UT NETL TRIGA only.*  The surface heat transfer fit, the element count,
+  the gap width and the zirconium rod radius describe UT's reactor.  They
+  are not general TRIGA values.
+- *Unsourced.*  The zirconium heat capacity, the UZrH conductivity, both
+  densities and both stainless steel properties come from UT's facility
+  model (not public).  No published source for them has been identified.
 
 **This is data, not library code.**  It described one facility's hardware
 while it shipped as ``dt_tools.components.thermal.triga``, which is the
@@ -74,7 +74,8 @@ def uzrh_heat_capacity(t: Any) -> Any:
       Mater. 294 (2001) 94, as quoted secondhand.  The paper itself has
       not been checked.
 
-    The mix matches three coefficients exactly and the constant to 0.02%.
+    The mix matches three coefficients to the digits printed here, and the
+    constant to 0.02%.
     The density has no identified published source.
 
     Named rather than a lambda so a checkpoint can store it.
@@ -90,7 +91,7 @@ def triga_fuel() -> Material:
 
     The conductivity quartic comes from UT's facility model and has no
     identified published source.  It rises from about 14 W/m/K at 300 K
-    to 18 W/m/K above 600 K.  M. T. Simnad, Nucl. Eng. Des. 64 (1981) 403,
+    to 18 W/m/K at 600 K, then slowly to 19 W/m/K at 1000 K.  M. T. Simnad, Nucl. Eng. Des. 64 (1981) 403,
     gives UZrH1.6 as about 18 W/m/K and insensitive to temperature.
     """
     return Material(
@@ -134,13 +135,14 @@ def triga_surface_htc(power: float) -> float:
 def triga_pin(cells: int = 10, **kwargs: Any) -> "FuelPin":
     """A UT TRIGA fuel element, meshed and ready to solve.
 
-    The geometry and the 114-element count describe the UT NETL TRIGA.  The
-    fuel radius (0.018161 m) and active length (0.381 m) are a standard
+    The 114-element count, the gap width and the zirconium rod radius
+    describe the UT NETL TRIGA.  The fuel radius (1.43 in diameter), the
+    active length (15 in) and the clad thickness (0.020 in) are a standard
     stainless-clad TRIGA element's.  The 2840 W/m^2/K gap conductance
     (500 Btu/h/ft^2/F) is the value representative of standard TRIGA fuel.
-    All three appear in the Kansas State University TRIGA Mark II safety
-    analysis report (NRC ML052590053, 2005): Table 4.6, with the gap
-    conductance from its Appendix A.
+    The Kansas State University TRIGA Mark II safety analysis report
+    (NRC ML052590053, 2005) gives the dimensions in Table 4.1 and the gap
+    conductance in Appendix A.
 
     Args:
         cells: Cells per solid layer.
