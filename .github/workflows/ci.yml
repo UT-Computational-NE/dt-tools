@@ -238,3 +238,40 @@ jobs:
 
       - name: Check the package metadata
         run: twine check dist/*
+
+      - name: Wheel must carry the BSD-3-Clause license
+        # Checks the wheel pip installs, not pyproject.toml: a packaging
+        # change that drops the license file or the license expression fails
+        # here even if the source still declares them.
+        run: |
+          python - <<'PY'
+          import glob
+          import zipfile
+          from email.parser import HeaderParser
+
+          (wheel,) = glob.glob("dist/*.whl")
+          with zipfile.ZipFile(wheel) as zf:
+              (meta_path,) = [
+                  n for n in zf.namelist() if n.endswith(".dist-info/METADATA")
+              ]
+              meta = HeaderParser().parsestr(zf.read(meta_path).decode())
+              expression = meta["License-Expression"]
+              assert expression == "BSD-3-Clause", (
+                  f"wheel declares License-Expression {expression!r}"
+              )
+
+              license_files = meta.get_all("License-File") or []
+              assert "LICENSE" in license_files, (
+                  f"wheel bundles license files {license_files}, not LICENSE"
+              )
+              dist_info = meta_path.rsplit("/", 1)[0]
+              text = zf.read(f"{dist_info}/licenses/LICENSE").decode()
+              copyright_line = (
+                  "Copyright (c) 2026, Board of Regents, "
+                  "The University of Texas System"
+              )
+              assert copyright_line in text, (
+                  "bundled LICENSE lacks the Board of Regents copyright line"
+              )
+          print(f"{wheel}: {expression}, {copyright_line}")
+          PY

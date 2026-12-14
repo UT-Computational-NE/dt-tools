@@ -690,6 +690,6 @@ The coding standards are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Copyright 2026 The University of Texas at Austin.
+Copyright (c) 2026, Board of Regents, The University of Texas System.
 
-Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE).
+Licensed under the BSD 3-Clause License — see [LICENSE](LICENSE).
