@@ -8,9 +8,10 @@ facility's hardware.
 
 The UT TRIGA element that used to sit in
 ``dt_tools.components.thermal.triga`` lives here now.  Its home as *data*
-is the facility package that owns that reactor
-(``netl_triga_dt.facility.element``); this is the copy the framework's own
-tests are written against.
+is UT's facility model (not public); this is the copy the framework's own
+tests are written against.  :mod:`fixtures.triga` says which of its values
+are published, which describe the UT NETL TRIGA only, and which have no
+identified source.
 """
 
 from fixtures.triga import (

@@ -1,16 +1,29 @@
 """A UT TRIGA fuel element, for this repository's tests and examples.
 
-Correlations and dimensions matching ``rom_refactor/dt_rom.py``.
-Temperatures in kelvin, lengths in metres.
+Correlations and dimensions from UT's model of the NETL TRIGA, its
+TRIGA Mark II.  Temperatures in kelvin, lengths in metres.
+
+Where the numbers come from:
+
+- *Published.*  The Zircaloy conductivity is MATPRO's.  The gap
+  conductance is the standard TRIGA value.  The fuel radius and active
+  length are a standard stainless-clad TRIGA element's.  The UZrH heat
+  capacity reproduces a mix of published uranium and zirconium-hydride
+  fits.  Each function's docstring gives its source.
+- *UT NETL TRIGA only.*  The surface heat transfer fit, the element count
+  and the rest of the geometry describe UT's reactor.  They are not
+  general TRIGA correlations.
+- *Unsourced.*  The zirconium heat capacity, the UZrH conductivity and
+  both stainless steel fits come from UT's facility model (not public).
+  No published source for them has been identified.
 
 **This is data, not library code.**  It described one facility's hardware
 while it shipped as ``dt_tools.components.thermal.triga``, which is the
 wrong place for it: a framework that solves clad fuel pins should not
-carry a particular reactor's material fits and radii.  Its home is the
-facility package that owns that reactor -- see
-``netl_triga_dt.facility.element`` -- and this copy exists only because a
-solver test needs real materials to solve against, and the golden values
-throughout ``tests/test_thermal.py`` are tuned to these.
+carry a particular reactor's material fits and radii.  Its home is UT's
+facility model, and this copy exists only because a solver test needs
+real materials to solve against, and the golden values throughout
+``tests/test_thermal.py`` are tuned to these.
 
 Nothing here is privileged: pass different materials to
 :class:`~dt_tools.components.thermal.pin.FuelPin`, or override any of them
@@ -35,7 +48,13 @@ __all__ = [
 
 
 def triga_zirconium() -> Material:
-    """Zirconium centre rod."""
+    """Zirconium centre rod.
+
+    The conductivity is MATPRO's Zircaloy-2/-4 correlation (NUREG/CR-6150,
+    Rev. 2, Vol. 4, Eq. 4-22), applied here to the zirconium rod.  The heat
+    capacity, a density of 6600 kg/m^3 times a linear specific heat, comes
+    from UT's facility model and has no identified published source.
+    """
     return Material(
         name="zirconium",
         conductivity=[7.51, 0.0209, -1.45e-5, 7.67e-9],
@@ -46,6 +65,18 @@ def triga_zirconium() -> Material:
 def uzrh_heat_capacity(t: Any) -> Any:
     """UZrH volumetric heat capacity, J/m^3/K.
 
+    A density of 5982 kg/m^3 times a specific heat that reproduces a mix
+    by mass of 8.5 wt% uranium and 91.5 wt% ZrH1.6:
+
+    - Uranium: IAEA, *Thermophysical Properties of Materials for Nuclear
+      Engineering: A Tutorial and Collection of Data* (2008), Eq. 2.3.
+    - ZrH1.6: the zirconium-hydride fit of Yamanaka et al., J. Nucl.
+      Mater. 294 (2001) 94, as quoted secondhand.  The paper itself has
+      not been checked.
+
+    The mix matches three coefficients exactly and the constant to 0.02%.
+    The density has no identified published source.
+
     Named rather than a lambda so a checkpoint can store it.
     """
     return 5982.0 * (330.407 + 0.348 * t + 8.65e-6 * t**2 - 1.194e7 / t**2)
@@ -55,7 +86,12 @@ def triga_fuel() -> Material:
     """Uranium-zirconium-hydride fuel.
 
     The heat capacity carries a ``1/T**2`` term, so it cannot be a
-    polynomial.
+    polynomial; :func:`uzrh_heat_capacity` gives its source.
+
+    The conductivity quartic comes from UT's facility model and has no
+    identified published source.  It rises from about 14 W/m/K at 300 K
+    to 18 W/m/K above 600 K.  M. T. Simnad, Nucl. Eng. Des. 64 (1981) 403,
+    gives UZrH1.6 as about 18 W/m/K and insensitive to temperature.
     """
     return Material(
         name="uzrh_fuel",
@@ -65,7 +101,11 @@ def triga_fuel() -> Material:
 
 
 def triga_clad() -> Material:
-    """Stainless steel clad."""
+    """Stainless steel clad.
+
+    Both the conductivity and the heat capacity come from UT's facility
+    model and have no identified published source.
+    """
     return Material(
         name="ss_clad",
         conductivity=[10.75, 0.013],
@@ -76,8 +116,10 @@ def triga_clad() -> Material:
 def triga_surface_htc(power: float) -> float:
     """Clad-surface heat transfer coefficient, W/m^2/K.
 
-    An empirical fit against *total core* power, so it rises with power as
-    natural circulation strengthens.  About 800 W/m^2/K at 100 kW.
+    An empirical fit for the UT NETL TRIGA against *total core* power, so
+    it rises with power as natural circulation strengthens.  About
+    800 W/m^2/K at 100 kW.  It describes that reactor only; it is not a
+    general TRIGA correlation.
 
     Args:
         power: Total core power, W.
@@ -91,6 +133,14 @@ def triga_surface_htc(power: float) -> float:
 
 def triga_pin(cells: int = 10, **kwargs: Any) -> "FuelPin":
     """A UT TRIGA fuel element, meshed and ready to solve.
+
+    The geometry and the 114-element count describe the UT NETL TRIGA.  The
+    fuel radius (0.018161 m) and active length (0.381 m) are a standard
+    stainless-clad TRIGA element's.  The 2840 W/m^2/K gap conductance
+    (500 Btu/h/ft^2/F) is the value representative of standard TRIGA fuel.
+    All three appear in the Kansas State University TRIGA Mark II safety
+    analysis report (NRC ML052590053, 2005): Table 4.6, with the gap
+    conductance from its Appendix A.
 
     Args:
         cells: Cells per solid layer.
