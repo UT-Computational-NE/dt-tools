@@ -7,7 +7,7 @@ name = "dt_tools"
 version = "0.1.0"
 description = "Digital Twin Tools - A plug-and-play component-based simulation framework"
 readme = "README.md"
-license = "Apache-2.0"
+license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
