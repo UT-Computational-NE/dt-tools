@@ -6,13 +6,13 @@ Temperatures in kelvin, lengths in metres.
 Where the numbers come from:
 
 - *Published.*  The Zircaloy conductivity is MATPRO's.  The gap
-  conductance is the standard TRIGA value.  The zirconium rod, the clad,
-  the active length and the element count are those UT reports to the NRC
-  for its own elements.  The UZrH specific heat reproduces a mix of
-  published uranium and zirconium-hydride fits.  Each function's docstring
-  gives its source.
-- *UT NETL TRIGA only.*  The surface heat transfer fit, the element count
-  and the geometry describe UT's reactor.  They are not general TRIGA
+  conductance is the standard TRIGA value.  The zirconium rod, the clad
+  and the active length are a standard General Atomics stainless-clad
+  element's, the elements UT's reactor runs, as UT reports them to the
+  NRC.  The UZrH specific heat reproduces a mix of published uranium and
+  zirconium-hydride fits.  Each function's docstring gives its source.
+- *UT NETL TRIGA only.*  The surface heat transfer fit and the
+  114-element count describe UT's reactor.  They are not general TRIGA
   values.
 - *Unsourced.*  The zirconium heat capacity, the UZrH conductivity, both
   densities, both stainless steel properties, and the fuel radius with
@@ -139,12 +139,13 @@ def triga_surface_htc(power: float) -> float:
 def triga_pin(cells: int = 10, **kwargs: Any) -> "FuelPin":
     """A UT TRIGA fuel element, meshed and ready to solve.
 
-    The geometry describes the UT NETL TRIGA.  UT's *Neutronics Report and
-    Thermal Hydraulic Analysis of the University of Texas (UT) TRIGA
-    Reactor* (NRC ADAMS ML23040A303, February 2023) gives, in Table 1:
-    a 0.25 in zirconium rod, a 15 in fuel length, and a 0.020 in clad of
-    1.475 in outside diameter.  The same report runs a 114-element core.
-    This pin matches all of those, so its clad runs from 1.435 to 1.475 in.
+    The UT NETL TRIGA runs standard General Atomics stainless-clad
+    elements.  UT's *Neutronics Report and Thermal Hydraulic Analysis of
+    the University of Texas (UT) TRIGA Reactor* (NRC ADAMS ML23040A303,
+    February 2023) gives them in Table 1: a 0.25 in zirconium rod, a 15 in
+    fuel length, and a 0.020 in clad of 1.475 in outside diameter.  This
+    pin matches all of those, so its clad runs from 1.435 to 1.475 in.  The
+    114-element count is UT's core, from the same report.
 
     The fuel radius does not match Table 1.  Table 1 gives a 1.435 in fuel
     meat, filling the clad.  This pin puts the fuel surface at 1.43 in
