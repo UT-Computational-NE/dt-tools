@@ -17,14 +17,14 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - All authors, and a maintainer, in the package metadata.
 - A Contributor Covenant 3.0 code of conduct.
 - `SECURITY.md`, on how to report a vulnerability privately.
+- A note in the README and `pyproject.toml` that the `xs` extra needs read
+  access to the private `xs_tools` repository.
 
 ### Changed
 
 - Relicensed from Apache-2.0 to BSD-3-Clause, copyright Board of Regents,
   The University of Texas System.
 - Code comments cite published sources instead of private repositories.
-- The README and package metadata say that the `xs` extra needs read access
-  to the private `xs_tools` repository.
 - The package version comes from git tags. A build between releases names
   its commit, and so does the `dt_tools_version` stamp in checkpoints and
   HDF5 output. A source tree that isn't installed reports `0+unknown`.

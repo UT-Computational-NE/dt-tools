@@ -361,11 +361,14 @@ jobs:
               meta = HeaderParser().parsestr(zf.read(meta_path).decode())
               built = meta["Version"]
           assert "site-packages" in dt_tools.__file__, (
-              f"imported dt_tools from {dt_tools.__file__}, not the wheel"
+              f"imported dt_tools from {dt_tools.__file__}, not the wheel; "
+              "run this check from a directory outside the checkout"
           )
           assert dt_tools.__version__ == built, (
               f"dt_tools.__version__ is {dt_tools.__version__!r}, "
-              f"but the wheel was built as {built!r}"
+              f"but the wheel was built as {built!r}; check that "
+              "dt_tools/__init__.py reads __version__ from importlib.metadata "
+              "and hard-codes no version"
           )
           assert built != "0.0.0" and "unknown" not in built, (
               f"the wheel was built as fallback version {built!r}; check that "

@@ -60,10 +60,15 @@ def test_importing_dt_tools_does_not_import_importlib_metadata() -> None:
     assert completed.returncode == 0
 
 
-def test_any_other_missing_attribute_still_raises() -> None:
+@pytest.mark.parametrize(
+    "name",
+    # One on each side of "__version__" in sort order: "T" < "_" < "t".
+    ["Twinn", "twinn"],
+)
+def test_any_other_missing_attribute_still_raises(name: str) -> None:
     """Only ``__version__`` is looked up lazily; a typo is still an error."""
-    with pytest.raises(AttributeError, match="no attribute 'Twinn'"):
-        _ = dt_tools.Twinn
+    with pytest.raises(AttributeError, match=f"no attribute '{name}'"):
+        getattr(dt_tools, name)
 
 
 def test_a_source_tree_that_is_not_installed_is_0_unknown() -> None:
@@ -73,3 +78,11 @@ def test_a_source_tree_that_is_not_installed_is_0_unknown() -> None:
         _version_with_lookup("raise metadata.PackageNotFoundError(name)")
         == "0+unknown"
     )
+
+
+def test_a_broken_metadata_lookup_is_not_hidden_as_0_unknown() -> None:
+    """Only a missing distribution falls back. Any other failure would stamp
+    every file ``0+unknown`` without saying why, so it raises instead."""
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        _version_with_lookup("raise ValueError('corrupt METADATA')")
+    assert "ValueError: corrupt METADATA" in caught.value.stderr
