@@ -241,8 +241,9 @@ jobs:
 
       - name: Wheel must carry the BSD-3-Clause license, authors and maintainer
         # Checks the wheel pip installs, not pyproject.toml: a packaging
-        # change that drops the license file, the license expression or a
-        # person fails here even if the source still declares them.
+        # change that drops the license file, the license expression, an
+        # author or the maintainer fails here even if the source still
+        # declares them.
         run: |
           python - <<'PY'
           import glob
@@ -275,9 +276,13 @@ jobs:
                   "bundled LICENSE lacks the Board of Regents copyright line"
               )
 
-          # Everyone here is listed with an email, so all of them belong in
-          # the -email fields; someone listed by name alone would move to
-          # Author or Maintainer and fail here.
+          # Every author and maintainer in pyproject.toml has an email, so
+          # the -email fields hold the complete lists. A name-only entry
+          # lands in Author or Maintainer instead, and fails here.
+          for field in ("Author", "Maintainer"):
+              assert not meta.get_all(field), (
+                  f"wheel lists name-only {field}: {meta.get_all(field)}"
+              )
           authors = getaddresses(meta.get_all("Author-email") or [])
           assert authors == [
               ("Ben Collins", "ben.collins@veracitynuclear.com"),
