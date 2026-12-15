@@ -65,10 +65,22 @@ EXTRA_HINTS = [(where, hint) for where, hint in HINTS if not hint.startswith(XS_
 def test_the_scan_finds_the_hints() -> None:
     """An empty scan would pass every test below without checking one."""
     xs_tools_hints = [where for where, hint in HINTS if hint.startswith(XS_TOOLS)]
-    for source in ("dt_tools/components/kinetics.py", "README.md"):
+    for source in (
+        "dt_tools/components/kinetics.py",
+        "README.md",
+        "examples/02_simple_triga/README.md",
+    ):
         assert any(where.startswith(source) for where, _ in EXTRA_HINTS), source
     for source in ("dt_tools/components/multigroup/xs_set.py", "README.md"):
         assert any(where.startswith(source) for where in xs_tools_hints), source
+
+
+@pytest.mark.parametrize(("where", "hint"), HINTS, ids=IDS)
+def test_a_hint_is_named_by_the_line_that_holds_it(where: str, hint: str) -> None:
+    """The test id and every failure message point at this line."""
+    path, number = where.rsplit(":", 1)
+    lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    assert hint in lines[int(number) - 1], f"{where} does not hold {hint}"
 
 
 @pytest.mark.parametrize(("where", "hint"), HINTS, ids=IDS)
