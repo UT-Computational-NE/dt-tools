@@ -40,7 +40,15 @@ without becoming mandatory:
 pip install -e ".[viz]"    # networkx + matplotlib, for plot_graph
 pip install -e ".[net]"    # msgpack, pyzmq, numpy, for the network streams
 pip install -e ".[dev]"    # pytest, coverage, pylint, and the network extras
+pip install -e ".[xs]"     # xs_tools, for cross sections from a trained model
 ```
+
+The `xs` extra needs read access to the GitHub repository
+`veracity-nuclear/xs_tools`, which is not public. pip installs it with
+`git clone`, so without access the install stops at that clone: GitHub
+answers "Repository not found", or git asks for a username and password, and
+pip reports `git clone ... did not run successfully` with exit code 128. The
+core and every other extra install without it.
 
 ## The three pieces
 
