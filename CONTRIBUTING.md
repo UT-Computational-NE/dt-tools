@@ -111,3 +111,25 @@ converting it in `apply_to` changed `GapError.value`. The conversion now lives
 in `Filter.state_dict`, for every filter (#65), and
 `test_a_gap_error_in_a_twin_carries_the_raw_sample` checks that
 `GapError.value` is still the int `10**400`.
+
+## Changelog
+
+A PR that changes user-visible behavior adds a line under `[Unreleased]` in
+[`CHANGELOG.md`](CHANGELOG.md), under the heading that fits (Added, Changed,
+Fixed, ...). Tests, CI and refactors need no entry. Review checks this, not
+CI.
+
+## Releasing
+
+The maintainer releases by hand, whenever `[Unreleased]` holds something
+worth shipping. The version comes from the tag (ADR 0002), so no file is
+bumped.
+
+1. In one commit, rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`, open a new
+   empty `[Unreleased]` above it, update the comparison links at the bottom
+   of `CHANGELOG.md` (the first release adds them), and set `version` and `date-released` in
+   `CITATION.cff`.
+2. Create the annotated tag `vX.Y.Z` on that commit and push it:
+   `git tag -a vX.Y.Z -m "dt-tools X.Y.Z"` then `git push origin vX.Y.Z`.
+3. Create a GitHub Release from the tag, with that version's changelog
+   section as its notes.

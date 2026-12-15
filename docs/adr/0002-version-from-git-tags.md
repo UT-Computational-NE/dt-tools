@@ -1,0 +1,15 @@
+# The package version comes from git tags
+
+dt-tools takes its version from annotated `vX.Y.Z` git tags through setuptools-scm, and `dt_tools.__version__` reads the installed package's metadata; no file in the tree holds a version number. Every checkpoint and HDF5 output records `dt_tools_version` as provenance, and only a version derived from git makes that stamp name the code that wrote it: a tagged commit builds as its release, and any later commit as a `.devN+g<hash>` version naming the exact commit. Before this, a hand-typed `0.1.0` stamped every file from 121 commits alike.
+
+## Considered Options
+
+- **A static version in `pyproject.toml`**, read through package metadata: simpler, but a tag can disagree with it, and every commit between releases claims the last release's number.
+- **Static versions in both `pyproject.toml` and `dt_tools/__init__.py`, with a CI check that they match**: the most moving parts, with the same weakness between releases.
+
+## Consequences
+
+- CI must check out full history and tags (`fetch-depth: 0`), or builds report a `0.1.dev…` version.
+- An editable install keeps the version it had when `pip install -e` last ran.
+- A build needs a git checkout or an sdist; a bare copy of the source tree has no version.
+- Cutting a release needs no version-bump commit: the changelog heading and the tag are the release.

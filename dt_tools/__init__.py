@@ -1,6 +1,7 @@
 """dt_tools - Digital Twin Tools for plug-and-play component-based simulation."""
 
-__version__ = "0.1.0"
+from importlib.metadata import PackageNotFoundError as _NotInstalled
+from importlib.metadata import version as _installed_version
 
 from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.core.context import Context
@@ -31,6 +32,13 @@ from dt_tools.core.resolve import (
 )
 from dt_tools.core.twin import Twin
 from dt_tools.core.visualize import plot_graph, print_graph
+
+# setuptools-scm derives the version from git tags at build time (ADR 0002),
+# so no file holds it. A bare source tree has no installed metadata.
+try:
+    __version__ = _installed_version("dt_tools")
+except _NotInstalled:
+    __version__ = "0+unknown"
 
 __all__ = [
     "Checkpointable",

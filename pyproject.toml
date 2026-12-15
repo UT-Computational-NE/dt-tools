@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=77.0", "wheel"]
+requires = ["setuptools>=77.0", "setuptools-scm>=8", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dt_tools"
-version = "0.1.0"
+# From annotated vX.Y.Z tags, through setuptools-scm (ADR 0002).
+dynamic = ["version"]
 description = "Digital Twin Tools - A plug-and-play component-based simulation framework"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -65,6 +66,10 @@ net = [
     "pyzmq>=25.0",
     "numpy>=1.24",
 ]
+
+[tool.setuptools_scm]
+# The defaults: a tagged commit builds as its release, and a later one as
+# the next patch's .devN+g<hash>. Before the first tag, 0.1.devN+g<hash>.
 
 [tool.setuptools.packages.find]
 where = ["."]
