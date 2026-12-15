@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -13,13 +14,14 @@ ROOT = Path(__file__).parent.parent
 
 def _version_with_lookup(body: str) -> str:
     """``dt_tools.__version__`` in a fresh interpreter, where looking up
-    dt_tools's metadata runs ``body``, one Python statement with ``name`` and
-    ``metadata`` in scope, such as ``return '1.2.3'``."""
+    the reactor-dt-tools distribution's metadata runs ``body``, one Python
+    statement with ``name`` and ``metadata`` in scope, such as
+    ``return '1.2.3'``."""
     code = (
         "import importlib.metadata as metadata\n"
         "real = metadata.version\n"
         "def version(name):\n"
-        "    if name != 'dt_tools':\n"
+        "    if name != 'reactor-dt-tools':\n"
         "        return real(name)\n"
         f"    {body}\n"
         "metadata.version = version\n"
@@ -43,6 +45,12 @@ def test_the_version_is_the_installed_package_metadata() -> None:
         _version_with_lookup("return '4.5.6.dev7+gabc1234'")
         == "4.5.6.dev7+gabc1234"
     )
+
+
+def test_the_version_is_that_of_the_reactor_dt_tools_distribution() -> None:
+    """The package installs as reactor-dt-tools and imports as dt_tools
+    (ADR 0003), so the version is the one pip reports for reactor-dt-tools."""
+    assert dt_tools.__version__ == metadata.version("reactor-dt-tools")
 
 
 def test_importing_dt_tools_does_not_import_importlib_metadata() -> None:

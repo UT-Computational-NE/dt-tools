@@ -46,7 +46,7 @@ Layout
 Requires numpy, and scipy for ``InversePointKinetics`` with
 ``between_samples="constant_reactivity"``::
 
-    pip install dt_tools[physics]
+    pip install "reactor-dt-tools[physics]"
 """
 
 # Past the 1000-line cap. Point kinetics and its inverse share their
@@ -71,7 +71,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised by install shape
     raise ImportError(
         "dt_tools.components requires numpy. Install it with:  "
-        "pip install dt_tools[physics]"
+        'pip install "reactor-dt-tools[physics]"'
     ) from exc
 
 
@@ -953,7 +953,7 @@ def _import_brentq() -> Callable[..., float]:
     except ImportError as exc:
         raise ImportError(
             "between_samples='constant_reactivity' requires scipy. Install "
-            "it with:  pip install dt_tools[physics]"
+            'it with:  pip install "reactor-dt-tools[physics]"'
         ) from exc
     return brentq
 

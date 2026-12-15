@@ -21,7 +21,7 @@ lose what they were.
 
 Requires h5py::
 
-    pip install dt_tools[hdf5]
+    pip install "reactor-dt-tools[hdf5]"
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised by install shape
     raise ImportError(
         "dt_tools.io.hdf5 requires numpy and h5py. Install them with:  "
-        "pip install dt_tools[hdf5]"
+        'pip install "reactor-dt-tools[hdf5]"'
     ) from exc
 
 try:
@@ -47,7 +47,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised by install shape
     raise ImportError(
         "dt_tools.io.hdf5 requires h5py. Install it with:  "
-        "pip install dt_tools[hdf5]"
+        'pip install "reactor-dt-tools[hdf5]"'
     ) from exc
 
 __all__ = ["Hdf5Reporter", "read_series", "step_group_name"]

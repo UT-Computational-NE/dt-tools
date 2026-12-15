@@ -1,0 +1,101 @@
+name: Publish
+
+# Uploads a published release to PyPI as reactor-dt-tools. PyPI's trusted
+# publisher names this file and the environment `pypi` (#92), so renaming
+# either breaks the upload. No token or secret is stored: the upload job
+# proves who it is with a short-lived OpenID Connect token.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history and tags: setuptools-scm reads the version from them.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build the wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+
+      - name: Check the package metadata
+        run: twine check --strict dist/*
+
+      - name: The version must be the release tag
+        # A tag that setuptools-scm cannot read, or a shallow checkout, builds
+        # a .dev or +local version, and PyPI names are permanent: refuse
+        # anything but the tag's own version before uploading.
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python - <<'PY'
+          import glob
+          import os
+          import zipfile
+          from email.parser import HeaderParser
+
+          tag = os.environ["TAG"]
+          assert tag.startswith("v"), (
+              f"release tag {tag!r} is not vX.Y.Z; tag the release vX.Y.Z"
+          )
+          expected = tag[1:]
+          (wheel,) = glob.glob("dist/*.whl")
+          with zipfile.ZipFile(wheel) as zf:
+              (meta_path,) = [
+                  n for n in zf.namelist() if n.endswith(".dist-info/METADATA")
+              ]
+              meta = HeaderParser().parsestr(zf.read(meta_path).decode())
+          built = meta["Version"]
+          assert ".dev" not in built and "+" not in built, (
+              f"built {built!r}, a dev or local version, not a release; tag "
+              "the release vX.Y.Z on the commit it was cut from, and check "
+              "that actions/checkout has fetch-depth: 0"
+          )
+          assert built == expected, (
+              f"built {built!r}, but the release is tagged {tag!r}; tag the "
+              f"release v{built}, or write the tag as setuptools-scm "
+              "normalizes it"
+          )
+          (sdist,) = glob.glob("dist/*.tar.gz")
+          assert os.path.basename(sdist) == f"reactor_dt_tools-{built}.tar.gz", (
+              f"sdist {sdist} is not version {built}; rebuild both from the "
+              "same checkout"
+          )
+          print(f"{wheel} and {sdist}: {built}, from tag {tag}")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  upload:
+    name: upload to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/reactor-dt-tools/
+    permissions:
+      # Trusted publishing: the OpenID Connect token PyPI checks.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
