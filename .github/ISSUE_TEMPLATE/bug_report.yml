@@ -74,9 +74,9 @@ body:
         - label: "`viz`"
         - label: "`physics`"
         - label: "`hdf5`"
-        - label: "`xs` (needs read access to the non-public `veracity-nuclear/xs_tools`)"
         - label: "`net`"
         - label: "`dev`"
+        - label: "xs_tools, installed by hand (needs read access to the non-public `veracity-nuclear/xs_tools`)"
 
   - type: textarea
     id: traceback
