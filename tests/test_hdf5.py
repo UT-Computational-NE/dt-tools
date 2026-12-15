@@ -7,6 +7,7 @@ own bookkeeping, so the layout is checked as a reader would see it.
 import numpy as np
 import pytest
 
+import dt_tools
 from dt_tools import Component, Twin
 from dt_tools.io import CsvSource, Reporters, run
 
@@ -122,7 +123,7 @@ class TestLayout:
         with h5py.File(archive, "r") as handle:
             assert handle.attrs["format"] == "dt_tools/hdf5-state-groups"
             assert handle.attrs["steps"] == 4
-            assert handle.attrs["dt_tools_version"]
+            assert handle.attrs["dt_tools_version"] == dt_tools.__version__
             assert "T" in handle.attrs["created"]  # ISO 8601
 
     def test_a_reused_buffer_is_not_aliased(self, archive) -> None:

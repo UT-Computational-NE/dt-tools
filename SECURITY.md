@@ -15,8 +15,8 @@ Include what you found, how to reproduce it, and which commit you tested.
 
 ## Supported versions
 
-Only the latest `master` receives security fixes. There are no older release
-lines.
+Security fixes go to the latest release, and ship in the next patch release.
+Until the first release, only the latest `master` is supported.
 
 ## What to expect
 
