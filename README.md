@@ -701,6 +701,9 @@ the code and its docs use, such as *reactivity* and *gap*, are defined in
 [GLOSSARY.md](GLOSSARY.md), and the reasons behind project decisions are
 recorded in [docs/adr/](docs/adr/).
 
+Everyone taking part in the project is expected to follow the
+[code of conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
 Copyright (c) 2026, Board of Regents, The University of Texas System.
