@@ -38,6 +38,7 @@ def _hints() -> list[tuple[str, str]]:
 
 HINTS = _hints()
 IDS = [where for where, _ in HINTS]
+EXTRA_HINTS = [(where, hint) for where, hint in HINTS if "[" in hint]
 
 
 def test_the_scan_finds_the_hints() -> None:
@@ -56,16 +57,17 @@ def test_a_hint_is_one_quoted_requirement(where: str, hint: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("where", "hint"),
-    [(w, h) for w, h in HINTS if "[" in h],
-    ids=[w for w, h in HINTS if "[" in h],
+    ("where", "hint"), EXTRA_HINTS, ids=[where for where, _ in EXTRA_HINTS]
 )
 def test_a_hint_names_an_extra_of_the_distribution_that_installs_dt_tools(
     where: str, hint: str
 ) -> None:
     """Following the hint installs this package with the extra it names."""
     match = REQUIREMENT.match(hint)
-    assert match, f"{where}: {hint} is not one quoted requirement"
+    assert match, (
+        f"{where}: write the hint as pip install \"<name>[<extra>]\", "
+        f"not pip install {hint}"
+    )
     # A checkout's egg-info lists the installed distribution a second time.
     owners = set(metadata.packages_distributions()["dt_tools"])
     assert len(owners) == 1, (
