@@ -284,7 +284,7 @@ jobs:
           # header, not across the two.
           expected = {
               "Author-email": [
-                  ("Ben Collins", "ben.collins@veracitynuclear.com"),
+                  ("Ben Collins", "ben.collins@utexas.edu"),
                   ("Jonathan Salem", "js97242@my.utexas.edu"),
                   ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
               ],

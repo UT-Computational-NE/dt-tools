@@ -11,7 +11,7 @@ license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
-    {name = "Ben Collins", email = "ben.collins@veracitynuclear.com"},
+    {name = "Ben Collins", email = "ben.collins@utexas.edu"},
     {name = "Jonathan Salem", email = "js97242@my.utexas.edu"},
     {name = "Nick Luciano", email = "nicholas.luciano@austin.utexas.edu"},
 ]
