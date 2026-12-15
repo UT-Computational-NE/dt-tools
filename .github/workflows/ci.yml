@@ -332,8 +332,15 @@ jobs:
         # dt_tools.__version__ reads it back from the installed metadata. A
         # missing build dependency builds as 0.0.0, and a version that cannot
         # be read is 0+unknown; either would stamp every checkpoint wrongly.
-        # Run outside the checkout so the import is the wheel, not the source.
+        # A shallow checkout builds as 0.1.dev1, which looks like a version,
+        # so it is refused by name. Run outside the checkout so the import is
+        # the wheel, not the source.
         run: |
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            echo "::error::shallow checkout: the version needs full history" \
+              "and tags. Give actions/checkout fetch-depth: 0."
+            exit 1
+          fi
           pip install dist/*.whl
           cd "$RUNNER_TEMP"
           python - <<'PY'
@@ -361,7 +368,7 @@ jobs:
           )
           assert built != "0.0.0" and "unknown" not in built, (
               f"the wheel was built as fallback version {built!r}; check that "
-              "the checkout has full history and tags (fetch-depth: 0)"
+              "pyproject.toml lists setuptools-scm in [build-system] requires"
           )
           print(f"{wheel}: dt_tools {dt_tools.__version__}")
           PY

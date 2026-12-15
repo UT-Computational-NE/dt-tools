@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dt_tools"
-# From annotated vX.Y.Z tags, through setuptools-scm (ADR 0002).
+# From the vX.Y.Z release tags, through setuptools-scm (ADR 0002).
 dynamic = ["version"]
 description = "Digital Twin Tools - A plug-and-play component-based simulation framework"
 readme = "README.md"

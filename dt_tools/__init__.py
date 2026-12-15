@@ -1,6 +1,6 @@
 """dt_tools - Digital Twin Tools for plug-and-play component-based simulation."""
 
-from importlib.metadata import PackageNotFoundError as _NotInstalled
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _installed_version
 
 from dt_tools.core.checkpoint import Checkpointable
@@ -37,7 +37,7 @@ from dt_tools.core.visualize import plot_graph, print_graph
 # so no file holds it. A bare source tree has no installed metadata.
 try:
     __version__ = _installed_version("dt_tools")
-except _NotInstalled:
+except _PackageNotFoundError:
     __version__ = "0+unknown"
 
 __all__ = [

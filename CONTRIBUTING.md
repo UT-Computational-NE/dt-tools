@@ -122,13 +122,14 @@ CI.
 ## Releasing
 
 The maintainer releases by hand, whenever `[Unreleased]` holds something
-worth shipping. The version comes from the tag (ADR 0002), so no file is
-bumped.
+worth shipping. The package takes its version from the tag (ADR 0002).
+`CITATION.cff` is the one file that names it, so a citation can say which
+release was used.
 
 1. In one commit, rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`, open a new
    empty `[Unreleased]` above it, update the comparison links at the bottom
-   of `CHANGELOG.md` (the first release adds them), and set `version` and `date-released` in
-   `CITATION.cff`.
+   of `CHANGELOG.md` (the first release adds them), and set `version` and
+   `date-released` in `CITATION.cff`.
 2. Create the annotated tag `vX.Y.Z` on that commit and push it:
    `git tag -a vX.Y.Z -m "dt-tools X.Y.Z"` then `git push origin vX.Y.Z`.
 3. Create a GitHub Release from the tag, with that version's changelog
