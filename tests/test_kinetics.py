@@ -17,9 +17,12 @@ import numpy as np
 import pytest
 
 from dt_tools import Component, Twin, components
-from dt_tools.components import U235_FAST_6GROUP, kinetics
-from dt_tools.components.kinetics import (
+from dt_tools.components import (
+    U235_FAST_6GROUP,
     U235_THERMAL_6GROUP,
+    kinetics,
+)
+from dt_tools.components.kinetics import (
     DelayedNeutronData,
     KineticsParameters,
     PointKinetics,
@@ -250,7 +253,7 @@ class TestDelayedNeutronData:
         assert data.fractions == pytest.approx([0.5, 0.5])
 
     def test_the_shipped_set_is_six_groups(self) -> None:
-        """The verified U-235 thermal set."""
+        """The shipped U-235 thermal set."""
         assert U235_THERMAL_6GROUP.groups == 6
         assert len(U235_THERMAL_6GROUP) == 6
         assert U235_THERMAL_6GROUP.fractions.sum() == pytest.approx(1.0)
@@ -265,7 +268,7 @@ class TestDelayedNeutronData:
         assert after == pytest.approx(before, rel=1e-12)
 
     @pytest.mark.parametrize(
-        "name,label,fractions,decay_constants",
+        "attr,name,fractions,decay_constants",
         [
             pytest.param(
                 "U235_THERMAL_6GROUP",
@@ -284,7 +287,7 @@ class TestDelayedNeutronData:
         ],
     )
     def test_the_shipped_sets_are_keepins(
-        self, name, label, fractions, decay_constants
+        self, attr, name, fractions, decay_constants
     ) -> None:
         """Keepin (1965), digit for digit, as the doc comments cite them.
 
@@ -293,10 +296,10 @@ class TestDelayedNeutronData:
         being public there, and in both ``__all__`` lists, is part of what
         ships.
         """
-        assert name in components.__all__
-        assert name in kinetics.__all__
-        data = getattr(components, name)
-        assert data.name == label
+        assert attr in components.__all__
+        assert attr in kinetics.__all__
+        data = getattr(components, attr)
+        assert data.name == name
         assert data.fractions.tolist() == fractions
         assert data.decay_constants.tolist() == decay_constants
 
@@ -310,11 +313,11 @@ class TestDelayedNeutronData:
     def test_the_collapsed_constant(self, data, expected) -> None:
         """The one-group λ is 1 / Σ aᵢ/λᵢ, worked by hand from Keepin.
 
-        Thermal: 2.6613 + 7.1803 + 1.7658 + 1.3123 + 0.1009 + 0.0140
-        = 13.0345 s, so λ = 0.07672 1/s.
+        Thermal: 2.66129 + 7.18033 + 1.76577 + 1.31229 + 0.10088 + 0.01395
+        = 13.03451 s, so λ = 0.07672 1/s.
 
-        Fast: 2.9921 + 6.7192 + 1.6348 + 1.3087 + 0.0914 + 0.0067
-        = 12.7530 s, so λ = 0.07841 1/s.
+        Fast: 2.99213 + 6.71924 + 1.63478 + 1.30868 + 0.09143 + 0.00672
+        = 12.75298 s, so λ = 0.07841 1/s.
 
         The tolerance is tight enough to reject 0.0786, the collapse of the
         fast set with 0.0318 and 0.116 in groups 2 and 3.

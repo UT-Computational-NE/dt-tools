@@ -282,10 +282,10 @@ class DelayedNeutronData(Checkpointable):
 #: longest-lived first: Br-87, I-137, Br-89, I-138, Br-90, Br-91.
 #:
 #: G. R. Keepin's thermal-fission groups (*Physics of Nuclear Kinetics*,
-#: Addison-Wesley, 1965), which J. R. Lamarsh and A. J. Baratta,
-#: *Introduction to Nuclear Engineering*, 3rd ed., Table 3.5, quote from him.
-#: Unlike the fast set below, these digits have not yet been checked against
-#: a printed copy of that table.
+#: Addison-Wesley, 1965), as printed in J. R. Lamarsh and A. J. Baratta,
+#: *Introduction to Nuclear Engineering*, 3rd ed. (Prentice Hall, 2001),
+#: Table 3.5.  The decay constants are its λᵢ column.  The fractions are its
+#: βᵢ column divided by its total β = 0.0065, to three places.
 #:
 #: There is deliberately no eight-group set here.  The solver does not care
 #: how many groups there are, so pass your own::
