@@ -33,7 +33,9 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - The package is installed as `reactor-dt-tools`; the import is still
   `dt_tools`. If you installed dt-tools from a checkout before this, run
   `pip uninstall dt_tools` before reinstalling, or two distributions will own
-  the same package. Install hints now read
+  the same package. If you already reinstalled, run `pip uninstall dt_tools`
+  and then reinstall once more: the uninstall deletes the files both own.
+  Install hints now read
   `pip install "reactor-dt-tools[<extra>]"`.
 
 ### Removed

@@ -70,9 +70,10 @@ def test_a_hint_names_an_extra_of_the_distribution_that_installs_dt_tools(
     )
     # A checkout's egg-info lists the installed distribution a second time.
     owners = set(metadata.packages_distributions()["dt_tools"])
+    # Uninstalling the stale one deletes the files both own, so reinstall.
     assert len(owners) == 1, (
         f"dt_tools is installed by {sorted(owners)}; pip uninstall all but "
-        "reactor-dt-tools"
+        "reactor-dt-tools, then reinstall it (pip install -e . in a checkout)"
     )
     (distribution,) = owners
     assert match["name"] == distribution, (
