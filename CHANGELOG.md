@@ -18,6 +18,7 @@ The first public release.
 - `CITATION.cff`, so dt-tools can be cited, and a `.mailmap`.
 - All authors, and a maintainer, in the package metadata.
 - A Contributor Covenant 3.0 code of conduct.
+- `SECURITY.md`, on how to report a vulnerability privately.
 
 ### Changed
 
