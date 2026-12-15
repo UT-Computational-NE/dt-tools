@@ -693,3 +693,6 @@ The coding standards are in [CONTRIBUTING.md](CONTRIBUTING.md).
 Copyright (c) 2026, Board of Regents, The University of Texas System.
 
 Licensed under the BSD 3-Clause License — see [LICENSE](LICENSE).
+
+To cite dt-tools, use [CITATION.cff](CITATION.cff), or GitHub's "Cite this
+repository" button, which reads it.

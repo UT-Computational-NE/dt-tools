@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use dt-tools in your work, please cite it as below."
+type: software
+title: dt-tools
+authors:
+  - given-names: Ben
+    family-names: Collins
+    affiliation: The University of Texas at Austin
+  - given-names: Jonathan
+    family-names: Salem
+    affiliation: The University of Texas at Austin
+  - given-names: Nick
+    family-names: Luciano
+    affiliation: The University of Texas at Austin
+license: BSD-3-Clause
+repository-code: "https://github.com/UT-Computational-NE/dt-tools"
