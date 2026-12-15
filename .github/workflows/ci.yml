@@ -24,6 +24,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: setuptools-scm reads the version from them.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -44,6 +47,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: setuptools-scm reads the version from them.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -82,6 +88,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: setuptools-scm reads the version from them.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -106,6 +115,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: setuptools-scm reads the version from them.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -171,6 +183,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: setuptools-scm reads the version from them.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -232,6 +247,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags: setuptools-scm reads the version from them.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -313,4 +331,55 @@ jobs:
               )
           print(f"{wheel}: {expression}, {copyright_line}")
           print(f"authors and maintainers {expected}")
+          PY
+
+      - name: Installed wheel must report the version it was built as
+        # setuptools-scm writes the version from git tags, and
+        # dt_tools.__version__ reads it back from the installed metadata. A
+        # missing build dependency or [tool.setuptools_scm] table builds as
+        # 0.0.0, and a version that cannot be read is 0+unknown; either would
+        # stamp every checkpoint wrongly.
+        # A shallow checkout builds as 0.1.dev1, which looks like a version,
+        # so it is refused by name. Run outside the checkout so the import is
+        # the wheel, not the source.
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            echo "::error::shallow checkout: the version needs full history" \
+              "and tags. Give actions/checkout fetch-depth: 0."
+            exit 1
+          fi
+          pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          python - <<'PY'
+          import glob
+          import os
+          import zipfile
+          from email.parser import HeaderParser
+
+          import dt_tools
+
+          dist = os.path.join(os.environ["GITHUB_WORKSPACE"], "dist")
+          (wheel,) = glob.glob(os.path.join(dist, "*.whl"))
+          with zipfile.ZipFile(wheel) as zf:
+              (meta_path,) = [
+                  n for n in zf.namelist() if n.endswith(".dist-info/METADATA")
+              ]
+              meta = HeaderParser().parsestr(zf.read(meta_path).decode())
+              built = meta["Version"]
+          assert "site-packages" in dt_tools.__file__, (
+              f"imported dt_tools from {dt_tools.__file__}, not the wheel; "
+              "run this check from a directory outside the checkout"
+          )
+          assert dt_tools.__version__ == built, (
+              f"dt_tools.__version__ is {dt_tools.__version__!r}, "
+              f"but the wheel was built as {built!r}; check that "
+              "dt_tools/__init__.py reads __version__ from importlib.metadata "
+              "and hard-codes no version"
+          )
+          assert built != "0.0.0" and "unknown" not in built, (
+              f"the wheel was built as fallback version {built!r}; check that "
+              "pyproject.toml lists setuptools-scm in [build-system] requires "
+              "and still has a [tool.setuptools_scm] table"
+          )
+          print(f"{wheel}: dt_tools {dt_tools.__version__}")
           PY

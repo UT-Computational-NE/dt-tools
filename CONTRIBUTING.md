@@ -39,6 +39,17 @@ nobody notices. This came up in every review round, more than any other rule.
 samples", when `max_held=1`. Change `max_held == 1` to `max_held == 2` in
 `GapError.__init__`, and `test_a_limit_of_one_says_sample` fails.
 
+A comparison guard has two sides to break. Test it with an input on each
+side of its boundary: for `!=`, changing it to `<` and to `>` must each turn
+a test red, and for `==`, changing it to `<=` and to `>=` must. A test from
+one side pins only that side.
+
+**Example:** `dt_tools.__getattr__` raises `AttributeError` when
+`name != "__version__"`. `test_any_other_missing_attribute_still_raises`
+tries `Twinn` and `twinn`, which sort before and after `"__version__"`.
+With `Twinn` alone, changing `!=` to `<` passed the whole suite, and
+`dt_tools.twinn` returned the version string (#88).
+
 ## 2. Advice in an error message is tested by following it
 
 When an error tells the user what to do, a test does what it says, and the
@@ -111,3 +122,26 @@ converting it in `apply_to` changed `GapError.value`. The conversion now lives
 in `Filter.state_dict`, for every filter (#65), and
 `test_a_gap_error_in_a_twin_carries_the_raw_sample` checks that
 `GapError.value` is still the int `10**400`.
+
+## Changelog
+
+A PR that changes user-visible behavior adds a line under `[Unreleased]` in
+[`CHANGELOG.md`](CHANGELOG.md), under the heading that fits (Added, Changed,
+Fixed, ...). Tests, CI and refactors need no entry. Review checks this, not
+CI.
+
+## Releasing
+
+The maintainer releases by hand, whenever `[Unreleased]` holds something
+worth shipping. The package takes its version from the tag (ADR 0002).
+`CITATION.cff` is the one file that names it, so a citation can say which
+release was used.
+
+1. In one commit, rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`, open a new
+   empty `[Unreleased]` above it, update the comparison links at the bottom
+   of `CHANGELOG.md` (the first release adds them), and set `version` and
+   `date-released` in `CITATION.cff`.
+2. Create the annotated tag `vX.Y.Z` on that commit and push it:
+   `git tag -a vX.Y.Z -m "dt-tools X.Y.Z"` then `git push origin vX.Y.Z`.
+3. Create a GitHub Release from the tag, with that version's changelog
+   section as its notes.

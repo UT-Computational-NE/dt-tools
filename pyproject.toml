@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=77.0", "wheel"]
+requires = ["setuptools>=77.0", "setuptools-scm>=8", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dt_tools"
-version = "0.1.0"
+# From the vX.Y.Z release tags, through setuptools-scm (ADR 0002).
+dynamic = ["version"]
 description = "Digital Twin Tools - A plug-and-play component-based simulation framework"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -66,6 +67,11 @@ net = [
     "numpy>=1.24",
 ]
 
+[tool.setuptools_scm]
+# Empty, but load-bearing: without this table the build is 0.0.0. The
+# defaults: a tagged commit builds as its release, and a later one as the
+# next patch's .devN+g<hash>. Before the first tag, 0.1.devN+g<hash>.
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["dt_tools*"]
@@ -84,13 +90,14 @@ ignore-paths = ["examples", "build"]
 [tool.pylint."messages control"]
 # Each of these is a deliberate choice in this codebase, not a backlog.
 disable = [
-    # Four lazy imports are load-bearing. twin -> visualize and
+    # Five lazy imports are load-bearing. twin -> visualize and
     # visualize -> twin would be circular at module level, matplotlib
     # and networkx are imported inside plot_graph so that the viz extra
-    # stays genuinely optional, and scipy is imported only by
+    # stays genuinely optional, scipy is imported only by
     # InversePointKinetics(between_samples="constant_reactivity") so that
-    # import dt_tools.components stays light. Hoisting any of them breaks
-    # something.
+    # import dt_tools.components stays light, and importlib.metadata only
+    # when dt_tools.__version__ is first read, since it doubles the time
+    # import dt_tools takes. Hoisting any of them breaks something.
     "import-outside-toplevel",
     # dt_tools.__all__ and dt_tools.core.__all__ are identical on purpose,
     # and a test asserts they stay that way.

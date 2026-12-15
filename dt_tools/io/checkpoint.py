@@ -689,8 +689,8 @@ class CheckpointReporter(Reporter):
 
 def _version() -> str:
     """The installed dt_tools version, for the file's provenance."""
-    from dt_tools import (  # pylint: disable=import-outside-toplevel,cyclic-import
-        __version__,
-    )
+    # The package's __getattr__ reads it on first use, which pylint can't see
+    # through a from-import.
+    import dt_tools  # pylint: disable=import-outside-toplevel,cyclic-import
 
-    return __version__
+    return dt_tools.__version__

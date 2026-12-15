@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
+import dt_tools
 from dt_tools import (
     Component,
     Derived,
@@ -556,6 +557,12 @@ class TestFile:
         meta = checkpoint_metadata(tmp_path / "c.h5")
         assert meta["steps"] == 7
         assert meta["format"] == "dt_tools.checkpoint"
+
+    def test_the_file_records_the_dt_tools_version(self, tmp_path):
+        """For provenance: the version that wrote it, which names a commit."""
+        save_checkpoint(Twin(), tmp_path / "c.h5")
+        meta = checkpoint_metadata(tmp_path / "c.h5")
+        assert meta["dt_tools_version"] == dt_tools.__version__
 
     def test_reserved_metadata_is_refused(self, tmp_path):
         """The format's attributes cannot be overwritten."""
