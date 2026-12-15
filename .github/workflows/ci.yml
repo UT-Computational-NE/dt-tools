@@ -276,23 +276,35 @@ jobs:
                   "bundled LICENSE lacks the Board of Regents copyright line"
               )
 
-          # Every author and maintainer in pyproject.toml has an email, so
-          # the -email fields hold the complete lists. A name-only entry
-          # lands in Author or Maintainer instead, and fails here.
-          for field in ("Author", "Maintainer"):
-              assert not meta.get_all(field), (
-                  f"wheel lists name-only {field}: {meta.get_all(field)}"
+          # Who the wheel lists, by header. setuptools writes each person
+          # with an email to Author-email or Maintainer-email, and joins
+          # everyone without one into Author or Maintainer. Someone who
+          # declines to publish an email therefore moves from an -email list
+          # to the name-only list below it. Order is checked within each
+          # header, not across the two.
+          expected = {
+              "Author-email": [
+                  ("Ben Collins", "ben.collins@veracitynuclear.com"),
+                  ("Jonathan Salem", "js97242@my.utexas.edu"),
+                  ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
+              ],
+              "Author": [],
+              "Maintainer-email": [
+                  ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
+              ],
+              "Maintainer": [],
+          }
+          for field, people in expected.items():
+              headers = meta.get_all(field) or []
+              if field.endswith("-email"):
+                  listed = getaddresses(headers)
+              else:
+                  listed = [n.strip() for h in headers for n in h.split(",")]
+              assert listed == people, (
+                  f"wheel lists {field} {listed}, expected {people}; make "
+                  "pyproject.toml's authors and maintainers agree with this "
+                  "step's expected lists"
               )
-          authors = getaddresses(meta.get_all("Author-email") or [])
-          assert authors == [
-              ("Ben Collins", "ben.collins@veracitynuclear.com"),
-              ("Jonathan Salem", "js97242@my.utexas.edu"),
-              ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
-          ], f"wheel lists authors {authors}"
-          maintainers = getaddresses(meta.get_all("Maintainer-email") or [])
-          assert maintainers == [
-              ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
-          ], f"wheel lists maintainers {maintainers}"
           print(f"{wheel}: {expression}, {copyright_line}")
-          print(f"authors {authors}, maintainers {maintainers}")
+          print(f"authors and maintainers {expected}")
           PY
