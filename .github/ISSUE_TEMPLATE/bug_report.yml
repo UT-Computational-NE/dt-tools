@@ -1,0 +1,86 @@
+name: Bug report
+description: Something in dt-tools doesn't work as documented.
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please fill in each required field, so we
+        can reproduce it.
+
+        To report a security vulnerability, don't use this form. Follow the
+        [security policy](https://github.com/UT-Computational-NE/dt-tools/security/policy)
+        instead.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The actual behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected to happen
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: |
+        The shortest script that shows the bug. Leave out anything the bug
+        doesn't need.
+      render: python
+    validations:
+      required: true
+
+  - type: textarea
+    id: version
+    attributes:
+      label: dt-tools version
+      description: |
+        Paste the output of:
+
+        ```
+        python -c "import dt_tools; print(dt_tools.__version__)"
+        ```
+
+        If you installed from a git checkout, also run `git rev-parse HEAD`
+        in it and paste the commit hash. An editable install (`pip install -e`)
+        keeps the version it had when it was installed, so the version
+        alone can name an older commit. An install from `git+https://`
+        already names its commit in the version.
+    validations:
+      required: true
+
+  - type: input
+    id: python-os
+    attributes:
+      label: Python version and operating system
+      placeholder: Python 3.12.4 on Ubuntu 24.04
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: extras
+    attributes:
+      label: Installed extras
+      description: Which extras you installed, such as `pip install -e ".[physics,hdf5]"`.
+      options:
+        - label: "`viz`"
+        - label: "`physics`"
+        - label: "`hdf5`"
+        - label: "`xs` (needs read access to the non-public `veracity-nuclear/xs_tools`)"
+        - label: "`net`"
+        - label: "`dev`"
+
+  - type: textarea
+    id: traceback
+    attributes:
+      label: Full traceback
+      description: If there was an error, paste the whole traceback.
+      render: text
