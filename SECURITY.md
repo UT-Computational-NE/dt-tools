@@ -7,8 +7,7 @@ or pull request for them.
 
 1. **GitHub (preferred).** Go to the repository's
    [Security tab](https://github.com/UT-Computational-NE/dt-tools/security)
-   and click "Report a vulnerability". This opens a private report that only
-   the maintainers can see.
+   and click "Report a vulnerability". This opens a report that is not public.
 2. **Email.** If you don't use GitHub, or the form isn't available, email the
    maintainer, Nick Luciano, at nicholas.luciano@austin.utexas.edu.
 
@@ -29,8 +28,8 @@ basis. There is no committed deadline for a fix.
 - **`xs_tools` and `ml_tools`.** These are private repositories that outside
   reporters can't reach. Report a vulnerability in them to dt-tools through
   the channels above, and the maintainers forward it.
-- **Public dependencies**, such as numpy and scipy. Report a vulnerability in
-  them to that project.
+- **Public dependencies.** Report a vulnerability in a public dependency, such
+  as numpy or scipy, to that project.
 
 ## Disclosure and credit
 
