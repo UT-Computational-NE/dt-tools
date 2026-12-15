@@ -20,3 +20,8 @@ verification/*.aux
 verification/*.log
 verification/*.out
 verification/*.toc
+
+# Local agent workflow files
+/AGENTS.md
+/docs/agents/
+.claude/
