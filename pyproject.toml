@@ -89,13 +89,14 @@ ignore-paths = ["examples", "build"]
 [tool.pylint."messages control"]
 # Each of these is a deliberate choice in this codebase, not a backlog.
 disable = [
-    # Four lazy imports are load-bearing. twin -> visualize and
+    # Five lazy imports are load-bearing. twin -> visualize and
     # visualize -> twin would be circular at module level, matplotlib
     # and networkx are imported inside plot_graph so that the viz extra
-    # stays genuinely optional, and scipy is imported only by
+    # stays genuinely optional, scipy is imported only by
     # InversePointKinetics(between_samples="constant_reactivity") so that
-    # import dt_tools.components stays light. Hoisting any of them breaks
-    # something.
+    # import dt_tools.components stays light, and importlib.metadata only
+    # when dt_tools.__version__ is first read, since it doubles the time
+    # import dt_tools takes. Hoisting any of them breaks something.
     "import-outside-toplevel",
     # dt_tools.__all__ and dt_tools.core.__all__ are identical on purpose,
     # and a test asserts they stay that way.
