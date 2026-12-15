@@ -17,8 +17,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - All authors, and a maintainer, in the package metadata.
 - A Contributor Covenant 3.0 code of conduct.
 - `SECURITY.md`, on how to report a vulnerability privately.
-- A note in the README and `pyproject.toml` that the `xs` extra needs read
-  access to the private `xs_tools` repository.
+- A note in the README that installing xs_tools needs read access to its
+  private repository.
 - `U235_FAST_6GROUP`, Keepin's six-group delayed neutron data for U-235 fast
   fission.
 

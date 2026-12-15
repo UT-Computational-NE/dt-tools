@@ -27,7 +27,8 @@ Nothing here imports it.  An ``XSSet`` is used through ``in``, ``[]`` and
 ``keys()``, so any mapping of name to array works and the adapter has
 nothing to install.  Predicting needs ``ml_tools``, which
 :func:`~dt_tools.components.ml.mltools_predict` imports on first use.
-xs_tools brings it.  Neither is on PyPI, so install xs_tools by hand::
+xs_tools depends on ml_tools, so installing it brings both.  Neither is on
+PyPI, so install xs_tools by hand::
 
     pip install "xs_tools @ git+https://github.com/veracity-nuclear/xs_tools"
 

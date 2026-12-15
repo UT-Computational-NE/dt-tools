@@ -144,4 +144,7 @@ release was used.
 2. Create the annotated tag `vX.Y.Z` on that commit and push it:
    `git tag -a vX.Y.Z -m "dt-tools X.Y.Z"` then `git push origin vX.Y.Z`.
 3. Create a GitHub Release from the tag, with that version's changelog
-   section as its notes.
+   section as its notes. Publishing it runs
+   [`publish.yml`](.github/workflows/publish.yml), which uploads the release
+   to PyPI as `reactor-dt-tools` once a maintainer approves the `pypi`
+   deployment. PyPI never takes a version twice, so check the tag first.
