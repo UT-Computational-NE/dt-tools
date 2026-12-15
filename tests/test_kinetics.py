@@ -16,7 +16,8 @@ import re
 import numpy as np
 import pytest
 
-from dt_tools import Component, Twin
+from dt_tools import Component, Twin, components
+from dt_tools.components import U235_FAST_6GROUP, kinetics
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
     DelayedNeutronData,
@@ -33,9 +34,10 @@ GEN_TIME = 4.6e-5
 ADVICE = re.compile(r"Take dt <= (\S+) s")
 EFOLDS = re.compile(r"e-folds it (\S+) times")
 
-#: Synthetic eight-group data. **Not** nuclear data -- it is the six-group
-#: set with its two largest groups split, which is enough to prove the solver
-#: does not care how many groups there are. Real work needs a real evaluation.
+#: Synthetic eight-group data. **Not** nuclear data -- it is roughly the fast
+#: six-group set with its two largest groups split, which is enough to prove
+#: the solver does not care how many groups there are. Real work needs a real
+#: evaluation.
 SYNTHETIC_8GROUP = DelayedNeutronData(
     fractions=[0.038, 0.107, 0.106, 0.188, 0.204, 0.203, 0.128, 0.026],
     decay_constants=[1.27e-2, 3.0e-2, 3.4e-2, 1.16e-1, 2.9e-1, 3.3e-1,
@@ -142,7 +144,7 @@ class TestPromptJump:
 
     Valid for ``Lambda/beta << t << 1/lambda_min`` -- after the prompt
     transient completes but before delayed neutrons respond. For these
-    parameters that is 6.6 ms << t << 79 s.
+    parameters that is 6.6 ms << t << 81 s.
     """
 
     @pytest.mark.parametrize("dollars", [0.05, 0.1, 0.2])
@@ -262,10 +264,63 @@ class TestDelayedNeutronData:
         assert collapsed.groups == 1
         assert after == pytest.approx(before, rel=1e-12)
 
-    def test_the_collapsed_constant_is_the_standard_value(self) -> None:
-        """About 0.0786 1/s for U-235, a well-known one-group figure."""
-        assert U235_THERMAL_6GROUP.collapse().decay_constants[0] == (
-            pytest.approx(0.0786, rel=0.01)
+    @pytest.mark.parametrize(
+        "name,label,fractions,decay_constants",
+        [
+            pytest.param(
+                "U235_THERMAL_6GROUP",
+                "U-235 thermal, 6 group",
+                [0.033, 0.219, 0.196, 0.395, 0.115, 0.042],
+                [0.0124, 0.0305, 0.111, 0.301, 1.14, 3.01],
+                id="thermal",
+            ),
+            pytest.param(
+                "U235_FAST_6GROUP",
+                "U-235 fast, 6 group",
+                [0.038, 0.213, 0.188, 0.407, 0.128, 0.026],
+                [0.0127, 0.0317, 0.115, 0.311, 1.40, 3.87],
+                id="fast",
+            ),
+        ],
+    )
+    def test_the_shipped_sets_are_keepins(
+        self, name, label, fractions, decay_constants
+    ) -> None:
+        """Keepin (1965), digit for digit, as the doc comments cite them.
+
+        Exact equality, so a one-digit edit to either constant fails here.
+        Each set is looked up by name on ``dt_tools.components``, because
+        being public there, and in both ``__all__`` lists, is part of what
+        ships.
+        """
+        assert name in components.__all__
+        assert name in kinetics.__all__
+        data = getattr(components, name)
+        assert data.name == label
+        assert data.fractions.tolist() == fractions
+        assert data.decay_constants.tolist() == decay_constants
+
+    @pytest.mark.parametrize(
+        "data,expected",
+        [
+            pytest.param(U235_THERMAL_6GROUP, 0.07672, id="thermal"),
+            pytest.param(U235_FAST_6GROUP, 0.07841, id="fast"),
+        ],
+    )
+    def test_the_collapsed_constant(self, data, expected) -> None:
+        """The one-group λ is 1 / Σ aᵢ/λᵢ, worked by hand from Keepin.
+
+        Thermal: 2.6613 + 7.1803 + 1.7658 + 1.3123 + 0.1009 + 0.0140
+        = 13.0345 s, so λ = 0.07672 1/s.
+
+        Fast: 2.9921 + 6.7192 + 1.6348 + 1.3087 + 0.0914 + 0.0067
+        = 12.7530 s, so λ = 0.07841 1/s.
+
+        The tolerance is tight enough to reject 0.0786, the collapse of the
+        fast set with 0.0318 and 0.116 in groups 2 and 3.
+        """
+        assert data.collapse().decay_constants[0] == (
+            pytest.approx(expected, rel=5e-4)
         )
 
     def test_collapsing_twice_changes_nothing(self) -> None:
@@ -787,7 +842,7 @@ class TestTwinIntegration:
         plan = twin.validate(seed)
         assert len(plan) == 1  # one coupled group
 
-        # Approach takes about 1000 s: the slowest precursor has a 79 s time
+        # Approach takes about 1000 s: the slowest precursor has an 81 s time
         # constant and the loop gain stretches that further. The fixed point
         # itself does not depend on the step size.
         for _ in range(3000):

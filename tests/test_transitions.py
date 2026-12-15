@@ -1195,7 +1195,7 @@ class TestTwoGroupKineticsBetweenSteadyStates:
 
     LOW, HIGH = 0.14, 0.30    # thermal absorption; k = 0.784 and 0.447
     #: Five stages, because the generator spans eight decades: the fast
-    #: prompt mode is 3.2 us, the slow one 25 us, and the tail 79 s.
+    #: prompt mode is 3.2 us, the slow one 25 us, and the tail 81 s.
     STAGES = ((1e-8, 1_000), (1e-7, 3_000), (1e-5, 1_000), (1e-3, 1_000),
               (1.0, 3_000))
     #: Where the marched path is compared to the exact one, in seconds.

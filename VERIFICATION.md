@@ -173,7 +173,7 @@ but not on the precursor rows, and the precursors being per unit volume.
 
 Both multigroup time constants are measured on one staged march — 1 µs for
 the prompt collapse, then 1 ms, then 1 s — because they are six decades
-apart (48 µs and 79 s) and no single step size shows both. Each is asserted
+apart (48 µs and 81 s) and no single step size shows both. Each is asserted
 twice: against the continuum value, and against `ln(1 + dt/τ)/dt`, the rate
 implicit Euler reproduces at the step used. The second is the tighter, and
 it is what says the remaining gap is the scheme's rather than the model's.
