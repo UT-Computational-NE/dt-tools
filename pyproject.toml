@@ -48,6 +48,9 @@ hdf5 = [
 ]
 # Cross sections from a trained xs_tools model. Neither package is on PyPI;
 # xs_tools declares its own dependency on ml_tools the same way.
+# veracity-nuclear/xs_tools is not public, so this extra needs read access
+# to it; without access pip's git clone fails and the install stops. The
+# core and every other extra install without it.
 xs = [
     "numpy>=1.24",
     "xs_tools @ git+https://github.com/veracity-nuclear/xs_tools",
