@@ -239,15 +239,16 @@ jobs:
       - name: Check the package metadata
         run: twine check dist/*
 
-      - name: Wheel must carry the BSD-3-Clause license
+      - name: Wheel must carry the BSD-3-Clause license, authors and maintainer
         # Checks the wheel pip installs, not pyproject.toml: a packaging
-        # change that drops the license file or the license expression fails
-        # here even if the source still declares them.
+        # change that drops the license file, the license expression or a
+        # person fails here even if the source still declares them.
         run: |
           python - <<'PY'
           import glob
           import zipfile
           from email.parser import HeaderParser
+          from email.utils import getaddresses
 
           (wheel,) = glob.glob("dist/*.whl")
           with zipfile.ZipFile(wheel) as zf:
@@ -273,5 +274,20 @@ jobs:
               assert copyright_line in text, (
                   "bundled LICENSE lacks the Board of Regents copyright line"
               )
+
+          # Everyone here is listed with an email, so all of them belong in
+          # the -email fields; someone listed by name alone would move to
+          # Author or Maintainer and fail here.
+          authors = getaddresses(meta.get_all("Author-email") or [])
+          assert authors == [
+              ("Ben Collins", "ben.collins@veracitynuclear.com"),
+              ("Jonathan Salem", "js97242@my.utexas.edu"),
+              ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
+          ], f"wheel lists authors {authors}"
+          maintainers = getaddresses(meta.get_all("Maintainer-email") or [])
+          assert maintainers == [
+              ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
+          ], f"wheel lists maintainers {maintainers}"
           print(f"{wheel}: {expression}, {copyright_line}")
+          print(f"authors {authors}, maintainers {maintainers}")
           PY
