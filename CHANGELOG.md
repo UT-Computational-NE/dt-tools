@@ -19,6 +19,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - `SECURITY.md`, on how to report a vulnerability privately.
 - A note in the README and `pyproject.toml` that the `xs` extra needs read
   access to the private `xs_tools` repository.
+- `U235_FAST_6GROUP`, Keepin's six-group delayed neutron data for U-235 fast
+  fission.
 
 ### Changed
 
@@ -28,3 +30,11 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - The package version comes from git tags. A build between releases names
   its commit, and so does the `dt_tools_version` stamp in checkpoints and
   HDF5 output. A source tree that isn't installed reports `0+unknown`.
+
+### Fixed
+
+- `U235_THERMAL_6GROUP` held Keepin's U-235 *fast*-fission data, two of whose
+  decay constants were also off in the last digit. It now holds his
+  thermal-fission set, as printed in Lamarsh & Baratta, 3rd ed., Table 3.5.
+  Results computed with it change: delayed-neutron transients by about 1%,
+  and the asymptotic rate at $1 from 7.48 to 7.25 1/s.
