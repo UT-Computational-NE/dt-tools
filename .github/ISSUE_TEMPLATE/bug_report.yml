@@ -52,7 +52,8 @@ body:
         If you installed from a git checkout, also run `git rev-parse HEAD`
         in it and paste the commit hash. An editable install (`pip install -e`)
         keeps the version it had when it was installed, so the version
-        alone can name an older commit.
+        alone can name an older commit. An install from `git+https://`
+        already names its commit in the version.
     validations:
       required: true
 
@@ -68,7 +69,7 @@ body:
     id: extras
     attributes:
       label: Installed extras
-      description: Which extras you installed, such as `pip install "dt_tools[physics,hdf5]"`.
+      description: Which extras you installed, such as `pip install -e ".[physics,hdf5]"`.
       options:
         - label: "`viz`"
         - label: "`physics`"
