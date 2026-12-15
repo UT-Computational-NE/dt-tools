@@ -39,6 +39,16 @@ nobody notices. This came up in every review round, more than any other rule.
 samples", when `max_held=1`. Change `max_held == 1` to `max_held == 2` in
 `GapError.__init__`, and `test_a_limit_of_one_says_sample` fails.
 
+A comparison guard has two sides to break. Test a `!=` or `==` with an input
+on each side, so that changing it to `<` and changing it to `>` both turn a
+test red. A test from one side pins only that side.
+
+**Example:** `dt_tools.__getattr__` raises `AttributeError` when
+`name != "__version__"`. `test_any_other_missing_attribute_still_raises`
+tries `Twinn` and `twinn`, which sort before and after `"__version__"`. With `Twinn`
+alone, changing `!=` to `<` passed the whole suite, and `dt_tools.twinn`
+returned the version string (#88).
+
 ## 2. Advice in an error message is tested by following it
 
 When an error tells the user what to do, a test does what it says, and the
