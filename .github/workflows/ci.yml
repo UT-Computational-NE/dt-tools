@@ -330,8 +330,9 @@ jobs:
       - name: Installed wheel must report the version it was built as
         # setuptools-scm writes the version from git tags, and
         # dt_tools.__version__ reads it back from the installed metadata. A
-        # missing build dependency builds as 0.0.0, and a version that cannot
-        # be read is 0+unknown; either would stamp every checkpoint wrongly.
+        # missing build dependency or [tool.setuptools_scm] table builds as
+        # 0.0.0, and a version that cannot be read is 0+unknown; either would
+        # stamp every checkpoint wrongly.
         # A shallow checkout builds as 0.1.dev1, which looks like a version,
         # so it is refused by name. Run outside the checkout so the import is
         # the wheel, not the source.
@@ -368,7 +369,8 @@ jobs:
           )
           assert built != "0.0.0" and "unknown" not in built, (
               f"the wheel was built as fallback version {built!r}; check that "
-              "pyproject.toml lists setuptools-scm in [build-system] requires"
+              "pyproject.toml lists setuptools-scm in [build-system] requires "
+              "and still has a [tool.setuptools_scm] table"
           )
           print(f"{wheel}: dt_tools {dt_tools.__version__}")
           PY

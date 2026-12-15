@@ -68,8 +68,9 @@ net = [
 ]
 
 [tool.setuptools_scm]
-# The defaults: a tagged commit builds as its release, and a later one as
-# the next patch's .devN+g<hash>. Before the first tag, 0.1.devN+g<hash>.
+# Empty, but load-bearing: without this table the build is 0.0.0. The
+# defaults: a tagged commit builds as its release, and a later one as the
+# next patch's .devN+g<hash>. Before the first tag, 0.1.devN+g<hash>.
 
 [tool.setuptools.packages.find]
 where = ["."]

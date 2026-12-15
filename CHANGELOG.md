@@ -11,8 +11,6 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ## [Unreleased]
 
-The first public release.
-
 ### Added
 
 - `CITATION.cff`, so dt-tools can be cited, and a `.mailmap`.
@@ -29,4 +27,4 @@ The first public release.
   to the private `xs_tools` repository.
 - The package version comes from git tags. A build between releases names
   its commit, and so does the `dt_tools_version` stamp in checkpoints and
-  HDF5 output.
+  HDF5 output. A source tree that isn't installed reports `0+unknown`.
