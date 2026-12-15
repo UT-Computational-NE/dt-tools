@@ -47,9 +47,10 @@ The `xs` extra needs read access to the GitHub repository
 `veracity-nuclear/xs_tools`, which is not public. pip installs it with
 `git clone`. Without access, git asks for a username and password, or GitHub
 answers "Repository not found". pip then reports
-`git clone ... did not run successfully` and the install stops. To install
-it, give git a GitHub credential for an account with access, for example with
-`gh auth setup-git`. The core and every other extra install without it.
+`git clone ... did not run successfully` and the install stops. To get
+access, ask the maintainer named in the package metadata. Then give git a
+GitHub credential for that account, for example with `gh auth setup-git`.
+The core and every other extra install without it.
 
 ## The three pieces
 
