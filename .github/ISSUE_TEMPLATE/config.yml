@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/UT-Computational-NE/dt-tools/security/policy
+    about: Please don't open a public issue for a vulnerability. Report it privately, as the security policy describes.
