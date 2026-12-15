@@ -1,0 +1,31 @@
+name: Feature request
+description: Ask for something dt-tools doesn't do yet.
+labels: [enhancement, needs-triage]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what gets in the way?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: What should dt-tools do? Describe it as a user would see it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve the problem, including workarounds you use now.
+
+  - type: textarea
+    id: related
+    attributes:
+      label: Related issues or pull requests
+      placeholder: "#12, #34"
