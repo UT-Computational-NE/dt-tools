@@ -15,4 +15,4 @@ dt-tools takes its version from annotated `vX.Y.Z` git tags through setuptools-s
 - An editable install keeps the version it had when `pip install -e` last ran.
 - A build needs a git checkout or an sdist; a bare copy of the source tree has no version.
 - Cutting a release touches no code or build file. The release commit holds the changelog heading, the comparison links at the bottom of `CHANGELOG.md`, and `version` and `date-released` in `CITATION.cff`; the tag on that commit is the release.
-- Between releases, `CITATION.cff` still names the last release. The `dt_tools_version` stamp, not the citation, says which commit wrote a file.
+- Between releases, `CITATION.cff` still names the last release, and a release commit that forgets it leaves it disagreeing with the tag. Either way only a citation is wrong: the `dt_tools_version` stamp, not the citation, says which commit wrote a file.
