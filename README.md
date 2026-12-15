@@ -45,10 +45,11 @@ pip install -e ".[xs]"     # xs_tools, for cross sections from a trained model
 
 The `xs` extra needs read access to the GitHub repository
 `veracity-nuclear/xs_tools`, which is not public. pip installs it with
-`git clone`, so without access the install stops at that clone: GitHub
-answers "Repository not found", or git asks for a username and password, and
-pip reports `git clone ... did not run successfully` with exit code 128. The
-core and every other extra install without it.
+`git clone`. Without access, git asks for a username and password, or GitHub
+answers "Repository not found". pip then reports
+`git clone ... did not run successfully` and the install stops. To install
+it, give git a GitHub credential for an account with access, for example with
+`gh auth setup-git`. The core and every other extra install without it.
 
 ## The three pieces
 
