@@ -189,7 +189,13 @@ jobs:
         # than a look-alike. It is only installed here: ml_tools pulls in
         # tensorflow, and the point of the other jobs is that dt_tools does
         # not need it.
-        run: pip install "git+https://github.com/veracity-nuclear/ml_tools.git@master"
+        #
+        # Pinned so that an upstream push cannot break this CI with no change
+        # here. The pin is a full commit SHA because ml_tools has no tags or
+        # releases. To bump it, pick a newer ml_tools commit, replace the SHA
+        # below, and let this job confirm in the PR that example 02 still
+        # runs against it.
+        run: pip install "git+https://github.com/veracity-nuclear/ml_tools.git@a69db55c351a6dbba6f09b74c768ea29244169c6"
 
       - name: Run every example
         # The examples are executable documentation; if one stops running,
