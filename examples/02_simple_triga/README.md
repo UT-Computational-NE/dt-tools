@@ -251,8 +251,8 @@ resolver works that out from the declarations without being told.
 
 ```
        t  power (kW)  T_fuel (C)  peak pin (W)  peaking
-   0.5 s     120.478       58.04       1366.42   1.2929
-    10 s     143.528       61.03       1622.19   1.2885
+   0.5 s     120.778       58.04       1369.82   1.2929
+    10 s     142.445       60.97       1610.06   1.2885
   60 min     127.803       67.95       1432.82   1.2781
 ```
 
@@ -275,16 +275,16 @@ A +0.15\$ insertion on top of that equilibrium:
 
 ```
        t  power (kW)  T_fuel (C)  T_clad (C)  rho_temp ($)  rho_xe ($)
-   0.5 s     120.478       58.04       44.78       -0.5705     -1.3457
-    10 s     143.528       61.03       46.53       -0.6154     -1.3457
-    30 s     140.445       66.36       50.09       -0.6953     -1.3457
-   1 min     129.040       68.23       51.44       -0.7235     -1.3457
-   2 min     127.410       67.87       51.21       -0.7181     -1.3456
+   0.5 s     120.778       58.04       44.78       -0.5706     -1.3457
+    10 s     142.445       60.97       46.50       -0.6145     -1.3457
+    30 s     140.050       66.20       49.99       -0.6930     -1.3457
+   1 min     129.252       68.18       51.40       -0.7227     -1.3457
+   2 min     127.421       67.88       51.22       -0.7183     -1.3456
   60 min     127.803       67.95       51.26       -0.7193     -1.3453
 ```
 
-The prompt jump takes power to 120 kW, delayed neutrons carry it to a peak
-near 143 kW while the fuel is still cold, and the temperature coefficient then
+The prompt jump takes power to 121 kW, delayed neutrons carry it to a peak
+near 142 kW while the fuel is still cold, and the temperature coefficient then
 pulls it back to 127.8 kW. Fuel and clad settle on visibly different
 timescales — which is the thing a single lumped capacity cannot show, since it
 has only one.

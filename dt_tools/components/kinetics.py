@@ -76,6 +76,7 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
 
 
 __all__ = [
+    "U235_FAST_6GROUP",
     "U235_THERMAL_6GROUP",
     "DelayedNeutronData",
     "InversePointKinetics",
@@ -277,16 +278,14 @@ class DelayedNeutronData(Checkpointable):
         )
 
 
-#: Six-group delayed neutron data for U-235.  Precursors, longest-lived
-#: first: Br-87, I-137, Br-89, I-138, Br-90, Br-91.
+#: Six-group delayed neutron data for U-235 *thermal* fission.  Precursors,
+#: longest-lived first: Br-87, I-137, Br-89, I-138, Br-90, Br-91.
 #:
-#: Despite the name, these are Keepin's U-235 *fast*-fission groups
-#: (G. R. Keepin, *Physics of Nuclear Kinetics*, Addison-Wesley, 1965;
-#: G. R. Keepin, T. F. Wimett and R. K. Zeigler, Phys. Rev. 107 (1957)
-#: 1044).  Keepin's thermal-fission groups differ: decay constants 0.0124,
-#: 0.0305, 0.111, 0.301, 1.14 and 3.01 1/s.  The fractions match his fast
-#: set exactly, as do four of the decay constants.  Groups 2 and 3 do not:
-#: Keepin prints 0.0317 and 0.115 1/s, not 0.0318 and 0.116.
+#: G. R. Keepin's thermal-fission groups (*Physics of Nuclear Kinetics*,
+#: Addison-Wesley, 1965), as printed in J. R. Lamarsh and A. J. Baratta,
+#: *Introduction to Nuclear Engineering*, 3rd ed. (Prentice Hall, 2001),
+#: Table 3.5.  The decay constants are its λᵢ column.  The fractions are its
+#: βᵢ column divided by its total β = 0.0065, to three places.
 #:
 #: There is deliberately no eight-group set here.  The solver does not care
 #: how many groups there are, so pass your own::
@@ -295,9 +294,20 @@ class DelayedNeutronData(Checkpointable):
 #:
 #: rather than have this module carry constants it cannot source.
 U235_THERMAL_6GROUP = DelayedNeutronData(
-    fractions=[0.038, 0.213, 0.188, 0.407, 0.128, 0.026],
-    decay_constants=[1.27e-2, 3.18e-2, 1.16e-1, 3.11e-1, 1.40e0, 3.87e0],
+    fractions=[0.033, 0.219, 0.196, 0.395, 0.115, 0.042],
+    decay_constants=[1.24e-2, 3.05e-2, 1.11e-1, 3.01e-1, 1.14e0, 3.01e0],
     name="U-235 thermal, 6 group",
+)
+
+#: Six-group delayed neutron data for U-235 *fast* fission, same precursors.
+#:
+#: G. R. Keepin's fast-fission groups (*Physics of Nuclear Kinetics*,
+#: Addison-Wesley, 1965), as printed in the Keepin column of Table 5 of
+#: H.-J. Zhou et al., Chin. Phys. C 40 (2016) 068201, arXiv:1510.06276.
+U235_FAST_6GROUP = DelayedNeutronData(
+    fractions=[0.038, 0.213, 0.188, 0.407, 0.128, 0.026],
+    decay_constants=[1.27e-2, 3.17e-2, 1.15e-1, 3.11e-1, 1.40e0, 3.87e0],
+    name="U-235 fast, 6 group",
 )
 
 
@@ -687,7 +697,7 @@ class PointKinetics(_PointKineticsState):
 
     Reactivity is held constant across a step, so feedback acts only between
     steps.  Through $1 the growth rate climbs from delayed-neutron to prompt
-    timescales -- for a TRIGA, 7.5/s at $1 and 150/s at $2 -- and the step
+    timescales -- for a TRIGA, 7.2/s at $1 and 150/s at $2 -- and the step
     must shrink to match: ``efold_limit`` caps the e-folds of power per step
     and raises :class:`UnresolvedStepError` beyond it.  The limit is checked
     once per step, in ``finalize_step``, so a transient overshoot part-way
@@ -975,7 +985,7 @@ class InversePointKinetics(_PointKineticsState):
     same state (power first, then the precursors) and the same two-phase
     contract, but it requires power and provides reactivity.  It gives the
     reactivity at every sample, during a transient as well as after it --
-    unlike a stable period, which needs the slowest delayed mode (66 s at
+    unlike a stable period, which needs the slowest delayed mode (70 s at
     zero reactivity) to have died away first.
 
     **Reactivity is absolute Δk/k, not dollars.**  Divide by ``beta_eff``

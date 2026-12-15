@@ -550,7 +550,7 @@ class TestInhourEquation:
         """Marching the solver reproduces the predicted exponential.
 
         Settled long enough for the slowest precursor mode to die away: the
-        1.27e-2 /s group has a 79 s time constant, so a short run measures a
+        1.24e-2 /s group has an 81 s time constant, so a short run measures a
         transient, not the asymptote.
         """
         cross_sections = random_set(2, 1.0015, 81)

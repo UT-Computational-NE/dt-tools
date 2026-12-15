@@ -21,6 +21,7 @@ from dt_tools.components.control import (
     solve_scalar,
 )
 from dt_tools.components.kinetics import (
+    U235_FAST_6GROUP,
     U235_THERMAL_6GROUP,
     DelayedNeutronData,
     InversePointKinetics,
@@ -110,6 +111,7 @@ __all__ = [
     "TargetUnreachableError",
     "ThermalConvergenceError",
     "Transition",
+    "U235_FAST_6GROUP",
     "U235_THERMAL_6GROUP",
     "UnresolvedStepError",
     "as_cross_section",

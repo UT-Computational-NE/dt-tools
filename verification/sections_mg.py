@@ -192,7 +192,7 @@ relaxes at the \emph{prompt} rate
 in which self-scatter cancels exactly as it does from the steady balance.
 The precursors then follow on their own time, and the final approach decays
 at the longest-lived group, $\lambda_1$. At the parameters below the two
-are $48\,\mu$s and $79\,$s: six decades apart.
+are $48\,\mu$s and $81\,$s: six decades apart.
 
 Parameters: as the previous chapter, with $\nu\Sigma_f = 0.070$,
 $S = 10^{10}$ and $v = 2.2\times10^{5}\,$cm/s, and absorption driven from
@@ -441,7 +441,7 @@ absorption driven from the model state.
 Implicit Euler on the coupled system, unlike the exact step of the
 point-kinetics chapter. The case for an implicit scheme is strong here, because the two neutron speeds are a factor of
 45 apart and the two prompt eigenvalues of $A$ come out at
-$3.2\,\mu$s and $25\,\mu$s while the tail is $79\,$s --- eight decades
+$3.2\,\mu$s and $25\,\mu$s while the tail is $81\,$s --- eight decades
 in one matrix.
 
 The generator is assembled by the same builder as the one-group one, at
