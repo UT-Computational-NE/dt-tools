@@ -239,7 +239,7 @@ def plot_graph(  # pylint: disable=too-many-locals
     except ImportError as exc:
         raise ImportError(
             "plot_graph requires networkx and matplotlib. "
-            "Install them with:  pip install dt_tools[viz]"
+            'Install them with:  pip install "reactor-dt-tools[viz]"'
         ) from exc
 
     plan, components = _resolve_plan(twin_or_steps, inputs)

@@ -34,17 +34,19 @@ from dt_tools.core.visualize import plot_graph, print_graph
 def __getattr__(name: str) -> str:
     """``__version__``, read from the installed metadata on first use.
 
-    setuptools-scm derives the version from git tags at build time (ADR
-    0002), so no file holds it, and a bare source tree has no installed
-    metadata. Importing importlib.metadata doubles the time ``import
-    dt_tools`` takes, so it waits until the version is read.
+    The package is installed as reactor-dt-tools (ADR 0003), so that is the
+    distribution whose metadata is read. setuptools-scm derives the version
+    from git tags at build time (ADR 0002), so no file holds it, and a bare
+    source tree has no installed metadata. Importing importlib.metadata
+    doubles the time ``import dt_tools`` takes, so it waits until the version
+    is read.
     """
     if name != "__version__":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     from importlib.metadata import PackageNotFoundError, version
 
     try:
-        value = version("dt_tools")
+        value = version("reactor-dt-tools")
     except PackageNotFoundError:
         value = "0+unknown"
     globals()["__version__"] = value

@@ -333,6 +333,43 @@ jobs:
           print(f"authors and maintainers {expected}")
           PY
 
+      - name: Wheel must be uploadable to PyPI as reactor-dt-tools
+        # PyPI refuses the names dt_tools and dt-tools as too like the
+        # unrelated dttools (ADR 0003), and refuses any upload that requires
+        # a package by direct URL. Both are read from the built wheel.
+        run: |
+          python - <<'PY'
+          import glob
+          import re
+          import zipfile
+          from email.parser import HeaderParser
+
+          (wheel,) = glob.glob("dist/*.whl")
+          with zipfile.ZipFile(wheel) as zf:
+              (meta_path,) = [
+                  n for n in zf.namelist() if n.endswith(".dist-info/METADATA")
+              ]
+              meta = HeaderParser().parsestr(zf.read(meta_path).decode())
+          name = meta["Name"]
+          assert name == "reactor-dt-tools", (
+              f"wheel is named {name!r}, which PyPI refuses as too like "
+              "dttools (ADR 0003); set [project] name in pyproject.toml back "
+              "to reactor-dt-tools"
+          )
+          # PEP 508's "name [extras] @ url", with or without spaces.
+          direct = [
+              r for r in meta.get_all("Requires-Dist") or []
+              if re.match(r"\s*[A-Za-z0-9._-]+\s*(\[[^\]]*\])?\s*@", r)
+          ]
+          assert not direct, (
+              f"wheel requires {direct} by direct URL, and PyPI refuses the "
+              "upload; take them out of pyproject.toml's dependencies and "
+              "extras, and tell users to install them by hand, as the README "
+              "does for xs_tools"
+          )
+          print(f"{wheel}: {name}, no direct-URL requirements")
+          PY
+
       - name: Installed wheel must report the version it was built as
         # setuptools-scm writes the version from git tags, and
         # dt_tools.__version__ reads it back from the installed metadata. A

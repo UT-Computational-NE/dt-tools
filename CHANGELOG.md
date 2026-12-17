@@ -17,8 +17,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - All authors, and a maintainer, in the package metadata.
 - A Contributor Covenant 3.0 code of conduct.
 - `SECURITY.md`, on how to report a vulnerability privately.
-- A note in the README and `pyproject.toml` that the `xs` extra needs read
-  access to the private `xs_tools` repository.
+- A note in the README that installing xs_tools needs read access to its
+  private repository.
 - `U235_FAST_6GROUP`, Keepin's six-group delayed neutron data for U-235 fast
   fission.
 
@@ -30,6 +30,19 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - The package version comes from git tags. A build between releases names
   its commit, and so does the `dt_tools_version` stamp in checkpoints and
   HDF5 output. A source tree that isn't installed reports `0+unknown`.
+- The package is installed as `reactor-dt-tools`; the import is still
+  `dt_tools`. If you installed dt-tools from a checkout before this, run
+  `pip uninstall dt_tools` before reinstalling, or two distributions will own
+  the same package. If you already reinstalled, run `pip uninstall dt_tools`
+  and then reinstall once more: the uninstall deletes the files both own.
+  Install hints now read
+  `pip install "reactor-dt-tools[<extra>]"`.
+
+### Removed
+
+- The `xs` extra: PyPI refuses a package that depends on a git URL. Install
+  xs_tools by hand, as the README describes:
+  `pip install "xs_tools @ git+https://github.com/veracity-nuclear/xs_tools"`.
 
 ### Fixed
 

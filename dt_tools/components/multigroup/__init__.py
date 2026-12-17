@@ -119,7 +119,7 @@ Layout
 
 Requires numpy::
 
-    pip install dt_tools[physics]
+    pip install "reactor-dt-tools[physics]"
 """
 
 from dt_tools.components.multigroup.components import (

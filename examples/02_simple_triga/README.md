@@ -300,4 +300,4 @@ what the transient reaches.
 python run.py
 ```
 
-Requires numpy: `pip install dt_tools[physics]`.
+Requires numpy: `pip install "reactor-dt-tools[physics]"`.

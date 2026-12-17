@@ -4,7 +4,7 @@ These are optional: they carry dependencies core ``dt_tools`` does not, so
 they live behind their own import path and are not re-exported from the
 top-level package.  ``import dt_tools`` stays dependency-free.
 
-    pip install dt_tools[physics]
+    pip install "reactor-dt-tools[physics]"
 """
 
 from dt_tools.components.bateman import (

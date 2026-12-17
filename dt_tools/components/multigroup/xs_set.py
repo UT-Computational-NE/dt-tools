@@ -26,10 +26,14 @@ xs_tools is optional
 Nothing here imports it.  An ``XSSet`` is used through ``in``, ``[]`` and
 ``keys()``, so any mapping of name to array works and the adapter has
 nothing to install.  Predicting needs ``ml_tools``, which
-:func:`~dt_tools.components.ml.mltools_predict` imports on first use.  Both
-together::
+:func:`~dt_tools.components.ml.mltools_predict` imports on first use.
+xs_tools depends on ml_tools, so installing it brings both.  Neither is on
+PyPI, so install xs_tools by hand::
 
-    pip install dt_tools[xs]
+    pip install "xs_tools @ git+https://github.com/veracity-nuclear/xs_tools"
+
+veracity-nuclear/xs_tools is not public: without read access to it, pip's
+git clone fails and the install stops.
 
 Names
 -----
@@ -100,7 +104,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised by install shape
     raise ImportError(
         "dt_tools.components requires numpy. Install it with:  "
-        "pip install dt_tools[physics]"
+        'pip install "reactor-dt-tools[physics]"'
     ) from exc
 
 

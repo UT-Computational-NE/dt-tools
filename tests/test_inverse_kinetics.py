@@ -500,7 +500,7 @@ class TestContract:
     ) -> None:
         """At construction, not partway through a run."""
         monkeypatch.setitem(sys.modules, "scipy.optimize", None)
-        with pytest.raises(ImportError, match=r"pip install dt_tools\[physics\]"):
+        with pytest.raises(ImportError, match=r'pip install "reactor-dt-tools\[physics\]"'):
             InversePointKinetics(parameters(), between_samples="constant_reactivity")
 
     def test_importing_the_components_does_not_import_scipy(self) -> None:

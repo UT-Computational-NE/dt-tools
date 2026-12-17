@@ -43,7 +43,7 @@ positive says so by overriding :meth:`Parameter._check`, which is what
 
 Requires numpy::
 
-    pip install dt_tools[physics]
+    pip install "reactor-dt-tools[physics]"
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised by install shape
     raise ImportError(
         "dt_tools.components requires numpy. Install it with:  "
-        "pip install dt_tools[physics]"
+        'pip install "reactor-dt-tools[physics]"'
     ) from exc
 
 

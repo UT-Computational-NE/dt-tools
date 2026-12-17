@@ -33,6 +33,8 @@ print(result["temperature"])   # 25.0
 pip install -e .
 ```
 
+The package is installed as `reactor-dt-tools` and imported as `dt_tools`.
+
 The core has no third-party dependencies. Optional extras add capability
 without becoming mandatory:
 
@@ -40,17 +42,23 @@ without becoming mandatory:
 pip install -e ".[viz]"    # networkx + matplotlib, for plot_graph
 pip install -e ".[net]"    # msgpack, pyzmq, numpy, for the network streams
 pip install -e ".[dev]"    # pytest, coverage, pylint, and the network extras
-pip install -e ".[xs]"     # xs_tools, for cross sections from a trained model
 ```
 
-The `xs` extra needs read access to the GitHub repository
+Cross sections from a trained model need xs_tools, which is not on PyPI and
+is installed by hand:
+
+```bash
+pip install "xs_tools @ git+https://github.com/veracity-nuclear/xs_tools"
+```
+
+That needs read access to the GitHub repository
 `veracity-nuclear/xs_tools`, which is not public. pip installs it with
 `git clone`. Without access, git asks for a username and password, or GitHub
 answers "Repository not found". pip then reports
 `git clone ... did not run successfully` and the install stops. To get
 access, ask the maintainer named in the package metadata. Then give git a
 GitHub credential for that account, for example with `gh auth setup-git`.
-The core and every other extra install without it.
+The core and every extra install without it.
 
 ## The three pieces
 
@@ -501,7 +509,8 @@ It samples rather than averages: a peak between two samples is not in the
 archive.
 
 The trade is on reading — one key's time series means walking every group,
-which `read_series(path, key)` does. It needs `pip install dt_tools[hdf5]`.
+which `read_series(path, key)` does. It needs
+`pip install "reactor-dt-tools[hdf5]"`.
 
 `ComparisonReporter` scores the twin against the plant as the run goes, and
 prints the score at close. The source's row is in the context beside the

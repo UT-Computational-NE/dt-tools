@@ -32,7 +32,7 @@ interrupted write leaves the previous checkpoint intact.
 
 Requires h5py::
 
-    pip install dt_tools[hdf5]
+    pip install "reactor-dt-tools[hdf5]"
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised by install shape
     raise ImportError(
         "dt_tools.io.checkpoint requires numpy and h5py. Install them with:  "
-        "pip install dt_tools[hdf5]"
+        'pip install "reactor-dt-tools[hdf5]"'
     ) from exc
 
 try:
@@ -65,7 +65,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised by install shape
     raise ImportError(
         "dt_tools.io.checkpoint requires h5py. Install it with:  "
-        "pip install dt_tools[hdf5]"
+        'pip install "reactor-dt-tools[hdf5]"'
     ) from exc
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
