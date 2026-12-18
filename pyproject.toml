@@ -29,6 +29,13 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 
+# Shown on the PyPI page, which has no other way back to GitHub.
+[project.urls]
+Homepage = "https://github.com/UT-Computational-NE/dt-tools"
+Repository = "https://github.com/UT-Computational-NE/dt-tools"
+Issues = "https://github.com/UT-Computational-NE/dt-tools/issues"
+Changelog = "https://github.com/UT-Computational-NE/dt-tools/blob/master/CHANGELOG.md"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",

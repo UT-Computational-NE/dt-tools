@@ -370,6 +370,58 @@ jobs:
           print(f"{wheel}: {name}, no direct-URL requirements")
           PY
 
+      - name: Wheel's PyPI page must link back to GitHub
+        # PyPI shows the README as the project description and freezes it
+        # with each version. A relative link there resolves against pypi.org
+        # and 404s, and without project URLs the page has no link to the
+        # repository at all.
+        run: |
+          python - <<'PY'
+          import glob
+          import re
+          import zipfile
+          from email.parser import HeaderParser
+
+          (wheel,) = glob.glob("dist/*.whl")
+          with zipfile.ZipFile(wheel) as zf:
+              (meta_path,) = [
+                  n for n in zf.namelist() if n.endswith(".dist-info/METADATA")
+              ]
+              meta = HeaderParser().parsestr(zf.read(meta_path).decode())
+
+          urls = dict(
+              (part.strip() for part in u.split(",", 1))
+              for u in meta.get_all("Project-URL") or []
+          )
+          missing = [
+              k for k in ("Repository", "Issues", "Changelog") if k not in urls
+          ]
+          assert not missing, (
+              f"wheel has project URLs {sorted(urls)}, missing {missing}; add "
+              "them under [project.urls] in pyproject.toml"
+          )
+
+          # Code is not a link: drop fenced blocks and inline code first.
+          text = re.sub(r"(?ms)^```.*?^```", "", meta.get_payload())
+          text = re.sub(r"`[^`\n]*`", "", text)
+          targets = (
+              re.findall(r"\]\(\s*<?([^)\s>]+)", text)
+              + re.findall(r"(?m)^\s*\[[^\]]+\]:\s*<?([^\s>]+)", text)
+              + re.findall(r"""(?:href|src)\s*=\s*["']([^"']+)""", text)
+          )
+          relative = [
+              t for t in targets if not re.match(r"(https?:|mailto:|#)", t)
+          ]
+          assert not relative, (
+              f"README links to {relative} by relative path, which 404s on "
+              "PyPI; link to "
+              "https://github.com/UT-Computational-NE/dt-tools/blob/master/... "
+              "instead"
+          )
+          print(f"{wheel}: project URLs {sorted(urls)}, "
+                f"{len(targets)} README links, all absolute")
+          PY
+
       - name: Installed wheel must report the version it was built as
         # setuptools-scm writes the version from git tags, and
         # dt_tools.__version__ reads it back from the installed metadata. A
