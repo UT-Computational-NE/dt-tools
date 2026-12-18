@@ -374,13 +374,19 @@ jobs:
         # PyPI shows the README as the project description and freezes it
         # with each version. A relative link there resolves against pypi.org
         # and 404s, and without project URLs the page has no link to the
-        # repository at all.
+        # repository at all. The README is rendered with readme_renderer, as
+        # PyPI renders it, and the links are read from that page, so code
+        # blocks, reference links and raw HTML count as PyPI counts them.
         run: |
+          python -m pip install "readme-renderer[md]"
           python - <<'PY'
           import glob
           import re
           import zipfile
           from email.parser import HeaderParser
+          from html.parser import HTMLParser
+
+          import readme_renderer.markdown
 
           (wheel,) = glob.glob("dist/*.whl")
           with zipfile.ZipFile(wheel) as zf:
@@ -411,35 +417,39 @@ jobs:
               'check; keep readme = "README.md" under [project] in '
               "pyproject.toml"
           )
-          # Code is not a link: drop fenced blocks, at any indent and with
-          # either fence character, then inline code.
-          text = re.sub(
-              r"(?ms)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1", "", description
+          # GFM is the variant PyPI renders text/markdown with by default.
+          page = readme_renderer.markdown.render(description, variant="GFM")
+          assert page, (
+              "readme_renderer rendered nothing, so there are no links to "
+              'check; install it with its Markdown extra, "readme-renderer[md]"'
           )
-          text = re.sub(r"`[^`\n]*`", "", text)
-          # HTML attributes may be unquoted or uppercase.
-          images = re.findall(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)", text) + (
-              re.findall(r"""(?i)\bsrc\s*=\s*["']?([^"'\s>]+)""", text)
-          )
-          links = [
-              t
-              for t in re.findall(r"\]\(\s*<?([^)\s>]+)", text)
-              # Reference definitions, but not footnotes ([^1]: ...).
-              + re.findall(r"(?m)^\s*\[(?!\^)[^\]]+\]:\s*<?([^\s>]+)", text)
-              + re.findall(r"""(?i)\bhref\s*=\s*["']?([^"'\s>]+)""", text)
-              if t not in images
-          ]
+
+          class Targets(HTMLParser):
+              """The <a href> and <img src> values on the rendered page."""
+
+              def __init__(self):
+                  super().__init__()
+                  self.links, self.images = [], []
+
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  if tag == "a" and attrs.get("href"):
+                      self.links.append(attrs["href"])
+                  elif tag == "img" and attrs.get("src"):
+                      self.images.append(attrs["src"])
+
+          found = Targets()
+          found.feed(page)
           absolute = re.compile(r"(https?:|mailto:|#)", re.IGNORECASE)
-          relative = [t for t in links if not absolute.match(t)]
+          relative = [t for t in found.links if not absolute.match(t)]
           assert not relative, (
               f"README links to {relative} by relative path, which 404s on "
-              f"PyPI; link to {repo}/blob/master/... instead. If it is code, "
-              "not a link, put it in a fenced code block"
+              f"PyPI; link to {repo}/blob/master/... instead"
           )
           # An image needs the file itself, and a GitHub blob/ URL serves a
           # web page, which shows as a broken image.
           broken = [
-              t for t in images
+              t for t in found.images
               if not absolute.match(t)
               or re.match(r"https?://github\.com/[^/]+/[^/]+/blob/", t, re.I)
           ]
@@ -448,8 +458,8 @@ jobs:
               "relative path 404s there, and a GitHub blob/ URL serves a web "
               f"page, not the image; use {repo}/raw/master/... instead"
           )
-          print(f"{wheel}: project URLs on {repo}, {len(links)} README links "
-                f"and {len(images)} images, all absolute")
+          print(f"{wheel}: project URLs on {repo}, {len(found.links)} links "
+                f"and {len(found.images)} images on the page, all absolute")
           PY
 
       - name: Installed wheel must report the version it was built as
