@@ -370,6 +370,98 @@ jobs:
           print(f"{wheel}: {name}, no direct-URL requirements")
           PY
 
+      - name: Wheel's PyPI page must link back to GitHub
+        # PyPI shows the README as the project description and freezes it
+        # with each version. A relative link there resolves against pypi.org
+        # and 404s, and without project URLs the page has no link to the
+        # repository at all. The README is rendered with readme_renderer, as
+        # PyPI renders it, and the links are read from that page, so code
+        # blocks, reference links and raw HTML count as PyPI counts them.
+        run: |
+          python -m pip install "readme-renderer[md]"
+          python - <<'PY'
+          import glob
+          import re
+          import zipfile
+          from email.parser import HeaderParser
+          from html.parser import HTMLParser
+
+          import readme_renderer.markdown
+
+          (wheel,) = glob.glob("dist/*.whl")
+          with zipfile.ZipFile(wheel) as zf:
+              (meta_path,) = [
+                  n for n in zf.namelist() if n.endswith(".dist-info/METADATA")
+              ]
+              meta = HeaderParser().parsestr(zf.read(meta_path).decode())
+
+          repo = "https://github.com/UT-Computational-NE/dt-tools"
+          urls = {}
+          for header in meta.get_all("Project-URL") or []:
+              label, _, url = header.partition(",")
+              urls[label.strip()] = url.strip()
+          wrong = {
+              k: urls.get(k)
+              for k in ("Repository", "Issues", "Changelog")
+              if urls.get(k) != repo
+              and not (urls.get(k) or "").startswith(repo + "/")
+          }
+          assert not wrong, (
+              f"wheel's project URLs {wrong} are missing or not on {repo}; "
+              "set them under [project.urls] in pyproject.toml"
+          )
+
+          description = meta.get_payload()
+          assert description.strip(), (
+              "wheel has no long description, so there are no links to "
+              'check; keep readme = "README.md" under [project] in '
+              "pyproject.toml"
+          )
+          # GFM is the variant PyPI renders text/markdown with by default.
+          page = readme_renderer.markdown.render(description, variant="GFM")
+          assert page, (
+              "readme_renderer rendered nothing, so there are no links to "
+              'check; install it with its Markdown extra, "readme-renderer[md]"'
+          )
+
+          class Targets(HTMLParser):
+              """The <a href> and <img src> values on the rendered page."""
+
+              def __init__(self):
+                  super().__init__()
+                  self.links, self.images = [], []
+
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  if tag == "a" and attrs.get("href"):
+                      self.links.append(attrs["href"])
+                  elif tag == "img" and attrs.get("src"):
+                      self.images.append(attrs["src"])
+
+          found = Targets()
+          found.feed(page)
+          absolute = re.compile(r"(https?:|mailto:|#)", re.IGNORECASE)
+          relative = [t for t in found.links if not absolute.match(t)]
+          assert not relative, (
+              f"README links to {relative} by relative path, which 404s on "
+              f"PyPI; link to {repo}/blob/master/... instead"
+          )
+          # An image needs the file itself, and a GitHub blob/ URL serves a
+          # web page, which shows as a broken image.
+          broken = [
+              t for t in found.images
+              if not absolute.match(t)
+              or re.match(r"https?://github\.com/[^/]+/[^/]+/blob/", t, re.I)
+          ]
+          assert not broken, (
+              f"README shows images from {broken}, which break on PyPI: a "
+              "relative path 404s there, and a GitHub blob/ URL serves a web "
+              f"page, not the image; use {repo}/raw/master/... instead"
+          )
+          print(f"{wheel}: project URLs on {repo}, {len(found.links)} links "
+                f"and {len(found.images)} images on the page, all absolute")
+          PY
+
       - name: Installed wheel must report the version it was built as
         # setuptools-scm writes the version from git tags, and
         # dt_tools.__version__ reads it back from the installed metadata. A
