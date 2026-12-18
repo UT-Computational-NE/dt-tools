@@ -389,36 +389,49 @@ jobs:
               ]
               meta = HeaderParser().parsestr(zf.read(meta_path).decode())
 
-          urls = dict(
-              (part.strip() for part in u.split(",", 1))
-              for u in meta.get_all("Project-URL") or []
-          )
-          missing = [
-              k for k in ("Repository", "Issues", "Changelog") if k not in urls
-          ]
-          assert not missing, (
-              f"wheel has project URLs {sorted(urls)}, missing {missing}; add "
-              "them under [project.urls] in pyproject.toml"
+          repo = "https://github.com/UT-Computational-NE/dt-tools"
+          urls = {}
+          for header in meta.get_all("Project-URL") or []:
+              label, _, url = header.partition(",")
+              urls[label.strip()] = url.strip()
+          wrong = {
+              k: urls.get(k)
+              for k in ("Repository", "Issues", "Changelog")
+              if urls.get(k) != repo
+              and not (urls.get(k) or "").startswith(repo + "/")
+          }
+          assert not wrong, (
+              f"wheel's project URLs {wrong} are missing or not on {repo}; "
+              "set them under [project.urls] in pyproject.toml"
           )
 
-          # Code is not a link: drop fenced blocks and inline code first.
-          text = re.sub(r"(?ms)^```.*?^```", "", meta.get_payload())
+          description = meta.get_payload()
+          assert description.strip(), (
+              "wheel has no long description, so there are no links to "
+              'check; keep readme = "README.md" under [project] in '
+              "pyproject.toml"
+          )
+          # Code is not a link: drop fenced blocks, at any indent and with
+          # either fence character, then inline code.
+          text = re.sub(
+              r"(?ms)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1", "", description
+          )
           text = re.sub(r"`[^`\n]*`", "", text)
           targets = (
               re.findall(r"\]\(\s*<?([^)\s>]+)", text)
-              + re.findall(r"(?m)^\s*\[[^\]]+\]:\s*<?([^\s>]+)", text)
+              # Reference definitions, but not footnotes ([^1]: ...).
+              + re.findall(r"(?m)^\s*\[(?!\^)[^\]]+\]:\s*<?([^\s>]+)", text)
               + re.findall(r"""(?:href|src)\s*=\s*["']([^"']+)""", text)
           )
           relative = [
-              t for t in targets if not re.match(r"(https?:|mailto:|#)", t)
+              t for t in targets
+              if not re.match(r"(https?:|mailto:|#)", t, re.IGNORECASE)
           ]
           assert not relative, (
               f"README links to {relative} by relative path, which 404s on "
-              "PyPI; link to "
-              "https://github.com/UT-Computational-NE/dt-tools/blob/master/... "
-              "instead"
+              f"PyPI; link to {repo}/blob/master/... instead"
           )
-          print(f"{wheel}: project URLs {sorted(urls)}, "
+          print(f"{wheel}: project URLs on {repo}, "
                 f"{len(targets)} README links, all absolute")
           PY
 
