@@ -417,22 +417,39 @@ jobs:
               r"(?ms)^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1", "", description
           )
           text = re.sub(r"`[^`\n]*`", "", text)
-          targets = (
-              re.findall(r"\]\(\s*<?([^)\s>]+)", text)
+          # HTML attributes may be unquoted or uppercase.
+          images = re.findall(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)", text) + (
+              re.findall(r"""(?i)\bsrc\s*=\s*["']?([^"'\s>]+)""", text)
+          )
+          links = [
+              t
+              for t in re.findall(r"\]\(\s*<?([^)\s>]+)", text)
               # Reference definitions, but not footnotes ([^1]: ...).
               + re.findall(r"(?m)^\s*\[(?!\^)[^\]]+\]:\s*<?([^\s>]+)", text)
-              + re.findall(r"""(?:href|src)\s*=\s*["']([^"']+)""", text)
-          )
-          relative = [
-              t for t in targets
-              if not re.match(r"(https?:|mailto:|#)", t, re.IGNORECASE)
+              + re.findall(r"""(?i)\bhref\s*=\s*["']?([^"'\s>]+)""", text)
+              if t not in images
           ]
+          absolute = re.compile(r"(https?:|mailto:|#)", re.IGNORECASE)
+          relative = [t for t in links if not absolute.match(t)]
           assert not relative, (
               f"README links to {relative} by relative path, which 404s on "
-              f"PyPI; link to {repo}/blob/master/... instead"
+              f"PyPI; link to {repo}/blob/master/... instead. If it is code, "
+              "not a link, put it in a fenced code block"
           )
-          print(f"{wheel}: project URLs on {repo}, "
-                f"{len(targets)} README links, all absolute")
+          # An image needs the file itself, and a GitHub blob/ URL serves a
+          # web page, which shows as a broken image.
+          broken = [
+              t for t in images
+              if not absolute.match(t)
+              or re.match(r"https?://github\.com/[^/]+/[^/]+/blob/", t, re.I)
+          ]
+          assert not broken, (
+              f"README shows images from {broken}, which break on PyPI: a "
+              "relative path 404s there, and a GitHub blob/ URL serves a web "
+              f"page, not the image; use {repo}/raw/master/... instead"
+          )
+          print(f"{wheel}: project URLs on {repo}, {len(links)} README links "
+                f"and {len(images)} images, all absolute")
           PY
 
       - name: Installed wheel must report the version it was built as
