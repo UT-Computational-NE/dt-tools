@@ -217,7 +217,7 @@ def _pke_null_transient() -> Test:
         r"""Committed at an equilibrium and marched 200 steps with the
         reactivity held, the power must not move. Two equilibria are used:
         the critical state with no source, and the source-driven
-        subcritical state at $\rho = -2\,\$$.
+        subcritical state at $\rho = -2\beta$.
 
         The test is run across seven decades of step size, because the
         fixed point is exact for any $\Delta t$ --- a null transient that
@@ -296,7 +296,7 @@ def _pke_exact_transient() -> Test:
         evaluated by eigendecomposition of $A$. This is the analytic
         solution to machine precision, not another integrator.
 
-        A step of $\rho = 0.25\,\$$ is applied to a critical reactor at
+        A step of $\rho = 0.25\beta$ is applied to a critical reactor at
         $100\,\mathrm{W}$ and the power compared at four decades of
         elapsed time, so the prompt jump, the precursor turnover and the
         asymptotic growth are each covered. The last row adds a source, for
@@ -318,7 +318,8 @@ def _pke_step() -> Test:
     errors = computed("pke/step/error/dt=")
 
     plt.figure()
-    plt.loglog(dts, np.maximum(errors, 1e-17), "o-", label=r"measured, $2\,\$$")
+    plt.loglog(dts, np.maximum(errors, 1e-17), "o-",
+               label=r"measured, $\rho = 2\beta$")
     plt.loglog(dts, np.full(len(dts), 1e-9), "k--", label="tolerance")
     plt.xlabel(r"$\Delta t$ (s)")
     plt.ylabel(r"relative error at $t=50\,$ms")
@@ -329,19 +330,19 @@ def _pke_step() -> Test:
         "No step error",
         r"""The power at a fixed time after a reactivity step, reached in
         1, 10, 100 and 1000 steps, against the exact solution. Four
-        reactivities between $-0.5\,\$$ and $0.5\,\$$ are measured at
-        $t = 10\,\mathrm{s}$, and $1.5\,\$$ and $2\,\$$, above prompt
+        reactivities between $-0.5\beta$ and $0.5\beta$ are measured at
+        $t = 10\,\mathrm{s}$, and $1.5\beta$ and $2\beta$, above prompt
         critical, at $t = 50\,\mathrm{ms}$, where the power e-folds every
         7 to 13 ms.""",
         expectation=r"""The exact flow composes, $e^{(t_1+t_2)A} =
         e^{t_1 A} e^{t_2 A}$, so the step count changes only the roundoff:
         the worst error over the study must sit at roundoff, here under
         $10^{-9}$, at every reactivity. The per-step errors are listed for
-        the $2\,\$$ case, which is the one plotted.""",
+        the $\rho = 2\beta$ case, which is the one plotted.""",
         checks=checks,
         figure=figure,
-        caption=r"Error against step size at $2\,\$$. Flat, at roundoff: "
-                r"there is no order of accuracy to measure.",
+        caption=r"Error against step size at $\rho = 2\beta$. Flat, at "
+                r"roundoff: there is no order of accuracy to measure.",
     )
 
 
@@ -364,7 +365,7 @@ def _pke_asymptotic() -> Test:
         turned over. The window is set by how long that takes --- several
         precursor lifetimes for a negative insertion, a few seconds for a
         large positive one, tens of milliseconds above prompt critical at
-        $1.5\,\$$ and $2\,\$$. The step only samples the trace; being exact,
+        $1.5\beta$ and $2\beta$. The step only samples the trace; being exact,
         it adds no bias to the rate. Also reported is how long the local rate takes to come
         within one percent of the asymptote, which is the time the
         asymptotic description becomes valid at all.""",
@@ -373,7 +374,7 @@ def _pke_asymptotic() -> Test:
 
 
 def _pke_transition() -> Test:
-    """Between two source-driven steady states, against the exact path."""
+    """Between two source-driven equilibria, against the exact path."""
     first, second = -1.0 * BETA, -3.0 * BETA
     stages = ((1e-5, 1_000), (1e-3, 1_000), (0.05, 40_000))
     component = source_kinetics(first)
@@ -440,10 +441,10 @@ def _pke_transition() -> Test:
     figure = save("pke_transition")
 
     return Test(
-        "Transition between steady states",
+        "Transition between source-driven equilibria",
         r"""The reactivity is stepped between two source-driven states,
-        three ways: $-1\,\$ \to -3\,\$$, back again, and
-        $-0.5\,\$ \to -9\,\$$. Both ends have the closed form
+        three ways: $-\beta \to -3\beta$, back again, and
+        $-0.5\beta \to -9\beta$. Both ends have the closed form
         $-S\Lambda/\rho$, so the path is bounded by them --- it must begin
         at the first, end at the second, and stay inside.
 
@@ -471,10 +472,10 @@ def _pke_transition() -> Test:
         checks=recorded("pke/transition/"),
         figure=figure,
         caption=r"""Transition between two source-driven equilibria,
-        $-1\,\$ \to -3\,\$$, on a logarithmic time axis so that the
+        $-\beta \to -3\beta$, on a logarithmic time axis so that the
         $%.2f\,$ms prompt jump and the $%.0f\,$s delayed approach are both
         visible. \emph{Top}: the power with the exact solution overlaid as
-        open circles, bounded by both steady states, and the $1-1/e$
+        open circles, bounded by both equilibria, and the $1-1/e$
         crossing at $%.2f\,$ms. \emph{Bottom}: the residual, against the
         slowest eigenvalue's exponential. The measured tail rate is
         $%0.5f\,$s$^{-1}$ against an analytic $%0.5f\,$s$^{-1}$.""" % (
@@ -497,7 +498,7 @@ def _pke_ramp() -> Test:
     _, axes = plt.subplots(2, 1, sharex=True, figsize=(6.2, 4.0),
                            height_ratios=[1, 2])
     axes[0].plot(times, schedule / BETA, color="0.3")
-    axes[0].set_ylabel(r"$\rho$ (\$)")
+    axes[0].set_ylabel(r"$\rho/\beta$")
     axes[1].plot(times, trace)
     axes[1].axhline(low, color="k", ls="--")
     axes[1].axhline(high, color="0.4", ls=":")
@@ -509,7 +510,7 @@ def _pke_ramp() -> Test:
 
     return Test(
         "Ramp out and back",
-        r"""A linear ramp from $-3\,\$$ to $-1\,\$$ over
+        r"""A linear ramp from $-3\beta$ to $-\beta$ over
         $200\,\mathrm{s}$, a $2000\,\mathrm{s}$ hold, a linear ramp back,
         and a second hold. The precursors lag both ramps, so the holds are
         what the state needs in order to catch up.""",
@@ -593,8 +594,8 @@ def _system_thermal_loop() -> Test:
         checks=(recorded("system/thermal_loop/steady/")
                 + recorded("system/thermal_loop/linear/")),
         figure=figure,
-        caption=r"""Power after a small reactivity step, $\delta = 0.005\,
-        \$$, through the coupled kinetics/fuel-temperature loop. Dotted
+        caption=r"""Power after a small reactivity step, $\delta = 0.005\beta$,
+        through the coupled kinetics/fuel-temperature loop. Dotted
         lines are the bisected steady powers; the two transients settle at
         the same rate on either side of the reference power (solid).""",
     )
