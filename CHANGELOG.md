@@ -13,8 +13,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ### Added
 
-- An abstract in `CITATION.cff`, which Zenodo will use as the description of
-  each archived release (#103).
+- An abstract in `CITATION.cff`, for Zenodo to use as the description of each
+  archived release.
 
 ### Changed
 
