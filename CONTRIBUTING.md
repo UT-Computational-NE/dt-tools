@@ -170,16 +170,16 @@ the built output as well as the source: the docs site and
 grep for it won't match.
 
 **Why:** the same value is spelled several ways on its way to a page. In
-#102 a grep of the source for `$` and "dollar" came back clean, and three
-review rounds still found more: cents written `¢`, LaTeX's `\,\$` in the
+#102 a grep of the source for `$` and "dollar" came back clean, and the
+reviews of #131 still found more: cents written `¢`, LaTeX's `\,\$` in the
 verification report, and check labels in the test files, which the report
 prints as its tables.
 
 **Example:** after `python verification/report.py --no-pdf`,
-`grep -cF '\$' verification/report.tex` counts the dollar figures readers
-see. It found 78 during review 2 of #131, all from `quantity=` and `note=`
-strings in `tests/test_verification.py` and its sibling test files. Now it
-finds none.
+`grep -cF '\$' verification/report.tex` counts the report's lines that show
+a dollar figure. It found 78 during review 2 of #131, all from `quantity=`
+and `note=` strings in `tests/test_verification.py` and its sibling test
+files. Now it finds none.
 
 ## Changelog
 
