@@ -338,16 +338,28 @@ jobs:
               "Markdown file, or check retarget in docs/conf.py"
           )
 
-          # A package's API page lists exactly its __all__, each name a link.
+          # Every name in every API page's summary table is a link.
+          for api_page in sorted((site / "api").glob("*.html")):
+              tables = re.findall(
+                  r'<table class="autosummary.*?</table>',
+                  article(f"api/{api_page.name}"),
+                  re.S,
+              )
+              unlinked = [
+                  html.unescape(re.sub(r"<[^>]+>", "", row)).split("(")[0].split()[0]
+                  for table in tables
+                  for row in re.findall(r"<tr\b.*?</tr>", table, re.S)
+                  if not re.search(r"<td><p><a\b", row)
+              ]
+              assert not unlinked, (
+                  f"{unlinked} on api/{api_page.name} link nowhere; check "
+                  "_pages and _where_documented in docs/conf.py"
+              )
+
+          # A package's API page lists exactly its __all__.
           page = article("api/dt_tools.html")
           table = re.search(r'<table class="autosummary.*?</table>', page, re.S)
           assert table, "the dt_tools API page has no summary table; check _pages in docs/conf.py"
-          rows = re.findall(r"<tr\b.*?</tr>", table.group(0), re.S)
-          unlinked = [r for r in rows if not re.search(r"<td><p><a\b", r)]
-          assert not unlinked, (
-              f"{len(unlinked)} names on the dt_tools API page link nowhere; check "
-              "_pages in docs/conf.py"
-          )
           listed = [
               html.unescape(re.sub(r"<[^>]+>", "", cell)).split("(")[0].strip()
               for cell in re.findall(r"<td><p><a\b[^>]*>(.*?)</a>", table.group(0), re.S)
