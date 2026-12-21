@@ -59,7 +59,7 @@ With `Twinn` alone, changing `!=` to `<` passed the whole suite, and
 
 A test parametrized over a scan of files can break in the scan itself: in a
 source it reads, or in a filter that builds a list from what it found. Give
-it a scan test that asserts at least one known item from each source it
+the scan a test that asserts at least one known item from each source it
 reads, and at least one in each list a test is parametrized over. A scan
 that misses a source drops that source's cases, and one that finds nothing
 leaves a test with no cases, which pytest skips. Either way the suite stays
@@ -70,7 +70,8 @@ green.
 `test_the_scan_finds_the_hints` asserts that `DT_TOOLS_HINTS`, the hints
 that name this package, holds one from each of those. Change the filter
 that builds it to `if False`, or drop `examples/**/*.md`, and the test
-fails. Two reviews of #115 found each change passing the whole suite.
+fails. Two reviews of #115 found each change passing every test in that
+file.
 
 ## 2. Advice in an error message is tested by following it
 
