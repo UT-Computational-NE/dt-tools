@@ -146,6 +146,25 @@ the docs build fails (#91).
 out of the latter and the docs build fails: "dt_tools.GapError is
 re-exported, but dt_tools.core.filters does not list it".
 
+## 8. A change of terms is checked in what readers see
+
+When a change brings a term or a unit into line with `GLOSSARY.md`, search
+the built output as well as the source: the docs site and
+`verification/report.tex`. A term reaches readers in forms that a source
+grep for it won't match.
+
+**Why:** the same value is spelled several ways on its way to a page. In
+#102 a grep of the source for `$` and "dollar" came back clean, and three
+review rounds still found more: cents written `¢`, LaTeX's `\,\$` in the
+verification report, and check labels in the test files, which the report
+prints as its tables.
+
+**Example:** after `python verification/report.py --no-pdf`,
+`grep -cF '\$' verification/report.tex` counts the dollar figures readers
+see. It found 78 during review 2 of #131, all from `quantity=` and `note=`
+strings in `tests/test_verification.py` and its sibling test files. Now it
+finds none.
+
 ## Changelog
 
 A PR that changes user-visible behavior adds a line under `[Unreleased]` in
