@@ -30,18 +30,21 @@ print(result["temperature"])   # 25.0
 ## Install
 
 ```bash
-pip install -e .
+pip install reactor-dt-tools
 ```
 
 The package is installed as `reactor-dt-tools` and imported as `dt_tools`.
+To work on dt-tools itself, install a checkout instead, as
+[Development](#development) shows.
 
 The core has no third-party dependencies. Optional extras add capability
 without becoming mandatory:
 
 ```bash
-pip install -e ".[viz]"    # networkx + matplotlib, for plot_graph
-pip install -e ".[net]"    # msgpack, pyzmq, numpy, for the network streams
-pip install -e ".[dev]"    # pytest, coverage, pylint, and the network extras
+pip install "reactor-dt-tools[physics]"  # numpy, scipy, for dt_tools.components
+pip install "reactor-dt-tools[hdf5]"     # numpy, h5py, for HDF5 output and checkpoints
+pip install "reactor-dt-tools[viz]"      # networkx, matplotlib, for plot_graph
+pip install "reactor-dt-tools[net]"      # msgpack, pyzmq, numpy, for the network streams
 ```
 
 Cross sections from a trained model need xs_tools, which is not on PyPI and
@@ -697,6 +700,8 @@ Each directory under `examples/` is runnable with `python run.py`.
 
 The documentation, with an API reference generated from the docstrings, is
 published at [dt-tools.readthedocs.io](https://dt-tools.readthedocs.io/).
+
+From a checkout of the repository:
 
 ```bash
 pip install -e ".[dev,viz,physics,hdf5]"
