@@ -26,9 +26,9 @@ REQUIREMENT = re.compile(r'"(?P<name>[A-Za-z0-9._-]+)\[(?P<extras>[a-z0-9,-]+)\]
 
 # A bare distribution name (PEP 508), which needs no quotes: it has no
 # brackets. Only a shell comment (after whitespace) may follow, or the
-# backtick that closes a hint written in prose.
+# backtick that closes a hint written in prose, which may have a space before it.
 NAME = r"(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
-END = r"\s+#|`|\s*$"
+END = r"\s+#|\s*`|\s*$"
 BARE = re.compile(NAME + f"(?={END})")
 # In Python source a hint sits in a string, so the quote or parenthesis that
 # closes it may follow the name too. Elsewhere either would reach the shell.
@@ -238,6 +238,7 @@ def test_a_hint_that_cannot_be_followed_is_refused_with_advice_that_works(
     [
         (README, "reactor-dt-tools   # the core alone"),
         (README, "reactor-dt-tools`."),
+        (README, "reactor-dt-tools `."),
         (README, "reactor-dt-tools   "),
         (PYTHON, 'reactor-dt-tools" to use it'),
         (PYTHON, "reactor-dt-tools' to use it"),
