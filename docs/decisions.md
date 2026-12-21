@@ -1,6 +1,6 @@
 # Decisions
 
-The reasons behind project decisions, one record per decision.
+The reasons behind project decisions, one record per decision, oldest first.
 
 ```{toctree}
 :glob:
