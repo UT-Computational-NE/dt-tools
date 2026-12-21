@@ -24,6 +24,9 @@ SOURCES = [
 # One argument to pip, double-quoted so that zsh does not glob its brackets.
 REQUIREMENT = re.compile(r'"(?P<name>[A-Za-z0-9._-]+)\[(?P<extras>[a-z0-9,-]+)\]"')
 
+# A bare distribution name, which needs no quotes: it has no brackets.
+BARE = re.compile(r"(?P<name>[A-Za-z0-9._-]+)(?=\s|$)")
+
 # The one hint that names another package: xs_tools is not on PyPI, and PyPI
 # refuses an upload that depends on it by URL, so it is installed by hand.
 XS_TOOLS = '"xs_tools @ git+https://github.com/veracity-nuclear/xs_tools"'
@@ -57,6 +60,29 @@ def _distribution() -> str:
     return distribution
 
 
+def _follow(where: str, hint: str) -> None:
+    """Follow a hint as far as the installed metadata goes: it names the
+    distribution that installs ``dt_tools``, and each extra it names is one
+    that distribution provides."""
+    match = REQUIREMENT.match(hint) or BARE.match(hint)
+    assert match, (
+        f"{where}: write the hint as pip install <name>, or as "
+        f'pip install "<name>[<extra>]", not pip install {hint}'
+    )
+    distribution = _distribution()
+    assert match["name"] == distribution, (
+        f"{where}: the hint installs {match['name']!r}, but dt_tools is "
+        f"installed as {distribution!r}; name that in the hint"
+    )
+    provided = metadata.metadata(distribution).get_all("Provides-Extra") or []
+    extras = match.groupdict().get("extras")
+    for extra in extras.split(",") if extras else []:
+        assert extra in provided, (
+            f"{where}: {distribution} has no extra {extra!r}, only "
+            f"{provided}; name one of those in the hint"
+        )
+
+
 HINTS = _hints()
 IDS = [where for where, _ in HINTS]
 EXTRA_HINTS = [(where, hint) for where, hint in HINTS if not hint.startswith(XS_TOOLS)]
@@ -73,6 +99,9 @@ def test_the_scan_finds_the_hints() -> None:
         assert any(where.startswith(source) for where, _ in EXTRA_HINTS), source
     for source in ("dt_tools/components/multigroup/xs_set.py", "README.md"):
         assert any(where.startswith(source) for where in xs_tools_hints), source
+    # The README says how to install from PyPI, with no extra.
+    bare_hints = [where for where, hint in EXTRA_HINTS if BARE.match(hint)]
+    assert any(where.startswith("README.md") for where in bare_hints), "README.md"
 
 
 @pytest.mark.parametrize(("where", "hint"), HINTS, ids=IDS)
@@ -84,38 +113,25 @@ def test_a_hint_is_named_by_the_line_that_holds_it(where: str, hint: str) -> Non
 
 
 @pytest.mark.parametrize(("where", "hint"), HINTS, ids=IDS)
-def test_a_hint_is_one_quoted_requirement(where: str, hint: str) -> None:
+def test_a_hint_is_one_requirement_zsh_accepts(where: str, hint: str) -> None:
     """Unquoted, ``reactor-dt-tools[physics]`` is a glob pattern to zsh,
-    which refuses the command."""
-    assert REQUIREMENT.match(hint) or hint.startswith(XS_TOOLS), (
-        f"{where}: write the hint as pip install \"<name>[<extra>]\", "
-        f"not pip install {hint}"
+    which refuses the command. A bare name has no brackets to quote."""
+    assert (
+        REQUIREMENT.match(hint) or BARE.match(hint) or hint.startswith(XS_TOOLS)
+    ), (
+        f"{where}: write the hint as pip install <name>, or as "
+        f'pip install "<name>[<extra>]", not pip install {hint}'
     )
 
 
 @pytest.mark.parametrize(
     ("where", "hint"), EXTRA_HINTS, ids=[where for where, _ in EXTRA_HINTS]
 )
-def test_a_hint_names_an_extra_of_the_distribution_that_installs_dt_tools(
+def test_a_hint_names_the_distribution_that_installs_dt_tools(
     where: str, hint: str
 ) -> None:
-    """Following the hint installs this package with the extra it names."""
-    match = REQUIREMENT.match(hint)
-    assert match, (
-        f"{where}: write the hint as pip install \"<name>[<extra>]\", "
-        f"not pip install {hint}"
-    )
-    distribution = _distribution()
-    assert match["name"] == distribution, (
-        f"{where}: the hint installs {match['name']!r}, but dt_tools is "
-        f"installed as {distribution!r}; name that in the hint"
-    )
-    provided = metadata.metadata(distribution).get_all("Provides-Extra") or []
-    for extra in match["extras"].split(","):
-        assert extra in provided, (
-            f"{where}: {distribution} has no extra {extra!r}, only "
-            f"{provided}; name one of those in the hint"
-        )
+    """Following the hint installs this package, with any extra it names."""
+    _follow(where, hint)
 
 
 def test_a_stale_dt_tools_distribution_says_to_reinstall(monkeypatch) -> None:
@@ -140,3 +156,24 @@ def test_a_checkout_listing_the_distribution_twice_is_one_owner(
         lambda: {"dt_tools": ["reactor-dt-tools", "reactor-dt-tools"]},
     )
     assert _distribution() == "reactor-dt-tools"
+
+
+@pytest.mark.parametrize(
+    ("hint", "refusal"),
+    [
+        # Bare, but not the distribution that installs dt_tools.
+        ("dt_tools", "the hint installs 'dt_tools'"),
+        # Unquoted brackets are a glob pattern to zsh.
+        ("reactor-dt-tools[viz]", "write the hint as"),
+        ('"reactor-dt-tools[nope]"', "has no extra 'nope'"),
+    ],
+)
+def test_a_hint_that_cannot_be_followed_is_refused(hint: str, refusal: str) -> None:
+    """Each rule refuses on its own, whatever the README holds today."""
+    with pytest.raises(AssertionError, match=re.escape(refusal)):
+        _follow("made-up", hint)
+
+
+def test_a_bare_hint_may_end_in_a_comment() -> None:
+    """A shell comment after the name is not part of the requirement."""
+    _follow("made-up", "reactor-dt-tools   # the core alone")
