@@ -543,7 +543,7 @@ class TestConstantParametersAreReused:
         last bits between numpy 2.2 and 2.4 on the same machine, so CI's
         numpy would fail them. Run on its inputs (``STEPS``,
         ``REACTIVITIES``, 50 W critical), the change gave the same bits as
-        the code before it under both versions.
+        the code before it under numpy 2.2, 2.4 and 2.5.
         """
 
         def fresh(state):

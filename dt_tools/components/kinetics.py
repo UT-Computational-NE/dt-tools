@@ -460,8 +460,10 @@ class KineticsParameters(Checkpointable):
                 than surfacing from inside one of them.
             ValueError: If a value is unphysical or the wrong width.
         """
+        # Only an all-Constant evaluation is stored, under a key that is
+        # never None, so a None key cannot match.
         key = self._constant_key()
-        if key is not None and self._reused is not None and self._reused[0] == key:
+        if self._reused is not None and self._reused[0] == key:
             return self._reused[1]
 
         # Membership rather than set(ctx): a Context is mapping-shaped but

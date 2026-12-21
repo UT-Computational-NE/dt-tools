@@ -746,7 +746,7 @@ class TestReuse:
         Not values recorded from the code before #134: those differ in the
         last bits between numpy 2.2 and 2.4 on the same machine, so CI's
         numpy would fail them. Run on these inputs, the change gave the
-        same bits as the code before it under both versions.
+        same bits as the code before it under numpy 2.2, 2.4 and 2.5.
         """
         component = InversePointKinetics(
             parameters(), between_samples=mode, precursor_key="precursors"
@@ -773,10 +773,11 @@ class TestReuse:
             ).initialize(REUSE_POWERS[0])
 
         def run(component, dt, k):
+            """The step's reactivity, then the state it commits."""
             ctx = {"dt": dt, "power": REUSE_POWERS[k + 1]}
             component.execute(ctx)
             component.finalize_step(ctx)
-            return ctx["rho_measured"]
+            return [ctx["rho_measured"], *component.state]
 
         alone = []
         for dt in steps:
