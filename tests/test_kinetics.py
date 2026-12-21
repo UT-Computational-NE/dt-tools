@@ -556,7 +556,7 @@ class TestEfoldLimit:
         assert float(EFOLDS.search(str(info.value)).group(1)) > 1.0
 
     def test_an_overflow_past_the_limit_advises_a_dt(self) -> None:
-        """$3 at 100 s is 36,520 e-folds: the limit is what to point at."""
+        """$3 at 100 s is about 30,500 e-folds: the limit is what to point at."""
         component = PointKinetics(parameters()).initialise(power=1.0)
         with pytest.raises(UnresolvedStepError, match="Take dt <=") as info:
             component.execute({"rho_total": 3.0 * BETA, "dt": 100.0})
