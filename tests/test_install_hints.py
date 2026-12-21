@@ -2,7 +2,7 @@
 
 CONTRIBUTING rule 2 asks that advice be tested by following it. A test cannot
 run pip, so these follow each hint as far as the installed metadata goes: the
-distribution a hint names is the one that installs ``dt_tools``, and the
+distribution a hint names is the one that installs ``dt_tools``, and any
 extra it names is one that distribution provides.
 """
 
@@ -25,9 +25,11 @@ SOURCES = [
 REQUIREMENT = re.compile(r'"(?P<name>[A-Za-z0-9._-]+)\[(?P<extras>[a-z0-9,-]+)\]"')
 
 # A bare distribution name (PEP 508), which needs no quotes: it has no
-# brackets. Only a comment, or the backtick closing an inline hint, may follow.
+# brackets. Only a shell comment (after whitespace) may follow, or the
+# backtick, quote or parenthesis that closes a hint in prose or in a string.
 BARE = re.compile(
-    r"(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?=\s*(?:#|`|$))"
+    r"(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
+    r"(?=\s+#|\s*[`\"')]|\s*$)"
 )
 
 # The one hint that names another package: xs_tools is not on PyPI, and PyPI
@@ -64,12 +66,13 @@ def _distribution() -> str:
 
 
 def _requirement(where: str, hint: str) -> re.Match:
-    """The one requirement a hint names, in a form zsh accepts: unquoted,
-    ``reactor-dt-tools[physics]`` is a glob pattern to zsh, which refuses the
-    command, and a bare name has no brackets to quote."""
+    """The requirement a hint names, as a bare name or a quoted requirement:
+    unquoted, ``reactor-dt-tools[physics]`` is a glob pattern to zsh, which
+    refuses the command, and a bare name has no brackets to quote."""
     match = REQUIREMENT.match(hint) or BARE.match(hint)
     assert match, (
-        f"{where}: pip install {hint} is not one requirement zsh accepts; "
+        f"{where}: pip install {hint} is not a bare name or a quoted "
+        "requirement; "
         'write it as pip install <name>, or as pip install "<name>[<extra>]"'
     )
     return match
@@ -96,7 +99,10 @@ def _follow(where: str, hint: str) -> None:
 
 HINTS = _hints()
 IDS = [where for where, _ in HINTS]
-EXTRA_HINTS = [(where, hint) for where, hint in HINTS if not hint.startswith(XS_TOOLS)]
+# Every hint but xs_tools names this package, bare or with extras.
+DT_TOOLS_HINTS = [
+    (where, hint) for where, hint in HINTS if not hint.startswith(XS_TOOLS)
+]
 
 
 def test_the_scan_finds_the_hints() -> None:
@@ -107,11 +113,11 @@ def test_the_scan_finds_the_hints() -> None:
         "README.md",
         "examples/02_simple_triga/README.md",
     ):
-        assert any(where.startswith(source) for where, _ in EXTRA_HINTS), source
+        assert any(where.startswith(source) for where, _ in DT_TOOLS_HINTS), source
     for source in ("dt_tools/components/multigroup/xs_set.py", "README.md"):
         assert any(where.startswith(source) for where in xs_tools_hints), source
     # The README says how to install from PyPI, with no extra.
-    bare_hints = [where for where, hint in EXTRA_HINTS if BARE.match(hint)]
+    bare_hints = [where for where, hint in DT_TOOLS_HINTS if BARE.match(hint)]
     assert any(where.startswith("README.md") for where in bare_hints), "README.md"
 
 
@@ -124,7 +130,7 @@ def test_a_hint_is_named_by_the_line_that_holds_it(where: str, hint: str) -> Non
 
 
 @pytest.mark.parametrize(
-    ("where", "hint"), EXTRA_HINTS, ids=[where for where, _ in EXTRA_HINTS]
+    ("where", "hint"), DT_TOOLS_HINTS, ids=[where for where, _ in DT_TOOLS_HINTS]
 )
 def test_a_hint_names_the_distribution_that_installs_dt_tools(
     where: str, hint: str
@@ -157,37 +163,74 @@ def test_a_checkout_listing_the_distribution_twice_is_one_owner(
     assert _distribution() == "reactor-dt-tools"
 
 
+def _advised(hint: str, refusal: str) -> list[str]:
+    """The hints a refusal's advice leads to, read from the refusal itself,
+    with any placeholder filled in from the installed metadata."""
+    distribution = _distribution()
+    provided = metadata.metadata(distribution).get_all("Provides-Extra") or []
+    advice = refusal.rsplit("; ", 1)[1]
+    if advice == "name that in the hint":
+        (named,) = re.findall(r"installed as '([^']+)'", refusal)
+        return [hint.replace(_requirement("made-up", hint)["name"], named, 1)]
+    if advice == "name one of those in the hint":
+        (listed,) = re.findall(r"only \[([^\]]*)\]", refusal)
+        extras = re.findall(r"'([^']+)'", listed)
+        assert extras, f"the refusal lists no extra to name: {refusal}"
+        bad = _requirement("made-up", hint)["extras"]
+        return [hint.replace(f"[{bad}]", f"[{extras[0]}]", 1)]
+    forms = re.findall(r'pip install ("[^"]*"|[^\s,]+)', advice)
+    assert forms, f"the refusal advises no form to write: {refusal}"
+    return [
+        form.replace("<name>", distribution).replace("<extra>", provided[0])
+        for form in forms
+    ]
+
+
 @pytest.mark.parametrize(
-    ("hint", "refusal", "followed"),
+    ("hint", "refusal"),
     [
-        # Bare, but not the distribution that installs dt_tools.
-        ("dt_tools", "name that in the hint", "reactor-dt-tools"),
+        # Bare, but not the distribution that installs dt_tools: one name
+        # sorts before reactor-dt-tools and one after.
+        ("dt_tools", "name that in the hint"),
+        ("reactor_dt_tools", "name that in the hint"),
         # Unquoted brackets are a glob pattern to zsh.
-        ("reactor-dt-tools[viz]", "write it as", '"reactor-dt-tools[viz]"'),
-        ('"reactor-dt-tools[nope]"', "name one of those", '"reactor-dt-tools[viz]"'),
+        ("reactor-dt-tools[viz]", "write it as"),
+        ('"reactor-dt-tools[nope]"', "name one of those"),
         # A flag or a path is not a distribution name.
-        ("-U reactor-dt-tools", "write it as", "reactor-dt-tools"),
-        (".", "write it as", "reactor-dt-tools"),
+        ("-U", "write it as"),
+        ("--pre", "write it as"),
+        ("-U reactor-dt-tools", "write it as"),
+        (".", "write it as"),
         # A name ends in a letter or digit, so a sentence's period is not one.
-        ("reactor-dt-tools.", "write it as", "reactor-dt-tools"),
+        ("reactor-dt-tools.", "write it as"),
         # A second requirement is not part of the hint.
-        ("reactor-dt-tools numpy", "write it as", "reactor-dt-tools"),
+        ("reactor-dt-tools numpy", "write it as"),
+        # The shell reads # as a comment only after whitespace.
+        ("reactor-dt-tools#x", "write it as"),
     ],
 )
 def test_a_hint_that_cannot_be_followed_is_refused_with_advice_that_works(
-    hint: str, refusal: str, followed: str
+    hint: str, refusal: str
 ) -> None:
     """Each rule refuses on its own, whatever the README holds today, and the
-    hint its advice leads to is accepted (CONTRIBUTING rule 2)."""
-    with pytest.raises(AssertionError, match=re.escape(refusal)):
+    hints its advice leads to are accepted (CONTRIBUTING rule 2)."""
+    with pytest.raises(AssertionError, match=re.escape(refusal)) as refused:
         _follow("made-up", hint)
-    _follow("made-up", followed)
+    for advised in _advised(hint, str(refused.value).split("\n", 1)[0]):
+        _follow("made-up", advised)
 
 
 @pytest.mark.parametrize(
-    "hint", ["reactor-dt-tools   # the core alone", "reactor-dt-tools`."]
+    "hint",
+    [
+        "reactor-dt-tools   # the core alone",
+        "reactor-dt-tools`.",
+        'reactor-dt-tools" to use it',
+        "reactor-dt-tools)",
+        "reactor-dt-tools   ",
+    ],
 )
-def test_a_bare_hint_may_end_in_a_comment_or_a_closing_backtick(hint: str) -> None:
-    """A shell comment, or the backtick closing an inline hint in prose, is
-    not part of the requirement."""
+def test_a_bare_hint_may_end_in_a_comment_or_a_closing_mark(hint: str) -> None:
+    """A shell comment is not part of the requirement, nor is the backtick,
+    quote or parenthesis that closes a hint written in prose or in a string."""
     _follow("made-up", hint)
