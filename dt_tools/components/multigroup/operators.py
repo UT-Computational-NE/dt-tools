@@ -84,7 +84,7 @@ class _Operators:
         return k_eff, shape / shape.sum()
 
     def fixed_source(self, source: np.ndarray) -> np.ndarray:
-        """The subcritical steady flux driven by *source*.
+        """The source-driven equilibrium flux for *source*.
 
         Solves ``(A - F) phi = S``, which is how a subcritical assembly with
         an external source actually sits -- no eigenvalue involved.
@@ -93,11 +93,11 @@ class _Operators:
             source: Per-group source, in the flux units divided by time.
 
         Returns:
-            The steady flux.
+            The equilibrium flux.
 
         Raises:
             SubcriticalRequiredError: If the system is at or above critical,
-                where no steady state exists.
+                where no source-driven equilibrium exists.
         """
         k_eff, _ = self.solve()
         if k_eff >= 1.0:

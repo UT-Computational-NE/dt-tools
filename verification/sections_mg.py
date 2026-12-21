@@ -174,13 +174,13 @@ time derivative and delayed precursors alongside the flux:
   \frac{\mathrm{d}C_i}{\mathrm{d}t}
     &= \beta_i \sum_{g'} \nu\Sigma_{f,g'}\phi_{g'} - \lambda_i C_i .
 \end{align}
-Below critical with a fixed source there is a steady state, and in one
-group it is again closed-form:
+Below critical with a fixed source there is a source-driven equilibrium,
+and in one group it is again closed-form:
 \begin{equation}
   \phi_\infty = \frac{S}{\Sigma_a + D B^2 - \nu\Sigma_f} ,
 \end{equation}
-which diverges as $k \to 1$ --- there is no steady state at critical, and
-the component refuses to report one.
+which diverges as $k \to 1$ --- there is no source-driven equilibrium at
+critical, and the component refuses to report one.
 
 The transient has two timescales, and both are analytic. Immediately after
 a step in absorption the delayed source is still the old one, so the flux
@@ -246,7 +246,7 @@ def _mgk_equilibrium() -> Test:
 
 
 def _mgk_transition() -> Test:
-    """Between two fixed-source steady states, with both timescales."""
+    """Between two source-driven equilibria, with both timescales."""
     start, end = fixed_source_flux(LOW), fixed_source_flux(HIGH)
     kinetics = driven_kinetics(LOW)
     times, trace = staged_march(
@@ -310,7 +310,7 @@ def _mgk_transition() -> Test:
     figure = save("mgk_transition")
 
     return Test(
-        "Transition between steady states",
+        "Transition between source-driven equilibria",
         r"""Absorption is stepped from $0.10$ to $0.16\,$cm$^{-1}$
         ($k = 0.674 \to 0.427$) with the source held, then stepped back,
         then ramped out and back, and finally the same state is reached
@@ -319,9 +319,9 @@ def _mgk_transition() -> Test:
 
         The endpoint tests are marched at $\Delta t = 1\,$s, which does not
         resolve the prompt modes and does not need to: the destination is a
-        steady state and the fixed point of implicit Euler is exact. The
-        same transition at $\Delta t = 0.05\,$s gives the same flux to
-        $6.7\times10^{-16}$, twenty times slower.
+        source-driven equilibrium and the fixed point of implicit Euler is
+        exact. The same transition at $\Delta t = 0.05\,$s gives the same
+        flux to $6.7\times10^{-16}$, twenty times slower.
 
         The two time constants are measured on a staged march --- $1\,\mu$s
         for two milliseconds, then $1\,$ms, then $1\,$s --- because no
@@ -361,7 +361,7 @@ def _mgk_transition() -> Test:
         $\sim %.0f\,\mu$s, carrying %.1f\%% of the excursion, and the
         delayed approach then takes minutes. A linear axis at any single
         step size shows only one of them. The path is bounded by both
-        steady states throughout. \emph{Bottom}: the residual against its
+        equilibria throughout. \emph{Bottom}: the residual against its
         fitted exponential, whose time constant is set by the
         longest-lived precursor group rather than by anything in the group
         structure of the flux. The floor beyond $t \approx %.0f\,$s is
@@ -399,8 +399,8 @@ with $\Sigma_{r1} = \Sigma_{a1} + \Sigma_{1\to2} + D_1 B^2$ and
 $\Sigma_{r2} = \Sigma_{a2} + D_2 B^2$. Within-group scatter cancels in both
 groups, as it does in one.
 
-Driven by a fixed source in the fast group alone, the steady state is the
-$2\times2$ linear solve $(L - F)\phi = S$,
+Driven by a fixed source in the fast group alone, the source-driven
+equilibrium is the $2\times2$ linear solve $(L - F)\phi = S$,
 \begin{equation}
   \begin{pmatrix}
     \Sigma_{r1} - \nu\Sigma_{f1} & -\nu\Sigma_{f2} \\

@@ -36,8 +36,8 @@ extensions = [
     "sphinx.ext.autosummary",
 ]
 
-# No MyST extensions, and dollarmath above all: VERIFICATION.md writes
-# reactivity in dollars, as 0.5$, which must stay text.
+# No MyST extensions, and dollarmath above all: a stray $ in the Markdown
+# must stay text rather than open a formula.
 myst_enable_extensions = []
 
 # docs/agents/ holds maintainers' untracked agent files, which are not docs.
