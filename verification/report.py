@@ -647,8 +647,8 @@ power takes proportionally longer to get there.
         depend on the kinetics parameters at all: a model tuned to
         reproduce a transient cannot be tuned to satisfy this. The
         equilibrium is critical as well, so $\rho_{\mathrm{total}}$ is
-        checked at the same state --- the two together say the loop found the root rather than
-        merely stopped moving.""",
+        checked at the same state --- the two together say the loop found
+        the root rather than merely stopped moving.""",
         checks=recorded("system/feedback/"),
     ))
     section.tests.append(_system_anderson_progress())

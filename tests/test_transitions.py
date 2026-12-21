@@ -816,7 +816,7 @@ class TestMultigroupKineticsBetweenSteadyStates:
             quantity=r"path inside \([\phi_2, \phi_1]\)",
             condition=bool(trace.min() >= end * (1.0 - 1e-9)
                            and trace.max() <= start * (1.0 + 1e-9)),
-            note="Bounded by both steady states throughout.",
+            note="Bounded by both equilibria throughout.",
         ))
         verify(Check.holds(
             key="mgk/transition/monotone",
