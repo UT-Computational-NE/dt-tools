@@ -866,6 +866,34 @@ class TestPublicApi:
         for name in dt_tools.__all__:
             assert hasattr(dt_tools, name), name
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Checkpointable",
+            "Component",
+            "Context",
+            "Derived",
+            "GapError",
+            "MissingFinalizeKeysError",
+            "Twin",
+            "plot_graph",
+        ],
+    )
+    def test_known_names_are_exported(self, name: str) -> None:
+        """Both ``__all__`` lists hold a known name from each submodule.
+
+        ``test_top_level_exports_match_core``,
+        ``test_errors_importable_from_top_level`` and
+        ``TestFinalizeKeys.test_exported_from_both_packages`` all pass when the
+        lists are empty, so one name from each submodule ``dt_tools.core``
+        imports is pinned here (#135).
+        """
+        import dt_tools
+        import dt_tools.core
+
+        assert name in dt_tools.__all__
+        assert name in dt_tools.core.__all__
+
     def test_importing_package_does_not_require_matplotlib(self) -> None:
         """The viz extra stays optional -- plot_graph imports lazily."""
         import subprocess
