@@ -28,7 +28,7 @@ from dt_tools.components.kinetics import (
     PointKinetics,
     UnresolvedStepError,
 )
-from dt_tools.components.parameters import Function, Interpolated
+from dt_tools.components.parameters import Constant, Function, Interpolated
 
 BETA = 0.0070
 GEN_TIME = 4.6e-5
@@ -424,6 +424,148 @@ class TestStateDependentParameters:
         """Each unphysical value reports itself by name."""
         with pytest.raises(ValueError, match=match):
             parameters(**kwargs).evaluate({})
+
+
+#: Step sizes for the reuse tests: even, with one change in the middle, so a
+#: run both reuses a step's work and has to redo it.
+STEPS = [1.0] * 6 + [0.5] * 4 + [1.0] * 6
+
+#: A reactivity per step, Δk/k, that varies so no two steps solve alike.
+REACTIVITIES = [
+    1.0e-4, 2.0e-4, 1.5e-4, -0.5e-4, 3.0e-4, 2.5e-4, 0.0, 1.2e-4,
+    -1.0e-4, 0.8e-4, 2.2e-4, 1.1e-4, -0.3e-4, 0.6e-4, 1.9e-4, 0.4e-4,
+]
+
+
+class TestConstantParametersAreReused:
+    """All-Constant parameters are evaluated once, and nothing else changes
+    (#134)."""
+
+    def test_evaluated_once_over_many_steps(self, monkeypatch) -> None:
+        """Five Constants, each called once, however many steps follow."""
+        calls = []
+        call = Constant.__call__
+
+        def counting(parameter, ctx):
+            calls.append(parameter)
+            return call(parameter, ctx)
+
+        monkeypatch.setattr(Constant, "__call__", counting)
+        component = PointKinetics(parameters(), efold_limit=None)
+        component.initialise(50.0)
+        for dt, reactivity in zip(STEPS, REACTIVITIES):
+            ctx = {"dt": dt, "rho_total": reactivity}
+            component.execute(ctx)
+            component.finalize_step(ctx)
+        assert len(calls) == 5
+
+    @pytest.mark.parametrize(
+        "field,value,expected",
+        [
+            ("beta_eff", 0.0072, 0.0072),
+            ("generation_time", 5.0e-5, 5.0e-5),
+            ("source", 1.0e3, 1.0e3),
+            ("fractions", [1.0] * 6, np.full(6, 1.0 / 6.0)),
+            ("decay_constants", [1.0] * 6, np.ones(6)),
+        ],
+    )
+    def test_a_reassigned_parameter_is_seen(
+        self, field, value, expected
+    ) -> None:
+        """Reassigning any of the five takes effect on the next evaluate,
+        given in any form the constructor takes."""
+        params = parameters()
+        params.evaluate({})
+        setattr(params, field, value)
+        assert np.array_equal(getattr(params.evaluate({}), field), expected)
+
+    def test_a_reassigned_parameter_is_checked(self) -> None:
+        """As the constructor checks it."""
+        params = parameters()
+        with pytest.raises(TypeError, match="got str"):
+            params.beta_eff = "0.0072"
+
+    def test_a_reassigned_value_is_seen(self) -> None:
+        """So is a new value on the Constant itself."""
+        params = parameters()
+        params.evaluate({})
+        params.beta_eff.value = 0.0072
+        assert params.evaluate({}).beta_eff == 0.0072
+
+    def test_an_array_edited_in_place_is_seen(self) -> None:
+        """And an edit to a Constant's array, which keeps its identity."""
+        params = parameters(decay_constants=list(U235_THERMAL_6GROUP.decay_constants))
+        params.evaluate({})
+        params.decay_constants.value[0] = 1.0
+        assert params.evaluate({}).decay_constants[0] == 1.0
+
+    def test_a_new_group_count_is_checked(self) -> None:
+        """The width check runs again against new data."""
+        params = parameters()
+        params.evaluate({})
+        params.data = ONE_GROUP
+        with pytest.raises(ValueError, match="6 entries but this model has 1"):
+            params.evaluate({})
+
+    def test_a_reassigned_bad_value_is_refused(self) -> None:
+        """With the same message as at the first evaluate."""
+        params = parameters()
+        params.evaluate({})
+        params.beta_eff = Constant(0.0)
+        with pytest.raises(ValueError, match="beta_eff must be > 0"):
+            params.evaluate({})
+
+    @pytest.mark.parametrize("field", ["fractions", "decay_constants"])
+    def test_the_reused_arrays_are_read_only(self, field) -> None:
+        """No caller can corrupt the set the next one is handed."""
+        values = getattr(parameters().evaluate({}), field)
+        with pytest.raises(ValueError, match="read-only"):
+            values[0] = 1.0
+
+    def test_the_callers_arrays_stay_writable(self) -> None:
+        """Only the evaluated copies are frozen, not the data they came
+        from: the shipped set's decay constants reach the Constant as is."""
+        parameters().evaluate({})
+        assert U235_THERMAL_6GROUP.decay_constants.flags.writeable
+
+    def test_nothing_reused_is_checkpointed(self) -> None:
+        """Checkpoints rebuild the parameters from their arguments."""
+        params = parameters()
+        params.evaluate({})
+        assert params.state_dict() == {}
+
+    def test_every_step_matches_a_fresh_component(self) -> None:
+        """Bit for bit, the power, committed state and precursors of every
+        step equal those of fresh parameters and a fresh component started
+        from the same state, which reuse nothing.
+
+        Not values recorded from the code before #134: those differ in the
+        last bits between numpy 2.2 and 2.4 on the same machine, so CI's
+        numpy would fail them. Run on its inputs (``STEPS``,
+        ``REACTIVITIES``, 50 W critical), the change gave the same bits as
+        the code before it under both versions.
+        """
+
+        def fresh(state):
+            return PointKinetics(
+                parameters(), efold_limit=None, precursor_key="precursors"
+            ).set_state(state)
+
+        component = PointKinetics(
+            parameters(), efold_limit=None, precursor_key="precursors"
+        ).initialise(50.0)
+        for dt, reactivity in zip(STEPS, REACTIVITIES):
+            start = component.state
+            ctx = {"dt": dt, "rho_total": reactivity}
+            expected = dict(ctx)
+            fresh(start).execute(expected)
+            committed = fresh(start)
+            committed.finalize_step(ctx)
+            component.execute(ctx)
+            component.finalize_step(ctx)
+            assert ctx["power"] == expected["power"]
+            assert np.array_equal(ctx["precursors"], expected["precursors"])
+            assert np.array_equal(component.state, committed.state)
 
 
 class TestAbovePromptCritical:

@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from dt_tools import HoldLastGood, Twin
-from dt_tools.components.parameters import Function
+from dt_tools.components.parameters import Constant, Function
 from dt_tools.components import kinetics
 from dt_tools.components.kinetics import (
     U235_THERMAL_6GROUP,
@@ -591,3 +591,200 @@ class TestHoldingAGap:
             [0.0] * len(samples), abs=1e-15
         )
         assert [ctx["power_held"] for ctx in steps] == [0, 0, 0, 1] + [0] * 6
+
+
+#: Step sizes and measured powers for the reuse tests (#134): even steps with
+#: one change in the middle, and a power that moves every sample, so a run
+#: both reuses a step's work and has to redo it.
+REUSE_STEPS = [1.0] * 6 + [0.5] * 4 + [1.0] * 6
+REUSE_POWERS = [
+    50.0, 50.4, 51.1, 50.9, 51.8, 52.6, 52.3, 52.9, 53.4,
+    53.2, 54.1, 55.0, 54.7, 55.9, 56.4, 56.1, 57.3,
+]
+
+
+def fresh_step(mode, start, ctx, params=parameters):
+    """The reactivity, published precursors and committed state of one step,
+    from fresh parameters and fresh components started at *start*, which
+    have nothing to reuse."""
+
+    def fresh():
+        return InversePointKinetics(
+            params(), between_samples=mode, precursor_key="precursors"
+        ).set_state(start)
+
+    published = dict(ctx)
+    fresh().execute(published)
+    committed = fresh()
+    committed.finalize_step(ctx)
+    return published["rho_measured"], published["precursors"], committed.state
+
+
+def count_phi2(monkeypatch):
+    """Count the calls to ``_phi2`` from here on."""
+    calls = []
+    phi2 = kinetics._phi2  # pylint: disable=protected-access
+
+    def counting(x):
+        calls.append(x)
+        return phi2(x)
+
+    monkeypatch.setattr(kinetics, "_phi2", counting)
+    return calls
+
+
+class TestReuse:
+    """Work that repeats from step to step is done once, and no result
+    changes by a bit (#134)."""
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_constants_are_evaluated_once(self, mode, monkeypatch) -> None:
+        """Five Constants, each called once over the whole history."""
+        calls = []
+        call = Constant.__call__
+
+        def counting(parameter, ctx):
+            calls.append(parameter)
+            return call(parameter, ctx)
+
+        monkeypatch.setattr(Constant, "__call__", counting)
+        component = InversePointKinetics(parameters(), between_samples=mode)
+        component.initialize(REUSE_POWERS[0])
+        invert(component, np.cumsum([0.0] + REUSE_STEPS), REUSE_POWERS)
+        assert len(calls) == 5
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_function_with_no_keys_is_called_every_step(self, mode) -> None:
+        """A bare callable declares no keys but can still move, through a
+        closure here, and the next step sees it."""
+        beta = [BETA]
+        component = InversePointKinetics(
+            parameters(beta_eff=lambda ctx: beta[0]), between_samples=mode
+        ).initialize(50.0)
+        for power in (50.4, 51.1, 50.9):
+            ctx = {"dt": 1.0, "power": power}
+            component.execute(ctx)
+            component.finalize_step(ctx)
+
+        beta[0] = 0.0072
+        start = component.state
+        ctx = {"dt": 1.0, "power": 51.8}
+        component.execute(ctx)
+        moved = fresh_step(
+            mode, start, ctx, lambda: parameters(beta_eff=0.0072)
+        )
+        assert ctx["rho_measured"] == moved[0]
+        assert ctx["rho_measured"] != fresh_step(mode, start, ctx)[0]
+
+    def test_phi2_is_computed_once_at_a_constant_step(
+        self, monkeypatch
+    ) -> None:
+        """Evenly spaced data repeats x = -λ dt at every step."""
+        calls = count_phi2(monkeypatch)
+        component = InversePointKinetics(parameters()).initialize(50.0)
+        times = np.arange(0.0, 7.0)
+        invert(component, times, REUSE_POWERS[: times.size])
+        assert len(calls) == 1
+
+    def test_a_new_step_size_is_computed_again(self, monkeypatch) -> None:
+        """And gives the same bits as a component that never saw the old
+        one."""
+        calls = count_phi2(monkeypatch)
+        component = InversePointKinetics(
+            parameters(), precursor_key="precursors"
+        ).initialize(50.0)
+        times = np.arange(0.0, 4.0)
+        invert(component, times, REUSE_POWERS[: times.size])
+
+        start = component.state
+        ctx = {"dt": 0.5, "power": 51.3}
+        component.execute(ctx)
+        component.finalize_step(ctx)
+        assert len(calls) == 2
+        expected = fresh_step("linear_power", start, ctx)
+        assert ctx["rho_measured"] == expected[0]
+        assert np.array_equal(ctx["precursors"], expected[1])
+        assert np.array_equal(component.state, expected[2])
+
+    def test_new_decay_constants_are_computed_again(self, monkeypatch) -> None:
+        """Decay constants that depend on the context can change at a
+        constant step."""
+        decay = Function(
+            lambda ctx: U235_THERMAL_6GROUP.decay_constants * ctx["scale"],
+            {"scale"},
+        )
+
+        def params():
+            return parameters(decay_constants=decay)
+
+        calls = count_phi2(monkeypatch)
+        component = InversePointKinetics(
+            params(), precursor_key="precursors"
+        ).initialize(50.0, {"scale": 1.0})
+        times = np.arange(0.0, 4.0)
+        invert(
+            component, times, REUSE_POWERS[: times.size],
+            extra=lambda k: {"scale": 1.0},
+        )
+
+        start = component.state
+        ctx = {"dt": 1.0, "power": 51.3, "scale": 1.01}
+        component.execute(ctx)
+        component.finalize_step(ctx)
+        assert len(calls) == 2
+        expected = fresh_step("linear_power", start, ctx, params)
+        assert ctx["rho_measured"] == expected[0]
+        assert np.array_equal(ctx["precursors"], expected[1])
+        assert np.array_equal(component.state, expected[2])
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_every_step_matches_a_fresh_component(self, mode) -> None:
+        """Bit for bit, the reactivity, published precursors and committed
+        state of every step equal those of fresh parameters and fresh
+        components started from the same state, which reuse nothing.
+
+        Not values recorded from the code before #134: those differ in the
+        last bits between numpy 2.2 and 2.4 on the same machine, so CI's
+        numpy would fail them. Run on these inputs, the change gave the
+        same bits as the code before it under both versions.
+        """
+        component = InversePointKinetics(
+            parameters(), between_samples=mode, precursor_key="precursors"
+        ).initialize(REUSE_POWERS[0])
+        for dt, power in zip(REUSE_STEPS, REUSE_POWERS[1:]):
+            start = component.state
+            ctx = {"dt": dt, "power": power}
+            expected = fresh_step(mode, start, ctx)
+            component.execute(ctx)
+            component.finalize_step(ctx)
+            assert ctx["rho_measured"] == expected[0]
+            assert np.array_equal(ctx["precursors"], expected[1])
+            assert np.array_equal(component.state, expected[2])
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_components_stepped_in_turn_do_not_share(self, mode) -> None:
+        """Two components at different steps, stepped alternately, give
+        what each gives alone."""
+        steps = (1.0, 0.5)
+
+        def make():
+            return InversePointKinetics(
+                parameters(), between_samples=mode
+            ).initialize(REUSE_POWERS[0])
+
+        def run(component, dt, k):
+            ctx = {"dt": dt, "power": REUSE_POWERS[k + 1]}
+            component.execute(ctx)
+            component.finalize_step(ctx)
+            return ctx["rho_measured"]
+
+        alone = []
+        for dt in steps:
+            component = make()
+            alone.append([run(component, dt, k) for k in range(8)])
+        pair = (make(), make())
+        in_turn = ([], [])
+        for k in range(8):
+            for component, dt, results in zip(pair, steps, in_turn):
+                results.append(run(component, dt, k))
+        assert np.array_equal(in_turn, alone)

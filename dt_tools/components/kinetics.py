@@ -62,7 +62,11 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, Self, get_args
 
-from dt_tools.components.parameters import ParameterLike, as_parameter
+from dt_tools.components.parameters import (
+    Constant,
+    ParameterLike,
+    as_parameter,
+)
 from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.core.component import Component
 
@@ -343,10 +347,17 @@ class KineticsParameters(Checkpointable):
             evaluate to ``data.groups`` entries.
         decay_constants: Override for the per-group decay constants, 1/s.
 
+    The five parameters can be reassigned later, in any form the
+    constructor takes: ``params.beta_eff = 0.0072``.
+
     Raises:
         TypeError: If a parameter is not a number, sequence, callable or
             :class:`~dt_tools.components.parameters.Parameter`.
     """
+
+    _PARAMETER_NAMES = frozenset(
+        {"beta_eff", "generation_time", "source", "fractions", "decay_constants"}
+    )
 
     def __init__(
         self,
@@ -359,15 +370,27 @@ class KineticsParameters(Checkpointable):
         decay_constants: ParameterLike | None = None,
     ) -> None:
         self.data = data
-        self.beta_eff = as_parameter(beta_eff)
-        self.generation_time = as_parameter(generation_time)
-        self.source = as_parameter(source)
-        self.fractions = as_parameter(
-            data.fractions if fractions is None else fractions
-        )
-        self.decay_constants = as_parameter(
+        # Each goes through as_parameter, in __setattr__.
+        self.beta_eff = beta_eff
+        self.generation_time = generation_time
+        self.source = source
+        self.fractions = data.fractions if fractions is None else fractions
+        self.decay_constants = (
             data.decay_constants if decay_constants is None else decay_constants
         )
+        # The last all-Constant evaluation, and what it was built from.
+        self._reused: tuple[tuple, _Evaluated] | None = None
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Set an attribute, making any of the five parameters a Parameter.
+
+        Raises:
+            TypeError: If a parameter is not a number, sequence, callable
+                or :class:`~dt_tools.components.parameters.Parameter`.
+        """
+        if name in self._PARAMETER_NAMES:
+            value = as_parameter(value)
+        super().__setattr__(name, value)
 
     @property
     def groups(self) -> int:
@@ -382,18 +405,48 @@ class KineticsParameters(Checkpointable):
         purely constant kinetics model declare no extra requirements.
         """
         keys: frozenset[str] = frozenset()
-        for parameter in (
+        for parameter in self._parameters:
+            keys = keys | parameter.depends_on
+        return keys
+
+    @property
+    def _parameters(self) -> tuple:
+        """The five parameters, in the constructor's order."""
+        return (
             self.beta_eff,
             self.generation_time,
             self.source,
             self.fractions,
             self.decay_constants,
-        ):
-            keys = keys | parameter.depends_on
-        return keys
+        )
+
+    def _constant_key(self) -> tuple | None:
+        """What an evaluation depends on when every parameter is a Constant.
+
+        Their values, compared by content, so a reassigned parameter, a
+        reassigned value or an array edited in place each count as a change;
+        and the group count, which the evaluation is checked against.  None
+        while any parameter is not a Constant: even one that declares no
+        keys may read outside state, so it is called every time.
+        """
+        parameters = self._parameters
+        if not all(isinstance(parameter, Constant) for parameter in parameters):
+            return None
+        return (self.groups,) + tuple(
+            parameter.value.tobytes()
+            if isinstance(parameter.value, np.ndarray)
+            else parameter.value
+            for parameter in parameters
+        )
 
     def evaluate(self, ctx: Mapping[str, Any]) -> "_Evaluated":
         """Evaluate every parameter against *ctx*.
+
+        When every parameter is a
+        :class:`~dt_tools.components.parameters.Constant`, the set built the
+        first time is returned again until one of their values changes.  The
+        arrays in a set are read-only, so no caller can corrupt one for the
+        next.
 
         Args:
             ctx: The model state.
@@ -407,6 +460,10 @@ class KineticsParameters(Checkpointable):
                 than surfacing from inside one of them.
             ValueError: If a value is unphysical or the wrong width.
         """
+        key = self._constant_key()
+        if key is not None and self._reused is not None and self._reused[0] == key:
+            return self._reused[1]
+
         # Membership rather than set(ctx): a Context is mapping-shaped but
         # this must also accept a plain dict and the read-only view handed
         # to finalize_step.
@@ -451,13 +508,21 @@ class KineticsParameters(Checkpointable):
         # Renormalised on every evaluation, because a state-dependent
         # override has no other opportunity: beta_eff carries the magnitude,
         # so the fractions must only carry the distribution.
-        return _Evaluated(
+        fractions = fractions / fractions.sum()
+        # A copy, because the parameter may hand back an array it keeps.
+        decay_constants = decay_constants.copy()
+        for values in (fractions, decay_constants):
+            values.flags.writeable = False
+        evaluated = _Evaluated(
             beta_eff=beta_eff,
             generation_time=generation_time,
             source=source,
-            fractions=fractions / fractions.sum(),
+            fractions=fractions,
             decay_constants=decay_constants,
         )
+        if key is not None:
+            self._reused = (key, evaluated)
+        return evaluated
 
     def __repr__(self) -> str:
         """Return a string representation."""
@@ -1108,6 +1173,8 @@ class InversePointKinetics(_PointKineticsState):
         # The mode is chosen once, here, and scipy imported with it, so a
         # missing scipy fails at setup rather than mid-run.
         self._brentq: Callable[..., float] | None = None
+        # The last linear-power step's exponential terms, and their key.
+        self._exponentials: tuple[tuple, tuple[np.ndarray, ...]] | None = None
         self._step = self._linear_power_step
         if between_samples == "constant_reactivity":
             self._brentq = _import_brentq()
@@ -1183,12 +1250,14 @@ class InversePointKinetics(_PointKineticsState):
         as ``dn/dt``.
         """
         start = self._state[0]
-        x = -evaluated.decay_constants * dt
+        decay, phi1, phi2 = self._exponential_terms(
+            evaluated.decay_constants, dt
+        )
         production = (
             evaluated.fractions * evaluated.beta_eff / evaluated.generation_time
         )
-        precursors = self._state[1:] * np.exp(x) + production * dt * (
-            start * _phi1(x) + (power - start) * _phi2(x)
+        precursors = self._state[1:] * decay + production * dt * (
+            start * phi1 + (power - start) * phi2
         )
         slope = (power - start) / dt
         delayed = float(evaluated.decay_constants @ precursors)
@@ -1196,6 +1265,21 @@ class InversePointKinetics(_PointKineticsState):
             slope - delayed - evaluated.source
         ) / power
         return float(reactivity), np.concatenate([[power], precursors])
+
+    def _exponential_terms(
+        self, decay_constants: np.ndarray, dt: float
+    ) -> tuple[np.ndarray, ...]:
+        """``e^x``, ``φ₁(x)`` and ``φ₂(x)`` at ``x = -λ dt``.
+
+        Reused while *dt* and the decay constants are bit-equal to the last
+        step's, as they are for evenly spaced data: ``φ₂``'s series is most
+        of a step's cost.
+        """
+        key = (dt, decay_constants.tobytes())
+        if self._exponentials is None or self._exponentials[0] != key:
+            x = -decay_constants * dt
+            self._exponentials = (key, (np.exp(x), _phi1(x), _phi2(x)))
+        return self._exponentials[1]
 
     def _constant_reactivity_step(
         self, evaluated: _Evaluated, power: float, dt: float
