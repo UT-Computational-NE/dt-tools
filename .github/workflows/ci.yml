@@ -273,6 +273,80 @@ jobs:
         # published site. --keep-going reports them all at once.
         run: sphinx-build -W --keep-going -b html docs docs/_build/html
 
+      - name: Site must link and list what #91 asks
+        # Each of these still builds when it is wrong: a link sent to GitHub
+        # instead of its page, or an API page listing other names than
+        # __all__. Read from the built pages, as a reader gets them.
+        run: |
+          python - <<'PY'
+          import html
+          import re
+          from pathlib import Path
+
+          import dt_tools
+
+          site = Path("docs/_build/html")
+          repo = "https://github.com/UT-Computational-NE/dt-tools"
+
+
+          def article(page):
+              """The page's own content, without the navigation around it."""
+              text = (site / page).read_text(encoding="utf-8")
+              match = re.search(r"<article\b.*?</article>", text, re.S)
+              assert match, f"{page} has no <article>; check the theme's page layout"
+              return match.group(0)
+
+
+          def links(page):
+              return re.findall(r'<a\b[^>]*\bhref="([^"]+)"', article(page))
+
+
+          # The README's links to files the site shows go to their pages, and its
+          # links to files it does not show stay on GitHub (#91, point 3).
+          home = links("index.html")
+          for page in ("contributing.html", "glossary.html", "decisions.html"):
+              assert page in home, (
+                  f"the home page does not link {page}; check PAGES in docs/conf.py, "
+                  "which maps the README's GitHub URLs to the site's pages"
+              )
+          for path in ("LICENSE", "CITATION.cff"):
+              assert f"{repo}/blob/master/{path}" in home, (
+                  f"the home page does not link {path} on GitHub; check retarget in "
+                  "docs/conf.py"
+              )
+
+          # CONTRIBUTING.md's relative links go to GitHub, since the site does not
+          # carry those files.
+          contributing = links("contributing.html")
+          for path in (".github/workflows/ci.yml", "CHANGELOG.md",
+                       ".github/workflows/publish.yml"):
+              assert f"{repo}/blob/master/{path}" in contributing, (
+                  f"the Contributing page does not link {path} on GitHub; check "
+                  "retarget in docs/conf.py"
+              )
+
+          # A package's API page lists exactly its __all__, each name a link.
+          page = article("api/dt_tools.html")
+          table = re.search(r'<table class="autosummary.*?</table>', page, re.S)
+          assert table, "the dt_tools API page has no summary table; check _pages in docs/conf.py"
+          rows = re.findall(r"<tr\b.*?</tr>", table.group(0), re.S)
+          unlinked = [r for r in rows if not re.search(r"<td><p><a\b", r)]
+          assert not unlinked, (
+              f"{len(unlinked)} names on the dt_tools API page link nowhere; check "
+              "_pages in docs/conf.py"
+          )
+          listed = [
+              html.unescape(re.sub(r"<[^>]+>", "", cell)).split("(")[0].strip()
+              for cell in re.findall(r"<td><p><a\b[^>]*>(.*?)</a>", table.group(0), re.S)
+          ]
+          assert listed == list(dt_tools.__all__), (
+              f"the dt_tools API page lists {listed}, not dt_tools.__all__ "
+              f"{list(dt_tools.__all__)}; check _listed in docs/conf.py"
+          )
+          print(f"home page, Contributing page and the {len(listed)} names of the "
+                "dt_tools API page link where #91 says")
+          PY
+
   build:
     name: build
     runs-on: ubuntu-latest

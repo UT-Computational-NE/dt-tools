@@ -83,7 +83,7 @@ def retarget(target, here):
     Args:
         target: The link's target, as written in the Markdown.
         here: The directory of the file holding the link, relative to the
-            repository root, in POSIX form ("" for the root).
+            repository root, in POSIX form ("." for the root).
 
     Returns:
         The target to link to in the site.
@@ -92,8 +92,9 @@ def retarget(target, here):
     on_github = _ON_GITHUB.fullmatch(path)
     if on_github:
         repo_path = on_github.group(1)
-    elif path and not re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", path):
+    elif path:
         repo_path = posixpath.normpath(posixpath.join(here, path))
+        # An external URL is no path in the repository, so it stays too.
         if not (REPO / repo_path).exists():
             return target
     else:
@@ -111,7 +112,6 @@ def _retarget_included(app, relative_path, parent_docname, content):
     del parent_docname
     included = (Path(app.srcdir) / relative_path).resolve()
     here = included.parent.relative_to(REPO).as_posix()
-    here = "" if here == "." else here
     content[0] = _LINK.sub(
         lambda m: f"]({retarget(m.group(1), here)})", content[0]
     )
@@ -153,9 +153,14 @@ def _assigned(module):
     return names
 
 
+def _is_class_or_function(value):
+    """Whether ``value`` is a class or function, which names its module."""
+    return inspect.isclass(value) or inspect.isfunction(value)
+
+
 def _defines(module, name, value):
     """Whether ``module`` is where ``value`` is defined, not imported."""
-    if inspect.isclass(value) or inspect.isfunction(value):
+    if _is_class_or_function(value):
         return value.__module__ == module.__name__
     # A constant's __module__ is missing, or names its class's module.
     return name in _assigned(module)
@@ -196,6 +201,8 @@ def _pages():
     """
     modules = _modules()
     listed = {name: _listed(module) for name, module in modules.items()}
+    # Where each re-exported name is documented, found by its name and the
+    # object itself.
     documented = {}
     for name, module in modules.items():
         for member in listed[name]:
@@ -206,28 +213,31 @@ def _pages():
     pages = {}
     for name, module in modules.items():
         lines = [name, "=" * len(name), "", f".. automodule:: {name}", ""]
-        targets, full = [], []
+        targets, defined_here = [], []
         for member in listed[name]:
             value = getattr(module, member)
+            if _defines(module, member, value):
+                targets.append(f"{name}.{member}")
+                defined_here.append((member, value))
+                continue
             target = documented.get((member, id(value)))
             if target is None:
                 definer = (
                     value.__module__
-                    if inspect.isclass(value) or inspect.isfunction(value)
+                    if _is_class_or_function(value)
                     else "the module that defines it"
                 )
                 logger.warning(
                     "%s.%s is re-exported, but the module that defines it does "
                     "not list it, so the API reference has nowhere to link it. "
-                    "Add it to the __all__ of %s.",
+                    "Add it to the __all__ of %s, or, if it is imported under "
+                    "another name, import it under its own.",
                     name,
                     member,
                     definer,
                 )
                 continue
             targets.append(target)
-            if target == f"{name}.{member}":
-                full.append((member, value))
         # Every name below is written in full, and autosummary refuses one
         # that starts with the current module.
         lines += [".. currentmodule:: None", ""]
@@ -235,7 +245,7 @@ def _pages():
             lines += [".. autosummary::", ""]
             lines += [f"   ~{target}" for target in targets]
             lines += [""]
-        for member, value in full:
+        for member, value in defined_here:
             directive, options = _directive(value)
             lines += [f".. {directive}:: {name}.{member}"]
             lines += [f"   {option}" for option in options]
