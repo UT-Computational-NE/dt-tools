@@ -14,8 +14,7 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 ### Changed
 
 - The README installs from PyPI: `pip install reactor-dt-tools`, and each
-  extra as `pip install "reactor-dt-tools[<extra>]"`. Installing a checkout
-  moved to Development.
+  extra as `pip install "reactor-dt-tools[<extra>]"`.
 
 ## [0.2.0] - 2026-12-21
 
