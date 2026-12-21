@@ -882,10 +882,11 @@ class TestPublicApi:
     def test_known_names_are_exported(self, name: str) -> None:
         """Both ``__all__`` lists hold a known name from each submodule.
 
-        ``test_top_level_exports_match_core`` and
-        ``test_errors_importable_from_top_level`` both pass when the lists are
-        empty, so one name from each submodule ``dt_tools.core`` imports is
-        pinned here (#135).
+        ``test_top_level_exports_match_core``,
+        ``test_errors_importable_from_top_level`` and
+        ``TestFinalizeKeys.test_exported_from_both_packages`` all pass when the
+        lists are empty, so one name from each submodule ``dt_tools.core``
+        imports is pinned here (#135).
         """
         import dt_tools
         import dt_tools.core
