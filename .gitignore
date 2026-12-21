@@ -12,6 +12,10 @@ venv/
 htmlcov/
 .DS_Store
 
+# The docs build, and the API pages docs/conf.py writes for it.
+docs/_build/
+docs/api/
+
 # Generated verification report: the source of truth is verification/*.py
 # and the checks the test suites record.  Its figures go to build/, above.
 verification/report.tex

@@ -695,6 +695,9 @@ Each directory under `examples/` is runnable with `python run.py`.
 
 ## Development
 
+The documentation, with an API reference generated from the docstrings, is
+published at [dt-tools.readthedocs.io](https://dt-tools.readthedocs.io/).
+
 ```bash
 pip install -e ".[dev,viz,physics,hdf5]"
 pytest                    # the suite
@@ -702,8 +705,13 @@ pylint dt_tools           # the package is held at 10.00/10
 ```
 
 CI runs the suite on Python 3.11, 3.12 and 3.13, lints, verifies the core
-still imports with no extras installed, runs every example, and builds the
-package.
+still imports with no extras installed, runs every example, builds the docs
+and builds the package. To build the docs locally, on Python 3.13:
+
+```bash
+pip install -e ".[docs,viz,physics,hdf5,net]"
+sphinx-build -W --keep-going -b html docs docs/_build/html
+```
 
 The coding standards are in
 [CONTRIBUTING.md](https://github.com/UT-Computational-NE/dt-tools/blob/master/CONTRIBUTING.md).

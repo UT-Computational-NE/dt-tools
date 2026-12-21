@@ -49,11 +49,11 @@ installed.
 What is expected of a strategy
 ------------------------------
 
-============================  =============================================
-``strategy.input_features``   Iterable of input feature names.
-``strategy.predicted_feature_names``  Ordered output feature names.
-``strategy.isTrained``        Bool.  Optional; checked when present.
-============================  =============================================
+=====================================  ======================================
+``strategy.input_features``            Iterable of input feature names.
+``strategy.predicted_feature_names``   Ordered output feature names.
+``strategy.isTrained``                 Bool.  Optional; checked when present.
+=====================================  ======================================
 
 and whatever :func:`mltools_predict` needs, which for ``ml_tools`` is
 ``strategy.predict(SeriesCollection) -> SeriesCollection``.

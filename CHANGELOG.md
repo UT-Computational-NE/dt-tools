@@ -11,6 +11,11 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ## [Unreleased]
 
+### Added
+
+- Documentation at https://dt-tools.readthedocs.io/, with an API reference
+  generated from the docstrings, and a `docs` extra that builds it.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

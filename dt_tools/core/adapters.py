@@ -5,6 +5,8 @@ conversion, a key a trained model wants under another name, one knob driving
 four model inputs.  Each is three lines of arithmetic wrapped in fifteen of
 class, and the wiring is what is worth reading.
 
+::
+
     twin.add(Derived("thermal_power", lambda ctx: 1.1e6 * ctx["power_fraction"],
                      requires={"power_fraction"}))
     twin.add(Rename({"bank_position": ("rod_TR", "rod_RR", "rod_S1")}))

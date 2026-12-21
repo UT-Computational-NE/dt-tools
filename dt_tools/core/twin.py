@@ -1103,8 +1103,7 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         See :mod:`dt_tools.io.checkpoint` for writing it to a file.
 
         Returns:
-            ``{"components": {name: state}, "filters": [state],
-            "schedule": state}``.
+            ``{"components": {name: state}, "filters": [state], "schedule": state}``.
         """
         return {
             "components": {c.name: c.state_dict() for c in self.components},
