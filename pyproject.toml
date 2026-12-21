@@ -44,6 +44,8 @@ dev = [
     # CrossSection and ChainBatemanComponent mixins.  Both are abstract by
     # design; lift the cap once they carry documented local disables.
     "pylint>=3.0,<4.1",
+    # tests/test_rulesets.py reads the CI workflow's job names.
+    "pyyaml>=6.0",
     "reactor-dt-tools[net]",
 ]
 viz = [
