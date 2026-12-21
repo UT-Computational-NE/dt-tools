@@ -11,6 +11,15 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ## [Unreleased]
 
+### Added
+
+- A DOI. Each release is archived on Zenodo, under the concept DOI
+  `10.5281/zenodo.25498126`, which `CITATION.cff` and a README badge now give.
+
+### Changed
+
+- `CITATION.cff`'s message asks to cite dt-tools by its DOI.
+
 ## [0.2.1] - 2026-12-21
 
 ### Added
