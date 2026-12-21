@@ -17,9 +17,10 @@ authors:
   - given-names: Jonathan
     family-names: Salem
     affiliation: The University of Texas at Austin
-  - given-names: Nick
+  - given-names: Nicholas Patrick
     family-names: Luciano
     affiliation: The University of Texas at Austin
+    orcid: "https://orcid.org/0000-0001-5313-6049"
 license: BSD-3-Clause
 version: 0.2.1
 date-released: "2026-12-21"
