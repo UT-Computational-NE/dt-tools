@@ -19,6 +19,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 ### Changed
 
 - `CITATION.cff`'s message asks to cite dt-tools by its DOI.
+- Nicholas Patrick Luciano is named in full as author and maintainer, and
+  `CITATION.cff` gives his ORCID.
 
 ## [0.2.1] - 2026-12-21
 

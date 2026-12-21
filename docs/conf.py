@@ -26,7 +26,7 @@ REPO = DOCS.parent
 GITHUB = "https://github.com/UT-Computational-NE/dt-tools"
 
 project = "dt-tools"
-author = "Ben Collins, Jonathan Salem and Nick Luciano"
+author = "Ben Collins, Jonathan Salem and Nicholas Patrick Luciano"
 copyright = "2026, Board of Regents, The University of Texas System"
 
 extensions = [

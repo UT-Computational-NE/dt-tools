@@ -1,6 +1,6 @@
 # Canonical name and email for each author, so that `git shortlog` and
 # `git log --use-mailmap` show each person once. See gitmailmap(5).
 Ben Collins <ben.collins@utexas.edu>
-Nick Luciano <nicholas.luciano@austin.utexas.edu>
+Nicholas Patrick Luciano <nicholas.luciano@austin.utexas.edu>
 Jonathan Salem <js97242@my.utexas.edu> <jonathansalem5@gmail.com>
 Jonathan Salem <js97242@my.utexas.edu> <114699882+jsalem5@users.noreply.github.com>

@@ -457,11 +457,11 @@ jobs:
               "Author-email": [
                   ("Ben Collins", "ben.collins@utexas.edu"),
                   ("Jonathan Salem", "js97242@my.utexas.edu"),
-                  ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
+                  ("Nicholas Patrick Luciano", "nicholas.luciano@austin.utexas.edu"),
               ],
               "Author": [],
               "Maintainer-email": [
-                  ("Nick Luciano", "nicholas.luciano@austin.utexas.edu"),
+                  ("Nicholas Patrick Luciano", "nicholas.luciano@austin.utexas.edu"),
               ],
               "Maintainer": [],
           }
