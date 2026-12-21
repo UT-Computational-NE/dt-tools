@@ -172,30 +172,30 @@ CI.
 ## Rulesets
 
 [`.github/rulesets/`](.github/rulesets/) defines what protects `master` and
-the release tags. Each file is the request body for GitHub's ruleset API,
-and an admin applies it after the PR that changes it merges:
+the release tags. Each file is the request body for GitHub's ruleset API.
 
-```bash
-gh api repos/UT-Computational-NE/dt-tools/rulesets   # lists each ruleset's id
-gh api --method PUT repos/UT-Computational-NE/dt-tools/rulesets/<id> \
-    --input .github/rulesets/master.json
-```
-
-A PR that renames, adds or removes a CI job, a new Python version in the
-test matrix included, updates `required_status_checks` in `master.json` to
-match. An admin re-applies the ruleset after it merges.
+When a PR renames, adds or removes a CI job, it updates
+`required_status_checks` in `master.json` to match. That includes a new
+Python version in the test matrix. After the PR merges, an admin re-applies
+the ruleset. A PR that renames or removes a job waits on the old check, so an
+admin merges it past the ruleset.
 
 **Why:** `master` takes a PR only once every required check has passed. A
 check that no job reports any more never passes, so every PR waits on it.
 `tests/test_rulesets.py` fails when `master.json` and the CI workflow
-disagree, but only an admin can update the live ruleset. A PR that renames
-or removes a job waits on the old check itself, so an admin merges it past
-the ruleset.
+disagree, but only an admin can update the live ruleset.
 
 **Example:** adding `"3.14"` to the `tests` matrix adds the job
 `tests (python 3.14)`. The same PR adds
 `{"context": "tests (python 3.14)", "integration_id": 15368}` to
-`master.json`, and an admin runs the `PUT` above once it merges.
+`master.json`. Once it merges, an admin finds the ruleset's id and sends the
+file:
+
+```bash
+gh api repos/UT-Computational-NE/dt-tools/rulesets
+gh api --method PUT repos/UT-Computational-NE/dt-tools/rulesets/<id> \
+    --input .github/rulesets/master.json
+```
 
 ## Releasing
 

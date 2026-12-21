@@ -1,9 +1,9 @@
 """Tests for the rulesets in .github/rulesets/ (#117).
 
-Each file is the request body an admin sends to GitHub's create-ruleset
-endpoint. These tests check the files against the CI workflow they name, so
-that renaming a CI job without updating the ruleset fails here, not as a
-required check that never reports.
+Each file is the request body an admin sends to GitHub's ruleset API, to
+create the ruleset or to update it. These tests check the files against the
+CI workflow they name, so that renaming a CI job without updating the
+ruleset fails here, not as a required check that never reports.
 """
 
 import itertools
@@ -16,14 +16,14 @@ import yaml
 
 ROOT = Path(__file__).parent.parent
 RULESETS = ROOT / ".github" / "rulesets"
-CI = ROOT / ".github" / "workflows" / "ci.yml"
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
-#: The top-level fields of a create-ruleset request body, from GitHub's
-#: REST API description.
-CREATE_KEYS = {"name", "target", "enforcement", "bypass_actors", "conditions", "rules"}
+#: The top-level fields of a ruleset request body, from GitHub's REST API
+#: description. Creating a ruleset and updating one take the same fields.
+BODY_KEYS = {"name", "target", "enforcement", "bypass_actors", "conditions", "rules"}
 
 #: The app ID that GitHub Actions reports its check runs under.
-GITHUB_ACTIONS = 15368
+GITHUB_ACTIONS_APP_ID = 15368
 
 
 def _ruleset(name: str) -> dict:
@@ -33,13 +33,23 @@ def _ruleset(name: str) -> dict:
 
 def _rule(ruleset: dict, kind: str) -> dict:
     """The ruleset's one rule of type ``kind``."""
-    (rule,) = [r for r in ruleset["rules"] if r["type"] == kind]
-    return rule
+    rules = [r for r in ruleset["rules"] if r["type"] == kind]
+    assert len(rules) == 1, (
+        f'the {ruleset["name"]} ruleset has {len(rules)} rules of type {kind}. '
+        "Give it exactly one"
+    )
+    return rules[0]
+
+
+def _required_checks() -> list[dict]:
+    """The checks the master ruleset requires, each a context and an app ID."""
+    rule = _rule(_ruleset("master.json"), "required_status_checks")
+    return rule["parameters"]["required_status_checks"]
 
 
 def _ci_job_names() -> set[str]:
     """Each CI job's name as GitHub reports it, one per matrix entry."""
-    jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+    jobs = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     names = set()
     for job_id, job in jobs.items():
         template = job.get("name", job_id)
@@ -64,8 +74,7 @@ def _ci_job_names() -> set[str]:
 def test_master_requires_every_ci_job() -> None:
     """One required check per CI job, named as GitHub reports it. A check CI
     does not run never reports, and every PR waits on it."""
-    checks = _rule(_ruleset("master.json"), "required_status_checks")["parameters"]
-    required = {c["context"] for c in checks["required_status_checks"]}
+    required = {c["context"] for c in _required_checks()}
     jobs = _ci_job_names()
     assert required == jobs, (
         f"master.json requires {sorted(required - jobs)}, which CI does not run, "
@@ -78,29 +87,28 @@ def test_master_requires_every_ci_job() -> None:
 def test_master_takes_each_check_from_github_actions() -> None:
     """Without the app ID, any app or commit status with a matching name
     passes the check."""
-    checks = _rule(_ruleset("master.json"), "required_status_checks")["parameters"]
     others = [
         c["context"]
-        for c in checks["required_status_checks"]
-        if c.get("integration_id") != GITHUB_ACTIONS
+        for c in _required_checks()
+        if c.get("integration_id") != GITHUB_ACTIONS_APP_ID
     ]
     assert not others, (
         f"{others} in master.json can be reported by any app, not only by CI. "
-        f'Give each the "integration_id": {GITHUB_ACTIONS} of GitHub Actions'
+        f'Give each the "integration_id": {GITHUB_ACTIONS_APP_ID} of GitHub Actions'
     )
 
 
 @pytest.mark.parametrize("name", ["master.json", "release-tags.json"])
-def test_a_ruleset_is_a_create_request_body(name: str) -> None:
-    """The file goes to the create endpoint as is, so it holds what that
-    accepts and nothing a GET adds, such as ``id`` or ``source``."""
+def test_a_ruleset_is_a_request_body(name: str) -> None:
+    """The file goes to the API as is, so it holds what creating or updating
+    a ruleset accepts and nothing a GET adds, such as ``id`` or ``source``."""
     keys = set(_ruleset(name))
-    assert keys <= CREATE_KEYS, (
-        f"{name} has {sorted(keys - CREATE_KEYS)}, which the create-ruleset "
-        "endpoint does not accept, such as fields GitHub returns from a GET. "
-        f"Keep only {sorted(CREATE_KEYS)}"
+    assert keys <= BODY_KEYS, (
+        f"{name} has {sorted(keys - BODY_KEYS)}, which the ruleset API does "
+        "not accept, such as fields GitHub returns from a GET. "
+        f"Keep only {sorted(BODY_KEYS)}"
     )
     assert {"name", "enforcement"} <= keys, (
-        f"{name} lacks {sorted({'name', 'enforcement'} - keys)}, which the "
-        "create-ruleset endpoint requires. Add them"
+        f"{name} lacks {sorted({'name', 'enforcement'} - keys)}, which creating "
+        "a ruleset requires. Add them"
     )
