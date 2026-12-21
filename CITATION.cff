@@ -13,4 +13,6 @@ authors:
     family-names: Luciano
     affiliation: The University of Texas at Austin
 license: BSD-3-Clause
+version: 0.2.0
+date-released: "2026-12-21"
 repository-code: "https://github.com/UT-Computational-NE/dt-tools"
