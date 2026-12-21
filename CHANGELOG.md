@@ -21,6 +21,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   private repository.
 - `U235_FAST_6GROUP`, Keepin's six-group delayed neutron data for U-235 fast
   fission.
+- Links to the repository, the issues and the changelog in the package
+  metadata, for the PyPI page.
 
 ### Changed
 
@@ -37,6 +39,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   and then reinstall once more: the uninstall deletes the files both own.
   Install hints now read
   `pip install "reactor-dt-tools[<extra>]"`.
+- The README links to the other files in the repository by full URL, so the
+  links also work on PyPI, which shows the README as the project description.
 
 ### Removed
 

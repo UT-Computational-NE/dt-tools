@@ -29,6 +29,12 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 
+# PyPI's sidebar links come only from here.
+[project.urls]
+Repository = "https://github.com/UT-Computational-NE/dt-tools"
+Issues = "https://github.com/UT-Computational-NE/dt-tools/issues"
+Changelog = "https://github.com/UT-Computational-NE/dt-tools/blob/master/CHANGELOG.md"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",

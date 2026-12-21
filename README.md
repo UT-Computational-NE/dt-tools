@@ -705,19 +705,23 @@ CI runs the suite on Python 3.11, 3.12 and 3.13, lints, verifies the core
 still imports with no extras installed, runs every example, and builds the
 package.
 
-The coding standards are in [CONTRIBUTING.md](CONTRIBUTING.md). The terms
-the code and its docs use, such as *reactivity* and *gap*, are defined in
-[GLOSSARY.md](GLOSSARY.md), and the reasons behind project decisions are
-recorded in [docs/adr/](docs/adr/).
+The coding standards are in
+[CONTRIBUTING.md](https://github.com/UT-Computational-NE/dt-tools/blob/master/CONTRIBUTING.md).
+The terms the code and its docs use, such as *reactivity* and *gap*, are
+defined in [GLOSSARY.md](https://github.com/UT-Computational-NE/dt-tools/blob/master/GLOSSARY.md),
+and the reasons behind project decisions are recorded in
+[docs/adr/](https://github.com/UT-Computational-NE/dt-tools/tree/master/docs/adr).
 
 Everyone taking part in the project is expected to follow the
-[code of conduct](CODE_OF_CONDUCT.md).
+[code of conduct](https://github.com/UT-Computational-NE/dt-tools/blob/master/CODE_OF_CONDUCT.md).
 
 ## License
 
 Copyright (c) 2026, Board of Regents, The University of Texas System.
 
-Licensed under the BSD 3-Clause License — see [LICENSE](LICENSE).
+Licensed under the BSD 3-Clause License — see
+[LICENSE](https://github.com/UT-Computational-NE/dt-tools/blob/master/LICENSE).
 
-To cite dt-tools, use [CITATION.cff](CITATION.cff), or GitHub's "Cite this
-repository" button, which reads it.
+To cite dt-tools, use
+[CITATION.cff](https://github.com/UT-Computational-NE/dt-tools/blob/master/CITATION.cff),
+or GitHub's "Cite this repository" button, which reads it.
