@@ -10,6 +10,7 @@ that read either one skip, and the rest still run.
 """
 
 import ast
+import os
 import re
 import shutil
 import subprocess
@@ -100,11 +101,48 @@ def _committers(root: Path = ROOT) -> set[tuple[str, str]]:
     log = subprocess.run(
         ["git", "log", "--use-mailmap", "--format=%aN%x00%aE"],
         cwd=root,
+        env=_git_env(),
         capture_output=True,
         text=True,
         check=True,
     ).stdout
     return {tuple(line.split("\0")) for line in log.splitlines()}
+
+
+def _git_env() -> dict[str, str]:
+    """The environment to run git in: the caller's, without its git settings.
+
+    A git hook is given GIT_DIR, which would point git at the caller's
+    repository instead of the one asked for, and a global or system config
+    can ask for signed commits. Neither reaches git here.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    return env
+
+
+def _init_repo(repo: Path, git: str) -> None:
+    """Make repo a git repository with one empty commit, by A <a@example.com>."""
+    env = _git_env()
+    subprocess.run([git, "init", "-q"], cwd=repo, env=env, check=True)
+    subprocess.run(
+        [git, "-c", "user.name=A", "-c", "user.email=a@example.com",
+         "commit", "-q", "--allow-empty", "-m", "first"],
+        cwd=repo,
+        env=env,
+        check=True,
+    )
+
+
+def _add_worktree(repo: Path, worktree: Path, git: str) -> None:
+    """Add a linked worktree of repo at worktree, whose ``.git`` is a file."""
+    subprocess.run(
+        [git, "worktree", "add", "-q", "--detach", str(worktree)],
+        cwd=repo,
+        env=_git_env(),
+        check=True,
+    )
 
 
 def _git() -> str:
@@ -300,19 +338,9 @@ def test_the_history_is_read_only_from_a_checkout(tmp_path):
     repo.mkdir()
     with pytest.raises(pytest.skip.Exception, match="git history"):
         _committers(repo)
-    subprocess.run([git, "init", "-q"], cwd=repo, check=True)
-    subprocess.run(
-        [git, "-c", "user.name=A", "-c", "user.email=a@example.com",
-         "commit", "-q", "--allow-empty", "-m", "first"],
-        cwd=repo,
-        check=True,
-    )
+    _init_repo(repo, git)
     worktree = tmp_path / "worktree"
-    subprocess.run(
-        [git, "worktree", "add", "-q", "--detach", str(worktree)],
-        cwd=repo,
-        check=True,
-    )
+    _add_worktree(repo, worktree, git)
     for checkout in (repo, worktree):
         try:
             assert _committers(checkout) == {("A", "a@example.com")}
@@ -342,3 +370,67 @@ def test_git_is_found_only_on_path(monkeypatch):
     monkeypatch.setenv("PATH", "")
     with pytest.raises(pytest.skip.Exception, match="git on PATH"):
         _git()
+
+
+def test_git_runs_without_the_callers_git_settings(tmp_path, monkeypatch):
+    """A hook's GIT_DIR and a global config that signs commits are not read.
+
+    git exports GIT_DIR and GIT_WORK_TREE to its hooks (githooks(5)), so a
+    suite run from a hook would otherwise commit to the caller's repository.
+    The global config that signs is both the one GIT_CONFIG_GLOBAL names and
+    the one in HOME, where git looks when GIT_CONFIG_GLOBAL is unset.
+    """
+    git = _git()
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    subprocess.run([git, "init", "-q"], cwd=decoy, env=_git_env(), check=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    config = home / ".gitconfig"
+    config.write_text(
+        "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+    monkeypatch.setenv("GIT_DIR", str(decoy / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(decoy))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo, git)
+    _add_worktree(repo, tmp_path / "worktree", git)
+    for checkout in (repo, tmp_path / "worktree"):
+        try:
+            assert _committers(checkout) == {("A", "a@example.com")}
+        except pytest.skip.Exception:
+            pytest.fail(f"no git history at {checkout}: git wrote elsewhere")
+
+    def in_decoy(*args: str) -> str:
+        return subprocess.run(
+            [git, *args],
+            cwd=decoy,
+            env=_git_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    assert in_decoy("rev-list", "--all", "--count").strip() == "0", (
+        "a commit landed in the GIT_DIR repository"
+    )
+    assert len(in_decoy("worktree", "list").splitlines()) == 1, (
+        "a worktree was added to the GIT_DIR repository"
+    )
+
+
+def test_the_git_environment_drops_the_callers_git_settings(monkeypatch):
+    """Every GIT_* variable is dropped, and no global or system config is read."""
+    monkeypatch.setenv("GIT_DIR", "/elsewhere/.git")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/elsewhere/gitconfig")
+    monkeypatch.setenv("DT_TOOLS_PROBE", "kept")
+    env = _git_env()
+    assert "GIT_DIR" not in env
+    assert "GIT_CONFIG_SYSTEM" not in env
+    assert env["DT_TOOLS_PROBE"] == "kept"
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
