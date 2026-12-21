@@ -1,0 +1,106 @@
+"""Tests for the rulesets in .github/rulesets/ (#117).
+
+Each file is the request body an admin sends to GitHub's create-ruleset
+endpoint. These tests check the files against the CI workflow they name, so
+that renaming a CI job without updating the ruleset fails here, not as a
+required check that never reports.
+"""
+
+import itertools
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).parent.parent
+RULESETS = ROOT / ".github" / "rulesets"
+CI = ROOT / ".github" / "workflows" / "ci.yml"
+
+#: The top-level fields of a create-ruleset request body, from GitHub's
+#: REST API description.
+CREATE_KEYS = {"name", "target", "enforcement", "bypass_actors", "conditions", "rules"}
+
+#: The app ID that GitHub Actions reports its check runs under.
+GITHUB_ACTIONS = 15368
+
+
+def _ruleset(name: str) -> dict:
+    """The ruleset in ``.github/rulesets/<name>``."""
+    return json.loads((RULESETS / name).read_text(encoding="utf-8"))
+
+
+def _rule(ruleset: dict, kind: str) -> dict:
+    """The ruleset's one rule of type ``kind``."""
+    (rule,) = [r for r in ruleset["rules"] if r["type"] == kind]
+    return rule
+
+
+def _ci_job_names() -> set[str]:
+    """Each CI job's name as GitHub reports it, one per matrix entry."""
+    jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+    names = set()
+    for job_id, job in jobs.items():
+        template = job.get("name", job_id)
+        matrix = job.get("strategy", {}).get("matrix", {})
+        assert not {"include", "exclude"} & set(matrix), (
+            f"job {job_id} has a matrix include or exclude, which this test does "
+            "not expand; teach _ci_job_names to expand it"
+        )
+        keys = list(matrix)
+        for values in itertools.product(*(matrix[k] for k in keys)):
+            entry = dict(zip(keys, values))
+            names.add(
+                re.sub(
+                    r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}",
+                    lambda m, entry=entry: str(entry[m.group(1)]),
+                    template,
+                )
+            )
+    return names
+
+
+def test_master_requires_every_ci_job() -> None:
+    """One required check per CI job, named as GitHub reports it. A check CI
+    does not run never reports, and every PR waits on it."""
+    checks = _rule(_ruleset("master.json"), "required_status_checks")["parameters"]
+    required = {c["context"] for c in checks["required_status_checks"]}
+    jobs = _ci_job_names()
+    assert required == jobs, (
+        f"master.json requires {sorted(required - jobs)}, which CI does not run, "
+        f"and CI runs {sorted(jobs - required)}, which master.json does not "
+        "require. Update required_status_checks in .github/rulesets/master.json "
+        "to match the job names in .github/workflows/ci.yml"
+    )
+
+
+def test_master_takes_each_check_from_github_actions() -> None:
+    """Without the app ID, any app or commit status with a matching name
+    passes the check."""
+    checks = _rule(_ruleset("master.json"), "required_status_checks")["parameters"]
+    others = [
+        c["context"]
+        for c in checks["required_status_checks"]
+        if c.get("integration_id") != GITHUB_ACTIONS
+    ]
+    assert not others, (
+        f"{others} in master.json can be reported by any app, not only by CI. "
+        f'Give each the "integration_id": {GITHUB_ACTIONS} of GitHub Actions'
+    )
+
+
+@pytest.mark.parametrize("name", ["master.json", "release-tags.json"])
+def test_a_ruleset_is_a_create_request_body(name: str) -> None:
+    """The file goes to the create endpoint as is, so it holds what that
+    accepts and nothing a GET adds, such as ``id`` or ``source``."""
+    keys = set(_ruleset(name))
+    assert keys <= CREATE_KEYS, (
+        f"{name} has {sorted(keys - CREATE_KEYS)}, which the create-ruleset "
+        "endpoint does not accept, such as fields GitHub returns from a GET. "
+        f"Keep only {sorted(CREATE_KEYS)}"
+    )
+    assert {"name", "enforcement"} <= keys, (
+        f"{name} lacks {sorted({'name', 'enforcement'} - keys)}, which the "
+        "create-ruleset endpoint requires. Add them"
+    )

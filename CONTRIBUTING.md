@@ -169,6 +169,34 @@ A PR that changes user-visible behavior adds a line under `[Unreleased]` in
 Fixed, ...). Tests, CI and refactors need no entry. Review checks this, not
 CI.
 
+## Rulesets
+
+[`.github/rulesets/`](.github/rulesets/) defines what protects `master` and
+the release tags. Each file is the request body for GitHub's ruleset API,
+and an admin applies it after the PR that changes it merges:
+
+```bash
+gh api repos/UT-Computational-NE/dt-tools/rulesets   # lists each ruleset's id
+gh api --method PUT repos/UT-Computational-NE/dt-tools/rulesets/<id> \
+    --input .github/rulesets/master.json
+```
+
+A PR that renames, adds or removes a CI job, a new Python version in the
+test matrix included, updates `required_status_checks` in `master.json` to
+match. An admin re-applies the ruleset after it merges.
+
+**Why:** `master` takes a PR only once every required check has passed. A
+check that no job reports any more never passes, so every PR waits on it.
+`tests/test_rulesets.py` fails when `master.json` and the CI workflow
+disagree, but only an admin can update the live ruleset. A PR that renames
+or removes a job waits on the old check itself, so an admin merges it past
+the ruleset.
+
+**Example:** adding `"3.14"` to the `tests` matrix adds the job
+`tests (python 3.14)`. The same PR adds
+`{"context": "tests (python 3.14)", "integration_id": 15368}` to
+`master.json`, and an admin runs the `PUT` above once it merges.
+
 ## Releasing
 
 The maintainer releases by hand, whenever `[Unreleased]` holds something
@@ -179,9 +207,13 @@ release was used.
 1. In one commit, rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`, open a new
    empty `[Unreleased]` above it, update the comparison links at the bottom
    of `CHANGELOG.md` (the first release adds them), and set `version` and
-   `date-released` in `CITATION.cff`.
-2. Create the annotated tag `vX.Y.Z` on that commit and push it:
-   `git tag -a vX.Y.Z -m "dt-tools X.Y.Z"` then `git push origin vX.Y.Z`.
+   `date-released` in `CITATION.cff`. It lands through a PR, like any other
+   change.
+2. Tag the commit that merge creates on `master`, not the commit on the PR
+   branch: squashing makes a new one, and only it is on `master`. Run
+   `git fetch origin`, find the release commit with `git log origin/master`,
+   then `git tag -a vX.Y.Z <commit> -m "dt-tools X.Y.Z"` and
+   `git push origin vX.Y.Z`. Only admins can create a `v*` tag.
 3. Create a GitHub Release from the tag, with that version's changelog
    section as its notes. Publishing it runs
    [`publish.yml`](.github/workflows/publish.yml), which uploads the release
