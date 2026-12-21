@@ -192,6 +192,77 @@ def _directive(value):
     return "autodata", [] if len(repr(value)) <= 60 else [":no-value:"]
 
 
+def _where_documented(name, member, value, documented):
+    """Where the API reference documents a name that ``name`` re-exports.
+
+    A class or function is found through the module it names as its own,
+    and a constant through the name and object a defining module lists.
+
+    Args:
+        name: The module that re-exports it.
+        member: The name it is re-exported as.
+        value: The object itself.
+        documented: Every object the reference documents, as {full name:
+            object}.
+
+    Returns:
+        The object's full name, or None after a warning that says why it has
+        nowhere to link and what to change.
+    """
+    if _is_class_or_function(value):
+        definer = value.__module__
+        if definer != PACKAGE and not definer.startswith(PACKAGE + "."):
+            logger.warning(
+                "%s.%s re-exports %s.%s, from outside %s, and the API "
+                "reference documents only %s. Don't re-export it, or define "
+                "a %s name for it.",
+                name, member, definer, value.__name__, PACKAGE, PACKAGE,
+                PACKAGE,
+            )
+            return None
+        if member != value.__name__:
+            logger.warning(
+                "%s.%s re-exports %s.%s under another name, so its page would "
+                "list a name that is not in __all__. Import it as %s.",
+                name, member, definer, value.__name__, value.__name__,
+            )
+            return None
+        target = f"{definer}.{member}"
+        if target not in documented:
+            logger.warning(
+                "%s.%s is re-exported, but %s does not list it, so the API "
+                "reference has nowhere to link it. Add it to the __all__ of "
+                "%s.",
+                name, member, definer, definer,
+            )
+            return None
+        return target
+    # A constant names no module of its own, and an interned value, such as
+    # None, can be the same object in two modules.
+    matches = [
+        full
+        for full, obj in documented.items()
+        if full.rpartition(".")[2] == member and obj is value
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        logger.warning(
+            "%s.%s is the same object as %s, so the API reference cannot tell "
+            "which one it re-exports. Rename all but one of them.",
+            name, member, " and ".join(matches),
+        )
+    else:
+        logger.warning(
+            "%s.%s is re-exported, but no module of %s that defines it lists "
+            "it, so the API reference has nowhere to link it. Add it to the "
+            "__all__ of the module that defines it, or, if that module is "
+            "outside %s, don't re-export it.",
+            name, member, PACKAGE, PACKAGE,
+        )
+    return None
+
+
 def _pages():
     """The API reference's pages, as {page name: reStructuredText}.
 
@@ -201,14 +272,12 @@ def _pages():
     """
     modules = _modules()
     listed = {name: _listed(module) for name, module in modules.items()}
-    # Where each re-exported name is documented, found by its name and the
-    # object itself.
     documented = {}
     for name, module in modules.items():
         for member in listed[name]:
             value = getattr(module, member)
             if _defines(module, member, value):
-                documented[member, id(value)] = f"{name}.{member}"
+                documented[f"{name}.{member}"] = value
 
     pages = {}
     for name, module in modules.items():
@@ -220,24 +289,9 @@ def _pages():
                 targets.append(f"{name}.{member}")
                 defined_here.append((member, value))
                 continue
-            target = documented.get((member, id(value)))
-            if target is None:
-                definer = (
-                    value.__module__
-                    if _is_class_or_function(value)
-                    else "the module that defines it"
-                )
-                logger.warning(
-                    "%s.%s is re-exported, but the module that defines it does "
-                    "not list it, so the API reference has nowhere to link it. "
-                    "Add it to the __all__ of %s, or, if it is imported under "
-                    "another name, import it under its own.",
-                    name,
-                    member,
-                    definer,
-                )
-                continue
-            targets.append(target)
+            target = _where_documented(name, member, value, documented)
+            if target is not None:
+                targets.append(target)
         # Every name below is written in full, and autosummary refuses one
         # that starts with the current module.
         lines += [".. currentmodule:: None", ""]

@@ -273,10 +273,12 @@ jobs:
         # published site. --keep-going reports them all at once.
         run: sphinx-build -W --keep-going -b html docs docs/_build/html
 
-      - name: Site must link and list what #91 asks
-        # Each of these still builds when it is wrong: a link sent to GitHub
-        # instead of its page, or an API page listing other names than
-        # __all__. Read from the built pages, as a reader gets them.
+      - name: Site must link to real pages and list only public names
+        # What #91 asks of the site that still builds when it is wrong: a
+        # link sent to GitHub instead of its page, or to a GitHub path that
+        # does not exist, an API page listing other names than __all__, or a
+        # private name documented. Read from the built pages, as a reader
+        # gets them.
         run: |
           python - <<'PY'
           import html
@@ -325,6 +327,17 @@ jobs:
                   "retarget in docs/conf.py"
               )
 
+          # Every GitHub link into this repository names a path in it.
+          missing = [
+              link for link in home + contributing
+              if re.match(re.escape(repo) + r"/(blob|tree)/master/", link)
+              and not Path(link.split("/master/", 1)[1].split("#")[0]).exists()
+          ]
+          assert not missing, (
+              f"{missing} name no file in the repository; fix the link in the "
+              "Markdown file, or check retarget in docs/conf.py"
+          )
+
           # A package's API page lists exactly its __all__, each name a link.
           page = article("api/dt_tools.html")
           table = re.search(r'<table class="autosummary.*?</table>', page, re.S)
@@ -343,8 +356,25 @@ jobs:
               f"the dt_tools API page lists {listed}, not dt_tools.__all__ "
               f"{list(dt_tools.__all__)}; check _listed in docs/conf.py"
           )
+
+          # No private name is documented anywhere in the API reference.
+          ids = [
+              i
+              for page in sorted((site / "api").glob("*.html"))
+              for i in re.findall(
+                  r'<dt class="sig sig-object py" id="([^"]+)"',
+                  page.read_text(encoding="utf-8"),
+              )
+          ]
+          assert ids, "the API reference documents nothing; check _pages in docs/conf.py"
+          private = [i for i in ids if any(p.startswith("_") for p in i.split("."))]
+          assert not private, (
+              f"the API reference documents private names {private}; check "
+              "_listed in docs/conf.py, or leave them out of __all__"
+          )
           print(f"home page, Contributing page and the {len(listed)} names of the "
-                "dt_tools API page link where #91 says")
+                f"dt_tools API page link where #91 says; {len(ids)} API objects, "
+                "none private")
           PY
 
   build:

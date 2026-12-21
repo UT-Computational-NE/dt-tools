@@ -1,6 +1,4 @@
 # The sdist carries every file git tracks (setuptools-scm), but the docs
 # site's sources build the site, not the package. The ADRs stay, as before
-# the site existed.
-prune docs
-graft docs/adr
-exclude .readthedocs.yaml MANIFEST.in
+# the site existed. A new docs source outside docs/*.md needs a line here.
+exclude docs/conf.py docs/*.md .readthedocs.yaml MANIFEST.in
