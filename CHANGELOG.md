@@ -11,6 +11,11 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ## [Unreleased]
 
+### Added
+
+- An abstract in `CITATION.cff`, for Zenodo to use as the description of each
+  archived release.
+
 ### Changed
 
 - The README says to install from PyPI: `pip install reactor-dt-tools`, and
