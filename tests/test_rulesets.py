@@ -25,10 +25,17 @@ BODY_KEYS = {"name", "target", "enforcement", "bypass_actors", "conditions", "ru
 #: The app ID that GitHub Actions reports its check runs under.
 GITHUB_ACTIONS_APP_ID = 15368
 
+#: A ``${{ matrix.<key> }}`` expression in a job's name.
+MATRIX_EXPRESSION = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
 
-def _ruleset(name: str) -> dict:
-    """The ruleset in ``.github/rulesets/<name>``."""
-    return json.loads((RULESETS / name).read_text(encoding="utf-8"))
+#: Each ruleset file, and the ones the scan must find.
+RULESET_FILES = sorted(path.name for path in RULESETS.glob("*.json"))
+KNOWN_RULESET_FILES = {"master.json", "release-tags.json"}
+
+
+def _ruleset(filename: str) -> dict:
+    """The ruleset in ``.github/rulesets/<filename>``."""
+    return json.loads((RULESETS / filename).read_text(encoding="utf-8"))
 
 
 def _rule(ruleset: dict, kind: str) -> dict:
@@ -58,14 +65,19 @@ def _ci_job_names() -> set[str]:
             f"job {job_id} has a matrix include or exclude, which this test does "
             "not expand; teach _ci_job_names to expand it"
         )
+        # Without a matrix expression in the name, GitHub appends the values
+        # itself, as "build (3.11, ubuntu-latest)".
+        assert not matrix or MATRIX_EXPRESSION.search(template), (
+            f"job {job_id} has a matrix, but its name has no ${{{{ matrix.<key> }}}} "
+            "expression, so GitHub appends the matrix values to it. Name it with "
+            "one, as the tests job does"
+        )
         keys = list(matrix)
         for values in itertools.product(*(matrix[k] for k in keys)):
             entry = dict(zip(keys, values))
             names.add(
-                re.sub(
-                    r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}",
-                    lambda m, entry=entry: str(entry[m.group(1)]),
-                    template,
+                MATRIX_EXPRESSION.sub(
+                    lambda m, entry=entry: str(entry[m.group(1)]), template
                 )
             )
     return names
@@ -98,17 +110,27 @@ def test_master_takes_each_check_from_github_actions() -> None:
     )
 
 
-@pytest.mark.parametrize("name", ["master.json", "release-tags.json"])
-def test_a_ruleset_is_a_request_body(name: str) -> None:
+def test_the_scan_finds_each_ruleset() -> None:
+    """A scan that misses a file drops its cases, and one that finds nothing
+    leaves the test below with no cases, which pytest skips."""
+    missing = KNOWN_RULESET_FILES - set(RULESET_FILES)
+    assert not missing, (
+        f"the scan of .github/rulesets/ found {RULESET_FILES}, not {sorted(missing)}. "
+        "Check RULESET_FILES' glob"
+    )
+
+
+@pytest.mark.parametrize("filename", RULESET_FILES)
+def test_a_ruleset_is_a_request_body(filename: str) -> None:
     """The file goes to the API as is, so it holds what creating or updating
     a ruleset accepts and nothing a GET adds, such as ``id`` or ``source``."""
-    keys = set(_ruleset(name))
+    keys = set(_ruleset(filename))
     assert keys <= BODY_KEYS, (
-        f"{name} has {sorted(keys - BODY_KEYS)}, which the ruleset API does "
+        f"{filename} has {sorted(keys - BODY_KEYS)}, which the ruleset API does "
         "not accept, such as fields GitHub returns from a GET. "
         f"Keep only {sorted(BODY_KEYS)}"
     )
     assert {"name", "enforcement"} <= keys, (
-        f"{name} lacks {sorted({'name', 'enforcement'} - keys)}, which creating "
-        "a ruleset requires. Add them"
+        f"{filename} lacks {sorted({'name', 'enforcement'} - keys)}, which "
+        "creating a ruleset requires. Add them"
     )
