@@ -41,7 +41,7 @@ class SubcriticalRequiredError(RuntimeError):
 
     ``(A - F) phi = S`` has a non-negative solution only below critical.  At
     ``k = 1`` the operator is singular, and above it the solution goes
-    negative -- a source-driven steady state simply does not exist there.
+    negative -- a source-driven equilibrium simply does not exist there.
 
     Attributes:
         k_eff: The multiplication factor that was found.
@@ -50,8 +50,8 @@ class SubcriticalRequiredError(RuntimeError):
     def __init__(self, k_eff: float) -> None:
         self.k_eff = k_eff
         super().__init__(
-            f"a fixed-source steady state exists only below critical, but "
+            f"a source-driven equilibrium exists only below critical, but "
             f"k_eff={k_eff:.8g}. Above critical the flux grows without bound "
-            f"and there is no steady state to find; use MultigroupKinetics "
+            f"and there is no equilibrium to find; use MultigroupKinetics "
             f"to follow the transient instead."
         )

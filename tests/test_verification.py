@@ -149,12 +149,12 @@ class TestPointKineticsAgainstTheExactTransient:
                 verify(Check.reported(
                     key=f"pke/step/error/dt={total / count:g}",
                     quantity=rf"error at \(\Delta t = {total / count:g}\,\)"
-                             rf"s, \(2\,\$\)",
+                             rf"s, \(2\beta\)",
                     computed=error,
                 ))
         verify(Check(
             key=f"pke/step/worst/rho={dollars}$",
-            quantity=rf"worst error over 1 to 1000 steps, \({dollars}\,\$\)",
+            quantity=rf"worst error over 1 to 1000 steps, \({dollars}\beta\)",
             reference=0.0, computed=max(errors), tolerance=1e-9,
             absolute=True,
             note=rf"At $t = {total:g}\,$s. The exact flow composes, so the "
@@ -173,7 +173,7 @@ class TestPointKineticsAgainstTheExactTransient:
                            int(round(seconds / 1e-3)))
         verify(Check(
             key=f"pke/exact/n/t={seconds:g}",
-            quantity=rf"\(n({seconds:g}\,\mathrm{{s}})\), \(0.25\,\$\)",
+            quantity=rf"\(n({seconds:g}\,\mathrm{{s}})\), \(0.25\beta\)",
             reference=exact, computed=got, tolerance=1e-9,
             note="Four decades of elapsed time at one step size, so the "
                  "prompt jump, the precursor turnover and the asymptotic "
@@ -190,7 +190,7 @@ class TestPointKineticsAgainstTheExactTransient:
         got = run_kinetics(reactivity, 1.0, 1e-3, 50_000, source=0.15)
         verify(Check(
             key="pke/exact/source-driven/t=50",
-            quantity=r"\(n(50\,\mathrm{s})\), \(-5\,\$\) with a source",
+            quantity=r"\(n(50\,\mathrm{s})\), \(-5\beta\) with a source",
             reference=exact, computed=got, tolerance=1e-9,
             note=r"The inhomogeneous case: $x(t) = e^{At}(x_0 + A^{-1}s) "
                  r"- A^{-1}s$, started from a critical state that is not an "
@@ -234,7 +234,7 @@ class TestPointKineticsAsymptoticRate:
 
         verify(Check(
             key=f"pke/inhour/omega/rho={dollars}$",
-            quantity=rf"\(\omega\) (1/s), \({dollars}\,\$\)",
+            quantity=rf"\(\omega\) (1/s), \({dollars}\beta\)",
             reference=omega, computed=measured, tolerance=3e-3,
             note=rf"Fitted over the last quarter of a "
                  rf"{total:g}\,s march at "
@@ -248,7 +248,7 @@ class TestPointKineticsAsymptoticRate:
         verify(Check.reported(
             key=f"pke/inhour/settle/rho={dollars}$",
             quantity=rf"time to \(\omega\) within 1\% (s), "
-                     rf"\({dollars}\,\$\)",
+                     rf"\({dollars}\beta\)",
             computed=float(times[close[0]]) if close.size else float("nan"),
             note=rf"Asymptotic period $1/|\omega| = "
                  rf"{1.0 / abs(omega):.1f}\,$s. A negative insertion cannot "
@@ -503,7 +503,7 @@ class TestClosedLoopSteadyStateIsAnalytic:
         verify(Check(
             key=f"system/feedback/power/rho={dollars}$",
             quantity=rf"\(P_\infty\) (W), \(\rho_{{\mathrm{{ext}}}} = "
-                     rf"{dollars}\,\$\)",
+                     rf"{dollars}\beta\)",
             reference=expected, computed=float(ctx["power"]),
             tolerance=1e-6,
             note=r"$P_{\mathrm{ref}} - \rho_{\mathrm{ext}}/\alpha$ at "
@@ -516,8 +516,8 @@ class TestClosedLoopSteadyStateIsAnalytic:
         # tolerance the power was declared settled at.
         verify(Check(
             key=f"system/feedback/critical/rho={dollars}$",
-            quantity=rf"\(\rho_{{\mathrm{{total}}}}\) (\$) at the fixed "
-                     rf"point, \({dollars}\,\$\)",
+            quantity=rf"\(\rho_{{\mathrm{{total}}}}/\beta\) at the fixed "
+                     rf"point, \({dollars}\beta\)",
             reference=0.0, computed=float(ctx["rho_total"] / BETA),
             tolerance=1e-6, absolute=True,
         ))

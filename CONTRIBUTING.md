@@ -83,8 +83,8 @@ that follows it proves it works.
 
 **Example:** `UnresolvedStepError` advises "Take dt <= ... s".
 `test_following_the_advice_commits` reads that `dt` from the message and
-steps with it, which must commit. It found that a reactivity of $0.6121 at
-10 s was advised a `dt` that was then refused again.
+steps with it, which must commit. It found that a reactivity of 0.6121 β_eff
+at 10 s was advised a `dt` that was then refused again.
 
 ## 3. An error message ends with what to do
 
@@ -161,6 +161,25 @@ the docs build fails (#91).
 `dt_tools/core/filters.py` defines and lists in its own `__all__`. Take it
 out of the latter and the docs build fails: "dt_tools.GapError is
 re-exported, but dt_tools.core.filters does not list it".
+
+## 8. A change of terms is checked in what readers see
+
+When a change brings a term or a unit into line with `GLOSSARY.md`, search
+the built output as well as the source: the docs site and
+`verification/report.tex`. A term reaches readers in forms that a source
+grep for it won't match.
+
+**Why:** the same value is spelled several ways on its way to a page. In
+#102 a grep of the source for `$` and "dollar" came back clean, and the
+reviews of #131 still found more: cents written `¢`, LaTeX's `\,\$` in the
+verification report, and check labels in the test files, which the report
+prints as its tables.
+
+**Example:** after `python verification/report.py --no-pdf`,
+`grep -cF '\$' verification/report.tex` counts the report's lines that show
+a dollar figure. It found 78 during review 2 of #131, all from `quantity=`
+and `note=` strings in `tests/test_verification.py` and its sibling test
+files. Now it finds none.
 
 ## Changelog
 

@@ -48,8 +48,8 @@ rather than duplicated.
 |---|---|---|
 | `PointKinetics` | `initialise` puts precursors at `C_i = β_i n / (λ_i Λ)` | `test_verification.py` |
 | `PointKinetics` | exact transient `x(t) = e^{At}(x₀ + A⁻¹S) − A⁻¹S`, all 7 modes | `test_verification.py` |
-| `PointKinetics` | **no step error**: 1 to 1000 steps agree to 1e-9, from −0.5$ to 2$ (above prompt critical) | `test_verification.py` |
-| `PointKinetics` | inhour equation `ρ = ωΛ + Σ β_i ω/(ω+λ_i)`, to 2$ | `test_verification.py`, `test_kinetics.py` |
+| `PointKinetics` | **no step error**: 1 to 1000 steps agree to 1e-9, from −0.5 β_eff to 2 β_eff (above prompt critical) | `test_verification.py` |
+| `PointKinetics` | inhour equation `ρ = ωΛ + Σ β_i ω/(ω+λ_i)`, to 2 β_eff | `test_verification.py`, `test_kinetics.py` |
 | `PointKinetics` | prompt jump `P/P₀ = β/(β−ρ)` in its valid window | `test_kinetics.py` |
 | `PointKinetics` | source-driven equilibrium `A x = −S` | both |
 | `PointKinetics` | exact path between two source-driven equilibria, pointwise | `test_transitions.py` |
