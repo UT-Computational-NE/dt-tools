@@ -57,6 +57,22 @@ tries `Twinn` and `twinn`, which sort before and after `"__version__"`.
 With `Twinn` alone, changing `!=` to `<` passed the whole suite, and
 `dt_tools.twinn` returned the version string (#88).
 
+A test parametrized over a scan of files can break in the scan itself: in a
+source it reads, or in a filter that builds a list from what it found. Give
+the scan a test that asserts at least one known item from each source it
+reads, and at least one in each list a test is parametrized over. A scan
+that misses a source drops that source's cases, and one that finds nothing
+leaves a test with no cases, which pytest skips. Either way the suite stays
+green.
+
+**Example:** `tests/test_install_hints.py` scans the package source,
+`README.md` and `examples/**/*.md` for install hints.
+`test_the_scan_finds_the_hints` asserts that `DT_TOOLS_HINTS`, the hints
+that name this package, holds one from each of those. Change the filter
+that builds it to `if False`, or drop `examples/**/*.md`, and the test
+fails. Two reviews of #115 found each change passing every test in that
+file.
+
 ## 2. Advice in an error message is tested by following it
 
 When an error tells the user what to do, a test does what it says, and the
@@ -172,6 +188,34 @@ A PR that changes user-visible behavior adds a line under `[Unreleased]` in
 Fixed, ...). Tests, CI and refactors need no entry. Review checks this, not
 CI.
 
+## Rulesets
+
+[`.github/rulesets/`](.github/rulesets/) defines what protects `master` and
+the release tags. Each file is the request body for GitHub's ruleset API.
+
+When a PR renames, adds or removes a CI job, it updates
+`required_status_checks` in `master.json` to match. That includes a new
+Python version in the test matrix. After the PR merges, an admin re-applies
+the ruleset. A PR that renames or removes a job waits on the old check, so an
+admin merges it past the ruleset.
+
+**Why:** `master` takes a PR only once every required check has passed. A
+check that no job reports any more never passes, so every PR waits on it.
+`tests/test_rulesets.py` fails when `master.json` and the CI workflow
+disagree, but only an admin can update the live ruleset.
+
+**Example:** adding `"3.14"` to the `tests` matrix adds the job
+`tests (python 3.14)`. The same PR adds
+`{"context": "tests (python 3.14)", "integration_id": 15368}` to
+`master.json`. Once it merges, an admin finds the ruleset's id and sends the
+file:
+
+```bash
+gh api repos/UT-Computational-NE/dt-tools/rulesets
+gh api --method PUT repos/UT-Computational-NE/dt-tools/rulesets/<id> \
+    --input .github/rulesets/master.json
+```
+
 ## Releasing
 
 The maintainer releases by hand, whenever `[Unreleased]` holds something
@@ -182,9 +226,13 @@ release was used.
 1. In one commit, rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`, open a new
    empty `[Unreleased]` above it, update the comparison links at the bottom
    of `CHANGELOG.md` (the first release adds them), and set `version` and
-   `date-released` in `CITATION.cff`.
-2. Create the annotated tag `vX.Y.Z` on that commit and push it:
-   `git tag -a vX.Y.Z -m "dt-tools X.Y.Z"` then `git push origin vX.Y.Z`.
+   `date-released` in `CITATION.cff`. It lands through a PR, like any other
+   change.
+2. Tag the commit that merge creates on `master`, not the commit on the PR
+   branch: squashing makes a new one, and only it is on `master`. Run
+   `git fetch origin`, find the release commit with `git log origin/master`,
+   then `git tag -a vX.Y.Z <commit> -m "dt-tools X.Y.Z"` and
+   `git push origin vX.Y.Z`. Only admins can create a `v*` tag.
 3. Create a GitHub Release from the tag, with that version's changelog
    section as its notes. Publishing it runs
    [`publish.yml`](.github/workflows/publish.yml), which uploads the release
