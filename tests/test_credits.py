@@ -3,13 +3,15 @@
 pyproject.toml's authors and maintainers are the source. CI's build job
 checks that the wheel carries them. These tests check the other places that
 name them: CITATION.cff, which GitHub and Zenodo read, the docs' author, and
-the mailmap, through which ``git shortlog`` shows each person once. The
-mailmap tests read the git history, so they run in a checkout, not in an
-extracted sdist.
+the mailmap, through which ``git shortlog`` shows each person once.
+
+An extracted sdist has no git history and no docs/conf.py. There the tests
+that read either one skip, and the rest still run.
 """
 
 import ast
 import re
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -68,9 +70,15 @@ def _citation_names() -> list[str]:
     return [_cff_name(author) for author in _citation_authors()]
 
 
-def _docs_author() -> str:
-    """The ``author`` that docs/conf.py assigns, read without running it."""
-    tree = ast.parse((ROOT / "docs" / "conf.py").read_text(encoding="utf-8"))
+def _docs_author(root: Path = ROOT) -> str:
+    """The ``author`` that docs/conf.py assigns, read without running it.
+
+    Skips the test when there is no docs/conf.py, as in an sdist.
+    """
+    conf = root / "docs" / "conf.py"
+    if not conf.exists():
+        pytest.skip("needs docs/conf.py, which the sdist leaves out")
+    tree = ast.parse(conf.read_text(encoding="utf-8"))
     (value,) = [
         node.value.value
         for node in tree.body
@@ -80,16 +88,31 @@ def _docs_author() -> str:
     return value
 
 
-def _committers() -> set[tuple[str, str]]:
-    """Each (name, email) that commits are authored under, after the mailmap."""
+def _committers(root: Path = ROOT) -> set[tuple[str, str]]:
+    """Each (name, email) that commits are authored under, after the mailmap.
+
+    Skips the test outside a git checkout, as in an sdist. It looks for
+    ``.git`` in root itself, so a repository that root sits inside is not
+    read in its place.
+    """
+    if not (root / ".git").exists():
+        pytest.skip("needs the git history of a checkout, which an sdist lacks")
     log = subprocess.run(
         ["git", "log", "--use-mailmap", "--format=%aN%x00%aE"],
-        cwd=ROOT,
+        cwd=root,
         capture_output=True,
         text=True,
         check=True,
     ).stdout
     return {tuple(line.split("\0")) for line in log.splitlines()}
+
+
+def _git() -> str:
+    """The git executable, skipping the test when there is none on PATH."""
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("needs git on PATH")
+    return git
 
 
 def _strays(
@@ -116,13 +139,23 @@ def _orcid_check_digit(digits: str) -> str:
     return "X" if result == 10 else str(result)
 
 
+def _orcid_problem(orcid: str) -> str | None:
+    """What is wrong with an ORCID iD, or None when nothing is."""
+    match = ORCID.fullmatch(orcid)
+    if not match:
+        return f"{orcid!r} is not of the form https://orcid.org/0000-0000-0000-0000"
+    digits = "".join(match.groups())
+    if digits[-1] != _orcid_check_digit(digits[:-1]):
+        return f"{orcid!r} has the wrong check digit"
+    return None
+
+
 def test_each_source_names_the_maintainer():
     """Each scan below finds the maintainer, so none compares two empty lists."""
     maintainer = _maintainer()
     assert maintainer in _author_names()
     assert maintainer in [name for name, _ in _pyproject_people()]
     assert maintainer in _citation_names()
-    assert maintainer in _docs_author()
 
 
 def test_the_history_scan_finds_committers():
@@ -179,36 +212,19 @@ def test_each_orcid_has_a_valid_check_digit():
     The CFF schema checks only the pattern, and Zenodo refuses an ORCID with
     the wrong check digit when it archives a release.
     """
-    for orcid in [a["orcid"] for a in _citation_authors() if "orcid" in a]:
-        match = ORCID.fullmatch(orcid)
-        assert match, (
-            f"CITATION.cff's ORCID {orcid!r} is not of the form "
-            "https://orcid.org/0000-0000-0000-0000; copy it from orcid.org"
-        )
-        digits = "".join(match.groups())
-        assert digits[-1] == _orcid_check_digit(digits[:-1]), (
-            f"CITATION.cff's ORCID {orcid!r} has the wrong check digit; "
-            "copy it from orcid.org"
-        )
-
-
-@pytest.mark.parametrize(
-    ("digits", "check"),
-    [
-        # orcid.org's own examples of a valid iD.
-        ("000000021825009", "7"),
-        ("000000021694233", "X"),
-        # An iD from ORCID's API documentation, whose check digit is 0.
-        ("000000015109370", "0"),
-    ],
-)
-def test_the_check_digit_matches_orcids_examples(digits, check):
-    """The check digit agrees with the examples orcid.org gives."""
-    assert _orcid_check_digit(digits) == check
+    orcids = [a["orcid"] for a in _citation_authors() if "orcid" in a]
+    problems = [p for p in map(_orcid_problem, orcids) if p]
+    assert not problems, (
+        f"CITATION.cff's ORCIDs: {'; '.join(problems)}; copy them from orcid.org"
+    )
 
 
 def test_the_docs_name_the_authors():
-    """docs/conf.py's author names pyproject.toml's authors, in order."""
+    """docs/conf.py's author names pyproject.toml's authors, in order.
+
+    pyproject.toml's authors include the maintainer, so a scan of
+    docs/conf.py that found nothing would fail here.
+    """
     names = _author_names()
     expected = ", ".join(names[:-1]) + " and " + names[-1]
     author = _docs_author()
@@ -248,3 +264,81 @@ def test_a_stray_shares_the_name_or_the_email(committer, stray):
     """Only another name with the email, or another email with the name, is stray."""
     strays = _strays({committer}, "Ben Collins", "ben.collins@utexas.edu")
     assert (committer in strays) is stray
+
+
+@pytest.mark.parametrize(
+    ("orcid", "problem"),
+    [
+        # orcid.org's own examples of a valid iD, one ending in X.
+        ("https://orcid.org/0000-0002-1825-0097", None),
+        ("https://orcid.org/0000-0002-1694-233X", None),
+        # An iD from ORCID's API documentation, whose check digit is 0.
+        ("https://orcid.org/0000-0001-5109-3700", None),
+        ("https://orcid.org/0000-0002-1825-0098", "has the wrong check digit"),
+        ("https://orcid.org/0000-0002-1694-2330", "has the wrong check digit"),
+        ("https://orcid.org/0000-0001-5313-604", "is not of the form"),
+        ("https://orcid.org/0000-0002-1694-233Y", "is not of the form"),
+    ],
+)
+def test_an_orcid_problem_is_named(orcid, problem):
+    """A valid iD has no problem, and an invalid one says what is wrong."""
+    found = _orcid_problem(orcid)
+    if problem is None:
+        assert found is None
+    else:
+        assert problem in found
+
+
+def test_the_history_is_read_only_from_a_checkout(tmp_path):
+    """Outside a checkout the history tests skip, and inside one they read it.
+
+    A linked worktree counts as a checkout: its ``.git`` is a file, not a
+    directory.
+    """
+    git = _git()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pytest.raises(pytest.skip.Exception, match="git history"):
+        _committers(repo)
+    subprocess.run([git, "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        [git, "-c", "user.name=A", "-c", "user.email=a@example.com",
+         "commit", "-q", "--allow-empty", "-m", "first"],
+        cwd=repo,
+        check=True,
+    )
+    worktree = tmp_path / "worktree"
+    subprocess.run(
+        [git, "worktree", "add", "-q", "--detach", str(worktree)],
+        cwd=repo,
+        check=True,
+    )
+    for checkout in (repo, worktree):
+        try:
+            assert _committers(checkout) == {("A", "a@example.com")}
+        except pytest.skip.Exception:
+            pytest.fail(f"the history scan skipped in the git checkout {checkout}")
+
+
+def test_the_docs_are_read_only_where_they_exist(tmp_path):
+    """Without docs/conf.py the docs test skips, and with it the test reads it."""
+    with pytest.raises(pytest.skip.Exception, match="docs/conf.py"):
+        _docs_author(tmp_path)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "conf.py").write_text('author = "A and B"\n', encoding="utf-8")
+    try:
+        assert _docs_author(tmp_path) == "A and B"
+    except pytest.skip.Exception:
+        pytest.fail("the docs scan skipped although docs/conf.py exists")
+
+
+def test_git_is_found_only_on_path(monkeypatch):
+    """The checkout test skips where git is not installed, as in a build sandbox."""
+    if shutil.which("git") is not None:
+        try:
+            assert Path(_git()).name.startswith("git")
+        except pytest.skip.Exception:
+            pytest.fail("_git skipped although git is on PATH")
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(pytest.skip.Exception, match="git on PATH"):
+        _git()
