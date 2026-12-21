@@ -522,7 +522,7 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
     def initialise(
         self, total_flux: float = 1.0, ctx: Mapping[str, Any] | None = None
     ) -> "MultigroupKinetics":
-        """Commit the critical steady state at *total_flux*.
+        """Commit the critical equilibrium at *total_flux*.
 
         The flux is put at the eigenvalue problem's spectrum, scaled to sum
         to *total_flux*, and the precursors at the inventory that balances
@@ -566,7 +566,7 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
     def equilibrium(
         self, ctx: Mapping[str, Any] | None = None
     ) -> "MultigroupKinetics":
-        """Commit the source-driven subcritical steady state.
+        """Commit the source-driven equilibrium.
 
         Solves ``J u + s = 0``.  This is how a subcritical assembly with a
         startup source sits: the source holds a finite flux against a

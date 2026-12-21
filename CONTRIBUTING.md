@@ -67,8 +67,8 @@ that follows it proves it works.
 
 **Example:** `UnresolvedStepError` advises "Take dt <= ... s".
 `test_following_the_advice_commits` reads that `dt` from the message and
-steps with it, which must commit. It found that a reactivity of $0.6121 at
-10 s was advised a `dt` that was then refused again.
+steps with it, which must commit. It found that a reactivity of 0.6121 β_eff
+at 10 s was advised a `dt` that was then refused again.
 
 ## 3. An error message ends with what to do
 

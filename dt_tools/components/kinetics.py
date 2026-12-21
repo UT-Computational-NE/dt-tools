@@ -247,10 +247,10 @@ class DelayedNeutronData(Checkpointable):
 
         The one-group decay constant is the harmonic mean weighted by the
         fractions, ``1 / sum(f_i / lambda_i)``, which is the choice that keeps
-        the total delayed neutron *holdback* -- the steady-state precursor
-        inventory per unit power -- unchanged.  Preserving that rather than
-        the arithmetic mean is what makes a one-group model track the
-        long-term behaviour of the multigroup one.
+        the total delayed neutron *holdback* -- the critical equilibrium
+        precursor inventory per unit power -- unchanged.  Preserving that
+        rather than the arithmetic mean is what makes a one-group model track
+        the long-term behaviour of the multigroup one.
 
         Args:
             name: Name for the collapsed data.
@@ -556,7 +556,7 @@ class _Evaluated:
         return np.real(advanced), float(np.max(rates.real))
 
     def critical_precursors(self, power: float) -> np.ndarray:
-        """Steady-state precursor inventory at *power* and zero reactivity.
+        """Critical equilibrium precursor inventory at *power*.
 
         From ``dC_i/dt = 0``, so ``C_i = beta_i * n / (lambda_i * Lambda)``.
         """
@@ -696,14 +696,14 @@ class PointKinetics(_PointKineticsState):
     iterates it.
 
     Reactivity is held constant across a step, so feedback acts only between
-    steps.  Through $1 the growth rate climbs from delayed-neutron to prompt
-    timescales -- for a TRIGA, 7.2/s at $1 and 150/s at $2 -- and the step
-    must shrink to match: ``efold_limit`` caps the e-folds of power per step
-    and raises :class:`UnresolvedStepError` beyond it.  The limit is checked
-    once per step, in ``finalize_step``, so a transient overshoot part-way
-    through an iteration does not abort a model that converges within it.  A
-    power that overflows is no use to any sweep, so that raises wherever it
-    happens.
+    steps.  Through ρ = β_eff the growth rate climbs from delayed-neutron to
+    prompt timescales -- for a TRIGA, 7.2/s at β_eff and 150/s at 2 β_eff --
+    and the step must shrink to match: ``efold_limit`` caps the e-folds of
+    power per step and raises :class:`UnresolvedStepError` beyond it.  The
+    limit is checked once per step, in ``finalize_step``, so a transient
+    overshoot part-way through an iteration does not abort a model that
+    converges within it.  A power that overflows is no use to any sweep, so
+    that raises wherever it happens.
 
     Example:
         >>> kinetics = PointKinetics(
@@ -871,7 +871,7 @@ class PointKinetics(_PointKineticsState):
     def equilibrium(
         self, reactivity: float, ctx: Mapping[str, Any] | None = None
     ) -> "PointKinetics":
-        """Commit the source-driven steady state at *reactivity*.
+        """Commit the source-driven equilibrium at *reactivity*.
 
         Solves ``A y + s = 0``.  This is how a subcritical reactor sits: the
         source holds a finite power against a negative reactivity, at
@@ -965,7 +965,7 @@ def _bracket(
 
     *residual* increases with its argument, so each side widens on its own.
     Fourfold, so a seed that is badly off still costs few steps: eight
-    widenings take a 0.01 ¢ start past 6 $.
+    widenings take a 1e-4 β_eff start past 6 β_eff.
     """
     low, step = seed - width, width
     while residual(low) > 0.0:
@@ -1027,16 +1027,17 @@ class InversePointKinetics(_PointKineticsState):
 
     * Near critical, ``ρ ≈ β (1 - n̄/n) + Λ ṅ/n`` with ``n̄`` the
       precursor-weighted past power, so a relative power noise σ gives
-      about σ dollars of noise per sample.  The ``Λ ṅ/n`` term is spiky on
-      noisy data but averages to ``Λ ln(n_end/n_start) / T`` over a window
-      *T*, which is negligible.
+      about σ β_eff of reactivity noise per sample.  The ``Λ ṅ/n`` term is
+      spiky on noisy data but averages to ``Λ ln(n_end/n_start) / T`` over a
+      window *T*, which is negligible.
     * That noise is linear in the power noise to first order, so averaging
       the reactivity equals smoothing the power over the same window, to a
       bias of about ``β σ²`` -- without a smoothing window to choose, or a
       lag on the transients the reactivity is meant to follow.
     * On NETL TRIGA 50 W holds (10 Hz, about 1.2 % fluctuation) that is
-      1.1 ¢ per sample, and a 75 s mean with a 0.05 ¢ spread and a -0.01 ¢
-      bias: the same spread as smoothing the power first.
+      0.011 β_eff per sample, and a 75 s mean with a 0.0005 β_eff spread
+      and a -0.0001 β_eff bias: the same spread as smoothing the power
+      first.
 
     Power must be finite and positive.  In a plain loop, re-initialize with
     :meth:`initialize` or :meth:`set_state` at the next good sample after a
@@ -1215,9 +1216,9 @@ class InversePointKinetics(_PointKineticsState):
                 return np.inf
             return float(state[0]) - power
 
-        # 0.01 ¢: the linear-power seed is within about 2e-3 ¢ on smooth
-        # 1 Hz data, so the first bracket usually holds. A step inside the
-        # interval puts it further off, and _bracket widens.
+        # 1e-4 β_eff: the linear-power seed is within about 2e-5 β_eff on
+        # smooth 1 Hz data, so the first bracket usually holds. A step inside
+        # the interval puts it further off, and _bracket widens.
         low, high = _bracket(residual, seed, 1e-4 * evaluated.beta_eff)
         reactivity = float(self._brentq(residual, low, high, xtol=1e-15))
         state, _ = evaluated.propagate(reactivity, self._state, dt)
