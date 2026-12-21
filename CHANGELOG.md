@@ -11,6 +11,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
 ### Added
 
 - Documentation at https://dt-tools.readthedocs.io/, with an API reference
@@ -70,5 +72,6 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   Results computed with it change: delayed-neutron transients by about 1%,
   and the asymptotic rate at $1 from 7.48 to 7.25 1/s.
 
-[Unreleased]: https://github.com/UT-Computational-NE/dt-tools/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/UT-Computational-NE/dt-tools/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/UT-Computational-NE/dt-tools/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/UT-Computational-NE/dt-tools/releases/tag/v0.2.0
