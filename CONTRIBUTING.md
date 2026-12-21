@@ -171,3 +171,13 @@ release was used.
    [`publish.yml`](.github/workflows/publish.yml), which uploads the release
    to PyPI as `reactor-dt-tools` once a maintainer approves the `pypi`
    deployment. PyPI never takes a version twice, so check the tag first.
+   Publishing it also archives the release on Zenodo, which mints a DOI for
+   that version under the concept DOI in `CITATION.cff`
+   (`10.5281/zenodo.25498126`). Zenodo reads the record's metadata from
+   `CITATION.cff` at the tag, and never deletes a published record.
+
+The README's opening paragraphs appear twice more: as the `abstract` in
+`CITATION.cff`, which becomes each Zenodo record's description, and, shorter,
+as `description` in `pyproject.toml`, the summary on PyPI. When the opening
+changes, update the abstract to match before the next release, and check that
+the summary still fits.

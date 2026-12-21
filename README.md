@@ -1,5 +1,7 @@
 # dt_tools
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25498126.svg)](https://doi.org/10.5281/zenodo.25498126)
+
 A plug-and-play framework for building digital twins out of independent
 components.
 
