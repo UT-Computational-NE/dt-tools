@@ -26,11 +26,11 @@ context every sweep.
 Which means the components have to be worth a thread.  Two 700x700 linear
 solves in a cycle, measured:
 
-=====================  ========  =====================================
+=====================  =========  ====================================
 Gauss-Seidel              138 ms
 Jacobi, one thread        279 ms  twice the sweeps, as expected
 Jacobi, two threads       140 ms  the sweeps back in parallel
-=====================  ========  =====================================
+=====================  =========  ====================================
 
 Parallelism buys back what Jacobi's extra sweeps cost, and with two
 components that is all it buys; the win grows with the number of components

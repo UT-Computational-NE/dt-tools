@@ -21,6 +21,13 @@ pylint tests \
 pylint verification
 ```
 
+The docs build needs Python 3.13:
+
+```bash
+pip install -e ".[docs,viz,physics,hdf5,net]"
+sphinx-build -W --keep-going -b html docs docs/_build/html
+```
+
 CI runs other jobs too.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) is the authority on
 all of them, and on these commands.
@@ -122,6 +129,22 @@ converting it in `apply_to` changed `GapError.value`. The conversion now lives
 in `Filter.state_dict`, for every filter (#65), and
 `test_a_gap_error_in_a_twin_carries_the_raw_sample` checks that
 `GapError.value` is still the int `10**400`.
+
+## 7. A re-exported name is listed where it is defined
+
+When a package's `__all__` re-exports a name, the module that defines it
+lists the name too: in its own `__all__`, or, if it has none, as a public
+name. Re-export it under its own name, and only from inside dt_tools.
+
+**Why:** the API reference documents each object once, on the page of the
+module that defines it, and a package's page links each name in its
+`__all__` there. A name its definer doesn't list has nowhere to link, and
+the docs build fails (#91).
+
+**Example:** `dt_tools.__all__` lists `GapError`, which
+`dt_tools/core/filters.py` defines and lists in its own `__all__`. Take it
+out of the latter and the docs build fails: "dt_tools.GapError is
+re-exported, but dt_tools.core.filters does not list it".
 
 ## Changelog
 

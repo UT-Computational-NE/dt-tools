@@ -242,6 +242,153 @@ jobs:
           assert error < 1e-8, f"convergence regressed: {error:.3e}"
           PY
 
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history and tags: setuptools-scm reads the version from them.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          # What Read the Docs builds with (.readthedocs.yaml). Sphinx 9.2
+          # needs 3.13.
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        # Every public extra, so that every module imports for the API
+        # reference.
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[docs,viz,physics,hdf5,net]"
+
+      - name: Build the docs
+        # -W makes every warning an error, as fail_on_warning does on Read
+        # the Docs: a malformed docstring, a broken link in an included page
+        # or a re-exported name with nowhere to link fails here, not on the
+        # published site. --keep-going reports them all at once.
+        run: sphinx-build -W --keep-going -b html docs docs/_build/html
+
+      - name: Site must link to real pages and list only public names
+        # What #91 asks of the site that still builds when it is wrong: a
+        # link sent to GitHub instead of its page, or to a GitHub path that
+        # does not exist, an API page listing other names than __all__, or a
+        # private name documented. Read from the built pages, as a reader
+        # gets them.
+        run: |
+          python - <<'PY'
+          import html
+          import re
+          from pathlib import Path
+
+          import dt_tools
+
+          site = Path("docs/_build/html")
+          repo = "https://github.com/UT-Computational-NE/dt-tools"
+
+
+          def article(page):
+              """The page's own content, without the navigation around it."""
+              text = (site / page).read_text(encoding="utf-8")
+              match = re.search(r"<article\b.*?</article>", text, re.S)
+              assert match, f"{page} has no <article>; check the theme's page layout"
+              return match.group(0)
+
+
+          def links(page):
+              return re.findall(r'<a\b[^>]*\bhref="([^"]+)"', article(page))
+
+
+          # The README's links to files the site shows go to their pages, and its
+          # links to files it does not show stay on GitHub (#91, point 3).
+          home = links("index.html")
+          for page in ("contributing.html", "glossary.html", "decisions.html"):
+              assert page in home, (
+                  f"the home page does not link {page}; check PAGES in docs/conf.py, "
+                  "which maps the README's GitHub URLs to the site's pages"
+              )
+          for path in ("LICENSE", "CITATION.cff"):
+              assert f"{repo}/blob/master/{path}" in home, (
+                  f"the home page does not link {path} on GitHub; check retarget in "
+                  "docs/conf.py"
+              )
+
+          # CONTRIBUTING.md's relative links go to GitHub, since the site does not
+          # carry those files.
+          contributing = links("contributing.html")
+          for path in (".github/workflows/ci.yml", "CHANGELOG.md",
+                       ".github/workflows/publish.yml"):
+              assert f"{repo}/blob/master/{path}" in contributing, (
+                  f"the Contributing page does not link {path} on GitHub; check "
+                  "retarget in docs/conf.py"
+              )
+
+          # Every GitHub link into this repository names a path in it.
+          missing = [
+              link for link in home + contributing
+              if re.match(re.escape(repo) + r"/(blob|tree)/master/", link)
+              and not Path(link.split("/master/", 1)[1].split("#")[0]).exists()
+          ]
+          assert not missing, (
+              f"{missing} name no file in the repository; fix the link in the "
+              "Markdown file, or check retarget in docs/conf.py"
+          )
+
+          # Every name in every API page's summary table is a link.
+          for api_page in sorted((site / "api").glob("*.html")):
+              tables = re.findall(
+                  r'<table class="autosummary.*?</table>',
+                  article(f"api/{api_page.name}"),
+                  re.S,
+              )
+              unlinked = [
+                  html.unescape(re.sub(r"<[^>]+>", "", row)).split("(")[0].split()[0]
+                  for table in tables
+                  for row in re.findall(r"<tr\b.*?</tr>", table, re.S)
+                  if not re.search(r"<td><p><a\b", row)
+              ]
+              assert not unlinked, (
+                  f"{unlinked} on api/{api_page.name} link nowhere; check "
+                  "_pages and _where_documented in docs/conf.py"
+              )
+
+          # A package's API page lists exactly its __all__.
+          page = article("api/dt_tools.html")
+          table = re.search(r'<table class="autosummary.*?</table>', page, re.S)
+          assert table, "the dt_tools API page has no summary table; check _pages in docs/conf.py"
+          listed = [
+              html.unescape(re.sub(r"<[^>]+>", "", cell)).split("(")[0].strip()
+              for cell in re.findall(r"<td><p><a\b[^>]*>(.*?)</a>", table.group(0), re.S)
+          ]
+          assert listed == list(dt_tools.__all__), (
+              f"the dt_tools API page lists {listed}, not dt_tools.__all__ "
+              f"{list(dt_tools.__all__)}; check _listed in docs/conf.py"
+          )
+
+          # No private name is documented anywhere in the API reference.
+          ids = [
+              i
+              for page in sorted((site / "api").glob("*.html"))
+              for i in re.findall(
+                  r'<dt class="sig sig-object py" id="([^"]+)"',
+                  page.read_text(encoding="utf-8"),
+              )
+          ]
+          assert ids, "the API reference documents nothing; check _pages in docs/conf.py"
+          private = [i for i in ids if any(p.startswith("_") for p in i.split("."))]
+          assert not private, (
+              f"the API reference documents private names {private}; check "
+              "_listed in docs/conf.py, or leave them out of __all__"
+          )
+          print(f"home page, Contributing page and the {len(listed)} names of the "
+                f"dt_tools API page link where #91 says; {len(ids)} API objects, "
+                "none private")
+          PY
+
   build:
     name: build
     runs-on: ubuntu-latest

@@ -23,14 +23,14 @@ Three things make this worth solving rather than lumping:
 Layout
 ------
 
-===========================  ==================================================
-:class:`Material`            Thermal properties of one region.
-:class:`Layer`, :class:`Gap` The radial stack: meshed solid, or a contact
-                             resistance.
-:class:`FuelPin`             Meshes that stack and solves it.
-:class:`FuelTemperature`     The ``dt_tools`` component wrapping a pin.
-:class:`SurfaceHTC`          The heat transfer coefficient, as a context key.
-===========================  ==================================================
+============================  ================================================
+:class:`Material`             Thermal properties of one region.
+:class:`Layer`, :class:`Gap`  The radial stack: meshed solid, or a contact
+                              resistance.
+:class:`FuelPin`              Meshes that stack and solves it.
+:class:`FuelTemperature`      The ``dt_tools`` component wrapping a pin.
+:class:`SurfaceHTC`           The heat transfer coefficient, as a context key.
+============================  ================================================
 
 Nothing here carries a reactor.  A pin is built from its own materials and
 radii::

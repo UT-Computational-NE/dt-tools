@@ -34,6 +34,7 @@ classifiers = [
 Repository = "https://github.com/UT-Computational-NE/dt-tools"
 Issues = "https://github.com/UT-Computational-NE/dt-tools/issues"
 Changelog = "https://github.com/UT-Computational-NE/dt-tools/blob/master/CHANGELOG.md"
+Documentation = "https://dt-tools.readthedocs.io/"
 
 [project.optional-dependencies]
 dev = [
@@ -63,6 +64,13 @@ net = [
     "msgpack>=1.0",
     "pyzmq>=25.0",
     "numpy>=1.24",
+]
+# Builds the site in docs/. Read the Docs and CI build it on Python 3.13,
+# with the viz, physics, hdf5 and net extras so that every module imports.
+docs = [
+    "sphinx>=8.2",
+    "myst-parser>=4.0",
+    "pydata-sphinx-theme>=0.16",
 ]
 
 [tool.setuptools_scm]

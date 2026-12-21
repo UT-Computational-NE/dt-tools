@@ -13,6 +13,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ### Added
 
+- Documentation at https://dt-tools.readthedocs.io/, with an API reference
+  generated from the docstrings, and a `docs` extra that builds it.
 - An abstract in `CITATION.cff`, for Zenodo to use as the description of each
   archived release.
 
