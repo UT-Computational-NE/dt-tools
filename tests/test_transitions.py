@@ -74,9 +74,9 @@ from tests.reference.multigroup import (
 )
 
 
-def dollars(reactivity: float) -> str:
-    """The reactivity as a LaTeX label in dollars."""
-    return rf"\({reactivity / BETA:g}\,\$\)"
+def in_beta(reactivity: float) -> str:
+    """The reactivity as a LaTeX label, in multiples of beta."""
+    return rf"\({reactivity / BETA:g}\beta\)"
 
 
 class TestPointKineticsNullTransient:
@@ -140,7 +140,7 @@ class TestPointKineticsNullTransient:
         power = march_kinetics(component, reactivity, dt, self.STEPS)[-1]
         verify(Check(
             key=f"pke/null/source/dt={dt:g}",
-            quantity=rf"drift, \(\rho = -2\,\$\), \(\Delta t = {dt:g}\,\)s",
+            quantity=rf"drift, \(\rho = -2\beta\), \(\Delta t = {dt:g}\,\)s",
             reference=0.0, computed=abs(power / expected - 1.0),
             tolerance=self.roundoff_bound(reactivity, dt), absolute=True,
         ))
@@ -152,7 +152,7 @@ class TestPointKineticsNullTransient:
         component = source_kinetics(reactivity)
         verify(Check(
             key=f"pke/equilibrium/n/rho={dollar}$",
-            quantity=rf"\(n_{{\mathrm{{eq}}}}\), {dollars(reactivity)}",
+            quantity=rf"\(n_{{\mathrm{{eq}}}}\), {in_beta(reactivity)}",
             reference=source_equilibrium(reactivity),
             computed=float(component.state[0]), tolerance=1e-12,
         ))
@@ -222,15 +222,15 @@ class TestPointKineticsBetweenSteadyStates:
 
         verify(Check(
             key=f"pke/transition/{case}/end",
-            quantity=rf"\(n(\infty)\), {dollars(start)} \(\to\) "
-                     rf"{dollars(end)}",
+            quantity=rf"\(n(\infty)\), {in_beta(start)} \(\to\) "
+                     rf"{in_beta(end)}",
             reference=target, computed=float(trace[-1]), tolerance=1e-6,
         ))
         falling = target < trace[0]
         verify(Check(
             key=f"pke/transition/{case}/extreme",
-            quantity=(rf"minimum over the path, {dollars(end)}" if falling
-                      else rf"maximum over the path, {dollars(end)}"),
+            quantity=(rf"minimum over the path, {in_beta(end)}" if falling
+                      else rf"maximum over the path, {in_beta(end)}"),
             reference=target,
             computed=float(trace.min() if falling else trace.max()),
             tolerance=1e-9,
@@ -240,7 +240,7 @@ class TestPointKineticsBetweenSteadyStates:
         ))
         verify(Check.holds(
             key=f"pke/transition/{case}/bounded",
-            quantity=rf"path inside \([n_1, n_2]\), {dollars(end)}",
+            quantity=rf"path inside \([n_1, n_2]\), {in_beta(end)}",
             condition=bool(trace.min() >= low * (1.0 - 1e-9)
                            and trace.max() <= high * (1.0 + 1e-9)),
             note="Bounded by the two equilibria, so the path never leaves "
@@ -249,7 +249,7 @@ class TestPointKineticsBetweenSteadyStates:
         steps = np.diff(trace)
         verify(Check.holds(
             key=f"pke/transition/{case}/monotone",
-            quantity=rf"monotone, {dollars(start)} \(\to\) {dollars(end)}",
+            quantity=rf"monotone, {in_beta(start)} \(\to\) {in_beta(end)}",
             condition=bool(np.all(steps >= -1e-9 * high)
                            or np.all(steps <= 1e-9 * high)),
             note="A monotone insertion must give a monotone power.",
@@ -260,7 +260,7 @@ class TestPointKineticsBetweenSteadyStates:
                               band=(1.0, 1e-12))
         verify(Check(
             key=f"pke/transition/{case}/tail-rate",
-            quantity=rf"tail decay rate (1/s), {dollars(end)}",
+            quantity=rf"tail decay rate (1/s), {in_beta(end)}",
             reference=1.0 / tau, computed=measured, tolerance=1e-2,
             note=rf"The final approach decays at the slowest eigenvalue of "
                  rf"$A(\rho_2)$, $\tau = {tau:.1f}\,$s, set by the "
@@ -287,7 +287,7 @@ class TestPointKineticsBetweenSteadyStates:
         initial = np.concatenate([[begin], precursor_balance(begin)])
         verify(Check(
             key=f"pke/transition/{case}/crossing",
-            quantity=rf"time to cover \(1-1/e\) (s), {dollars(end)}",
+            quantity=rf"time to cover \(1-1/e\) (s), {in_beta(end)}",
             reference=crossing_of(generator, forcing, initial),
             computed=crossing_time(times, trace), tolerance=5e-2,
             note="The analytic crossing is the root of "
@@ -308,7 +308,7 @@ class TestPointKineticsBetweenSteadyStates:
             exact = kinetics_exact(end, initial, moment, source=SOURCE)[0]
             verify(Check(
                 key=f"pke/transition/exact/{case}/t={sample:g}",
-                quantity=rf"\(n({moment:.4g}\,\)s\()\), {dollars(end)}",
+                quantity=rf"\(n({moment:.4g}\,\)s\()\), {in_beta(end)}",
                 reference=float(exact), computed=float(trace[index]),
                 tolerance=1e-9,
                 note=r"Pointwise against $e^{At}(x_0+A^{-1}s) - "

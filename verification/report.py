@@ -602,14 +602,15 @@ def _system_thermal_loop() -> Test:
 
 
 def system_section() -> Section:
-    """Kinetics closed by a feedback, whose steady state is analytic."""
+    """Kinetics closed by a feedback, with an analytic critical equilibrium."""
     equations = r"""
 Closing the kinetics with a linear feedback,
 \begin{equation}
   \rho_{\mathrm{total}} = \rho_{\mathrm{ext}}
     + \alpha\,(P - P_{\mathrm{ref}}) ,
 \end{equation}
-leaves the reactor steady only where $\rho_{\mathrm{total}} = 0$, so
+leaves the reactor in critical equilibrium only where
+$\rho_{\mathrm{total}} = 0$, so
 \begin{equation}
   P_\infty = P_{\mathrm{ref}}
     - \frac{\rho_{\mathrm{ext}}}{\alpha} ,
@@ -641,12 +642,12 @@ power takes proportionally longer to get there.
     section = Section("Closed loop (system level)", equations,
                       discretization)
     section.tests.append(Test(
-        "Feedback-determined steady state",
+        "Feedback-determined critical equilibrium",
         r"""The strongest benchmark in the set, because the answer does not
         depend on the kinetics parameters at all: a model tuned to
-        reproduce a transient cannot be tuned to satisfy this. Steady also
-        means critical, so $\rho_{\mathrm{total}}$ is checked at the same
-        state --- the two together say the loop found the root rather than
+        reproduce a transient cannot be tuned to satisfy this. The
+        equilibrium is critical as well, so $\rho_{\mathrm{total}}$ is
+        checked at the same state --- the two together say the loop found the root rather than
         merely stopped moving.""",
         checks=recorded("system/feedback/"),
     ))

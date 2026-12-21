@@ -320,9 +320,8 @@ def _mgk_transition() -> Test:
         The endpoint tests are marched at $\Delta t = 1\,$s, which does not
         resolve the prompt modes and does not need to: the destination is a
         source-driven equilibrium and the fixed point of implicit Euler is
-        exact. The
-        same transition at $\Delta t = 0.05\,$s gives the same flux to
-        $6.7\times10^{-16}$, twenty times slower.
+        exact. The same transition at $\Delta t = 0.05\,$s gives the same
+        flux to $6.7\times10^{-16}$, twenty times slower.
 
         The two time constants are measured on a staged march --- $1\,\mu$s
         for two milliseconds, then $1\,$ms, then $1\,$s --- because no

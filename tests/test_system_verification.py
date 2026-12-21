@@ -324,7 +324,7 @@ class TestThermalFeedbackLoopSteadyState:
         verify(Check(
             key=f"system/thermal_loop/steady/power/rho={dollars}$",
             quantity=rf"\(P_\infty\) (W) via the pin's own solve, "
-                     rf"\(\rho_{{\mathrm{{ext}}}} = {dollars}\,\$\)",
+                     rf"\(\rho_{{\mathrm{{ext}}}} = {dollars}\beta\)",
             reference=expected, computed=float(ctx["power"]), tolerance=1e-6,
             note=r"Found independently by bisection on \texttt{pin.solve}, "
                  r"never running the twin -- the kinetics parameters do "
@@ -333,8 +333,8 @@ class TestThermalFeedbackLoopSteadyState:
         ))
         verify(Check(
             key=f"system/thermal_loop/steady/critical/rho={dollars}$",
-            quantity=rf"\(\rho_{{\mathrm{{total}}}}\) (\$) at the fixed "
-                     rf"point, \({dollars}\,\$\)",
+            quantity=rf"\(\rho_{{\mathrm{{total}}}}/\beta\) at the fixed "
+                     rf"point, \({dollars}\beta\)",
             reference=0.0, computed=float(ctx["rho_total"] / BETA),
             tolerance=1e-6, absolute=True,
         ))
@@ -389,7 +389,7 @@ class TestThermalFeedbackLoopSmallSignal:
             reference=0.0, computed=float(asymmetry), tolerance=0.02,
             absolute=True,
             note=r"Zero for an exactly linear loop; the residual is the "
-                 r"second-order term in $\delta = 0.005\,\$$.",
+                 r"second-order term in $\delta = 0.005\beta$.",
         ))
 
     def test_the_settling_rate_matches_for_plus_and_minus(
@@ -411,6 +411,6 @@ class TestThermalFeedbackLoopSmallSignal:
             key="system/thermal_loop/linear/rate_match",
             quantity=r"settling rate, \(+\delta\) vs. \(-\delta\)",
             reference=rate_minus, computed=rate_plus, tolerance=0.02,
-            note=rf"$\delta = 0.005\,\$$: rate {rate_plus:.4g}/s for "
+            note=rf"$\delta = 0.005\beta$: rate {rate_plus:.4g}/s for "
                  rf"$+\delta$ against {rate_minus:.4g}/s for $-\delta$.",
         ))
