@@ -479,11 +479,35 @@ class TestConstantParametersAreReused:
         setattr(params, field, value)
         assert np.array_equal(getattr(params.evaluate({}), field), expected)
 
-    def test_a_reassigned_parameter_is_checked(self) -> None:
-        """As the constructor checks it."""
+    @pytest.mark.parametrize("field", ["fractions", "decay_constants"])
+    def test_none_restores_the_datas_values(self, field) -> None:
+        """None means the data's values, on assignment as in the
+        constructor."""
+        params = parameters(**{field: [1.0] * 6})
+        params.evaluate({})
+        setattr(params, field, None)
+        assert np.array_equal(
+            getattr(params.evaluate({}), field),
+            getattr(parameters().evaluate({}), field),
+        )
+
+    @pytest.mark.parametrize(
+        "value,match", [("0.0072", "got str"), (None, "got NoneType")]
+    )
+    def test_a_reassigned_parameter_is_checked(self, value, match) -> None:
+        """As the constructor checks it: None stands for nothing in a
+        parameter the data has no value for."""
         params = parameters()
-        with pytest.raises(TypeError, match="got str"):
-            params.beta_eff = "0.0072"
+        with pytest.raises(TypeError, match=match):
+            params.beta_eff = value
+
+    def test_a_value_that_does_not_convert_fails_as_before(self) -> None:
+        """With the error evaluating it gives, not one from the key."""
+        params = parameters()
+        params.evaluate({})
+        params.beta_eff.value = [1.0, [2.0]]
+        with pytest.raises(TypeError, match="not 'list'"):
+            params.evaluate({})
 
     def test_a_reassigned_value_is_seen(self) -> None:
         """So is a new value on the Constant itself."""
@@ -498,6 +522,30 @@ class TestConstantParametersAreReused:
         params.evaluate({})
         params.decay_constants.value[0] = 1.0
         assert params.evaluate({}).decay_constants[0] == 1.0
+
+    def test_a_list_edited_in_place_is_seen(self) -> None:
+        """A list set as the value is compared by content too, not held
+        and compared with itself."""
+        params = parameters()
+        params.decay_constants.value = list(U235_THERMAL_6GROUP.decay_constants)
+        params.evaluate({})
+        params.decay_constants.value[0] = 1.0
+        assert params.evaluate({}).decay_constants[0] == 1.0
+
+    def test_a_negative_zero_is_seen(self) -> None:
+        """Bit for bit: -0.0 equals 0.0 but is not the same value."""
+        params = parameters()
+        params.evaluate({})
+        params.source.value = -0.0
+        assert math.copysign(1.0, params.evaluate({}).source) == -1.0
+
+    def test_a_new_shape_is_seen(self) -> None:
+        """The same bytes in a new shape evaluate as master did, to the new
+        shape."""
+        params = parameters()
+        params.evaluate({})
+        params.fractions.value = params.fractions.value.reshape(2, 3)
+        assert params.evaluate({}).fractions.shape == (2, 3)
 
     def test_a_new_group_count_is_checked(self) -> None:
         """The width check runs again against new data."""

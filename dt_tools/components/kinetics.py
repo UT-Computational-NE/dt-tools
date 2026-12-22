@@ -60,6 +60,7 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
+from operator import attrgetter
 from typing import Any, Literal, Self, get_args
 
 from dt_tools.components.parameters import (
@@ -315,6 +316,21 @@ U235_FAST_6GROUP = DelayedNeutronData(
 )
 
 
+def _fingerprint(value: Any) -> Any:
+    """*value*'s float bits and shape, equal only for an equal value.
+
+    A plain float, the usual scalar, takes the fast path through its hex,
+    which keeps ``-0.0`` apart from ``0.0`` as ``==`` would not.
+
+    Raises:
+        TypeError, ValueError: If *value* does not convert to floats.
+    """
+    if isinstance(value, float):
+        return value.hex()
+    array = np.asarray(value, dtype=float)
+    return array.shape, array.tobytes()
+
+
 class KineticsParameters(Checkpointable):
     """Everything the equations need, any of it state-dependent.
 
@@ -355,9 +371,17 @@ class KineticsParameters(Checkpointable):
             :class:`~dt_tools.components.parameters.Parameter`.
     """
 
-    _PARAMETER_NAMES = frozenset(
-        {"beta_eff", "generation_time", "source", "fractions", "decay_constants"}
+    #: The five parameters, in the constructor's order.
+    _PARAMETER_NAMES = (
+        "beta_eff",
+        "generation_time",
+        "source",
+        "fractions",
+        "decay_constants",
     )
+
+    #: The parameters that None sets to the data's own values.
+    _FROM_DATA = ("fractions", "decay_constants")
 
     def __init__(
         self,
@@ -374,21 +398,24 @@ class KineticsParameters(Checkpointable):
         self.beta_eff = beta_eff
         self.generation_time = generation_time
         self.source = source
-        self.fractions = data.fractions if fractions is None else fractions
-        self.decay_constants = (
-            data.decay_constants if decay_constants is None else decay_constants
-        )
+        self.fractions = fractions
+        self.decay_constants = decay_constants
         # The last all-Constant evaluation, and what it was built from.
         self._reused: tuple[tuple, _Evaluated] | None = None
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Set an attribute, making any of the five parameters a Parameter.
 
+        None for ``fractions`` or ``decay_constants`` means the data's own
+        values, as in the constructor.
+
         Raises:
             TypeError: If a parameter is not a number, sequence, callable
                 or :class:`~dt_tools.components.parameters.Parameter`.
         """
         if name in self._PARAMETER_NAMES:
+            if value is None and name in self._FROM_DATA:
+                value = getattr(self.data, name)
             value = as_parameter(value)
         super().__setattr__(name, value)
 
@@ -409,44 +436,41 @@ class KineticsParameters(Checkpointable):
             keys = keys | parameter.depends_on
         return keys
 
-    @property
-    def _parameters(self) -> tuple:
-        """The five parameters, in the constructor's order."""
-        return (
-            self.beta_eff,
-            self.generation_time,
-            self.source,
-            self.fractions,
-            self.decay_constants,
-        )
+    #: The five parameters, in the constructor's order.
+    _parameters = property(attrgetter(*_PARAMETER_NAMES))
 
     def _constant_key(self) -> tuple | None:
         """What an evaluation depends on when every parameter is a Constant.
 
-        Their values, compared by content, so a reassigned parameter, a
-        reassigned value or an array edited in place each count as a change;
-        and the group count, which the evaluation is checked against.  None
-        while any parameter is not a Constant: even one that declares no
-        keys may read outside state, so it is called every time.
+        Each value's shape and float bytes, so a reassigned parameter or
+        value, an array or list edited in place, a new shape and ``-0.0``
+        each count as a change; and the group count, which the evaluation is
+        checked against.
+
+        None while any parameter is not a Constant: even one that declares no
+        keys may read outside state, so it is called every time.  A subclass
+        of Constant counts as one, so it must not vary.  None too for a value
+        that does not convert, so the error comes from evaluating it.
         """
         parameters = self._parameters
         if not all(isinstance(parameter, Constant) for parameter in parameters):
             return None
-        return (self.groups,) + tuple(
-            parameter.value.tobytes()
-            if isinstance(parameter.value, np.ndarray)
-            else parameter.value
-            for parameter in parameters
-        )
+        try:
+            return (self.groups,) + tuple(
+                _fingerprint(parameter.value) for parameter in parameters
+            )
+        except (TypeError, ValueError):
+            return None
 
     def evaluate(self, ctx: Mapping[str, Any]) -> "_Evaluated":
         """Evaluate every parameter against *ctx*.
 
         When every parameter is a
         :class:`~dt_tools.components.parameters.Constant`, the set built the
-        first time is returned again until one of their values changes.  The
-        arrays in a set are read-only, so no caller can corrupt one for the
-        next.
+        first time is returned again until one of their values changes.  A
+        subclass of Constant counts as one, so it must return the same value
+        every time.  The arrays in a set are read-only, so no caller can
+        corrupt one for the next.
 
         Args:
             ctx: The model state.
