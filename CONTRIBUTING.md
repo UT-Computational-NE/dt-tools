@@ -181,6 +181,29 @@ a dollar figure. It found 78 during review 2 of #131, all from `quantity=`
 and `note=` strings in `tests/test_verification.py` and its sibling test
 files. Now it finds none.
 
+## 9. Reused work is keyed on all it reads, bit for bit
+
+When a result is stored and handed back in place of being computed again,
+its key holds every input the computation reads, each compared by its bits
+and its shape. No caller can change the stored result, and neither can a
+copy or a pickle of its owner.
+
+**Why:** a key that misses a change hands back a stale result with no error,
+and so does a stored result that a caller changed. A test that repeats the
+same input passes either way. The reviews of #140 found four: three values
+that compared equal to the stored ones but computed differently, and a
+copied set whose arrays came back writable.
+
+**Example:** `KineticsParameters._constant_key` in
+`dt_tools/components/kinetics.py` fingerprints each `Constant`'s value by
+its float bits and shape. Compared with `==`, `-0.0` matched `0.0`, and a
+list edited in place matched itself. Compared by `tobytes()` alone, an
+array reshaped to (2, 3) matched the stored (6,) one. The stored arrays are
+read-only, and `__getstate__` leaves the stored set out of a copy, because
+a `deepcopy` brought its arrays back writable. `test_a_negative_zero_is_seen`,
+`test_a_new_shape_is_seen` and `test_a_copy_freezes_its_own_set` each fail
+when their part is undone.
+
 ## Changelog
 
 A PR that changes user-visible behavior adds a line under `[Unreleased]` in
