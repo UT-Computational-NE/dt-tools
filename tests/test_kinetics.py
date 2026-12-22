@@ -10,7 +10,9 @@ The state contract it shares with InversePointKinetics is tested for both
 classes in ``test_inverse_kinetics.TestSharedState``.
 """
 
+import copy
 import math
+import pickle
 import re
 
 import numpy as np
@@ -501,8 +503,11 @@ class TestConstantParametersAreReused:
         with pytest.raises(TypeError, match=match):
             params.beta_eff = value
 
-    def test_a_value_that_does_not_convert_fails_as_before(self) -> None:
-        """With the error evaluating it gives, not one from the key."""
+    def test_a_value_that_does_not_convert_raises_the_evaluation_error(
+        self,
+    ) -> None:
+        """Evaluating beta_eff raises it, not numpy's conversion for the
+        key."""
         params = parameters()
         params.evaluate({})
         params.beta_eff.value = [1.0, [2.0]]
@@ -540,8 +545,7 @@ class TestConstantParametersAreReused:
         assert math.copysign(1.0, params.evaluate({}).source) == -1.0
 
     def test_a_new_shape_is_seen(self) -> None:
-        """The same bytes in a new shape evaluate as master did, to the new
-        shape."""
+        """The same bytes in a new shape evaluate to the new shape."""
         params = parameters()
         params.evaluate({})
         params.fractions.value = params.fractions.value.reshape(2, 3)
@@ -575,6 +579,20 @@ class TestConstantParametersAreReused:
         from: the shipped set's decay constants reach the Constant as is."""
         parameters().evaluate({})
         assert U235_THERMAL_6GROUP.decay_constants.flags.writeable
+
+    @pytest.mark.parametrize(
+        "clone",
+        [copy.deepcopy, lambda params: pickle.loads(pickle.dumps(params))],
+        ids=["deepcopy", "pickle"],
+    )
+    def test_a_copy_freezes_its_own_set(self, clone) -> None:
+        """A copy leaves the stored set behind, whose arrays a copy would
+        bring back writable, and builds its own read-only one."""
+        params = parameters()
+        params.evaluate({})
+        copied = clone(params).evaluate({})
+        with pytest.raises(ValueError, match="read-only"):
+            copied.decay_constants[0] = 99.0
 
     def test_nothing_reused_is_checkpointed(self) -> None:
         """Checkpoints rebuild the parameters from their arguments."""

@@ -317,13 +317,15 @@ U235_FAST_6GROUP = DelayedNeutronData(
 
 
 def _fingerprint(value: Any) -> Any:
-    """*value*'s float bits and shape, equal only for an equal value.
+    """*value*'s float bits and shape, equal for values that convert to the
+    same floats.
 
     A plain float, the usual scalar, takes the fast path through its hex,
     which keeps ``-0.0`` apart from ``0.0`` as ``==`` would not.
 
     Raises:
-        TypeError, ValueError: If *value* does not convert to floats.
+        TypeError, ValueError, OverflowError: If *value* does not convert
+            to floats.
     """
     if isinstance(value, float):
         return value.hex()
@@ -364,7 +366,9 @@ class KineticsParameters(Checkpointable):
         decay_constants: Override for the per-group decay constants, 1/s.
 
     The five parameters can be reassigned later, in any form the
-    constructor takes: ``params.beta_eff = 0.0072``.
+    constructor takes: ``params.beta_eff = 0.0072``.  A checkpoint rebuilds
+    the parameters from the constructor's arguments, so it does not keep a
+    reassignment.
 
     Raises:
         TypeError: If a parameter is not a number, sequence, callable or
@@ -402,6 +406,16 @@ class KineticsParameters(Checkpointable):
         self.decay_constants = decay_constants
         # The last all-Constant evaluation, and what it was built from.
         self._reused: tuple[tuple, _Evaluated] | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        """What a copy or a pickle takes: everything but the stored set.
+
+        Copied, its arrays would come back writable, so a copy builds and
+        freezes its own.
+        """
+        state = self.__dict__.copy()
+        state["_reused"] = None
+        return state
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Set an attribute, making any of the five parameters a Parameter.
@@ -449,8 +463,9 @@ class KineticsParameters(Checkpointable):
 
         None while any parameter is not a Constant: even one that declares no
         keys may read outside state, so it is called every time.  A subclass
-        of Constant counts as one, so it must not vary.  None too for a value
-        that does not convert, so the error comes from evaluating it.
+        of Constant counts as one, so it must neither vary nor read the
+        context.  None too for a value that does not convert, so the error
+        comes from evaluating it.
         """
         parameters = self._parameters
         if not all(isinstance(parameter, Constant) for parameter in parameters):
@@ -459,7 +474,7 @@ class KineticsParameters(Checkpointable):
             return (self.groups,) + tuple(
                 _fingerprint(parameter.value) for parameter in parameters
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
 
     def evaluate(self, ctx: Mapping[str, Any]) -> "_Evaluated":
@@ -469,8 +484,8 @@ class KineticsParameters(Checkpointable):
         :class:`~dt_tools.components.parameters.Constant`, the set built the
         first time is returned again until one of their values changes.  A
         subclass of Constant counts as one, so it must return the same value
-        every time.  The arrays in a set are read-only, so no caller can
-        corrupt one for the next.
+        every time and read nothing from the context.  The arrays in a set
+        are read-only, so no caller can corrupt one for the next.
 
         Args:
             ctx: The model state.
@@ -485,10 +500,13 @@ class KineticsParameters(Checkpointable):
             ValueError: If a value is unphysical or the wrong width.
         """
         # Only an all-Constant evaluation is stored, under a key that is
-        # never None, so a None key cannot match.
-        key = self._constant_key()
-        if self._reused is not None and self._reused[0] == key:
-            return self._reused[1]
+        # never None, so a None key cannot match.  With nothing stored there
+        # is nothing to match, and the key waits until the set is built, so
+        # an evaluation that raises does not pay for it.
+        stored = self._reused
+        key = None if stored is None else self._constant_key()
+        if stored is not None and stored[0] == key:
+            return stored[1]
 
         # Membership rather than set(ctx): a Context is mapping-shaped but
         # this must also accept a plain dict and the read-only view handed
@@ -546,6 +564,8 @@ class KineticsParameters(Checkpointable):
             fractions=fractions,
             decay_constants=decay_constants,
         )
+        if stored is None:
+            key = self._constant_key()
         if key is not None:
             self._reused = (key, evaluated)
         return evaluated
