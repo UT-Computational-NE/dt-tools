@@ -1318,10 +1318,10 @@ class InversePointKinetics(_PointKineticsState):
         """``e^x``, ``φ₁(x)`` and ``φ₂(x)`` at ``x = -λ dt``.
 
         Reused while *dt* and the decay constants are bit-equal to the last
-        step's, as they are for evenly spaced data: ``φ₂``'s series is most
-        of a step's cost.
+        step's, in shape as well, as they are for evenly spaced data:
+        ``φ₂``'s series is most of a step's cost.
         """
-        key = (dt, decay_constants.tobytes())
+        key = (dt.hex(), decay_constants.shape, decay_constants.tobytes())
         if self._exponentials is None or self._exponentials[0] != key:
             x = -decay_constants * dt
             self._exponentials = (key, (np.exp(x), _phi1(x), _phi2(x)))

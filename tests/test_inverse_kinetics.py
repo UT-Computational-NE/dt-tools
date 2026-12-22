@@ -737,6 +737,25 @@ class TestReuse:
         assert np.array_equal(ctx["precursors"], expected[1])
         assert np.array_equal(component.state, expected[2])
 
+    def test_decay_constants_in_a_new_shape_are_computed_again(
+        self, monkeypatch
+    ) -> None:
+        """The same bytes in a new shape are new decay constants."""
+        decay = Function(
+            lambda ctx: U235_THERMAL_6GROUP.decay_constants.reshape(
+                ctx["shape"]
+            ),
+            {"shape"},
+        )
+        calls = count_phi2(monkeypatch)
+        component = InversePointKinetics(
+            parameters(decay_constants=decay)
+        ).initialize(50.0, {"shape": (6,)})
+        component.execute({"dt": 1.0, "power": 50.4, "shape": (6,)})
+        with pytest.raises(ValueError):
+            component.execute({"dt": 1.0, "power": 50.4, "shape": (2, 3)})
+        assert len(calls) == 2
+
     @pytest.mark.parametrize("mode", MODES)
     def test_every_step_matches_a_fresh_component(self, mode) -> None:
         """Bit for bit, the reactivity, published precursors and committed
