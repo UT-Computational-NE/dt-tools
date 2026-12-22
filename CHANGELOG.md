@@ -21,7 +21,7 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 ### Changed
 
 - `InversePointKinetics` with `between_samples="linear_power"` runs about
-  4.6 times as fast on evenly spaced data, and every result is the same to
+  4 times as fast on evenly spaced data, and every result is the same to
   the bit. `KineticsParameters` evaluates parameters that are all `Constant`
   once, which speeds up `PointKinetics` too, and the arrays it returns are
   read-only.
