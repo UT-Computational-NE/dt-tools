@@ -15,9 +15,16 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 - A DOI. Each release is archived on Zenodo, under the concept DOI
   `10.5281/zenodo.25498126`, which `CITATION.cff` and a README badge now give.
+- A `KineticsParameters` parameter can be reassigned in any form its
+  constructor takes, such as `params.beta_eff = 0.0072`.
 
 ### Changed
 
+- `InversePointKinetics` with `between_samples="linear_power"` runs about
+  4 times as fast on evenly spaced data, and every result is the same to
+  the bit. `KineticsParameters` evaluates parameters that are all `Constant`
+  once, which speeds up `PointKinetics` too, and the arrays it returns are
+  read-only.
 - `CITATION.cff`'s message asks to cite dt-tools by its DOI.
 - Nicholas Patrick Luciano is named in full as author and maintainer, and
   `CITATION.cff` gives his ORCID.
