@@ -1095,7 +1095,7 @@ class Twin:  # pylint: disable=too-many-instance-attributes
         return resolver.resolve(self.components)
 
     def state_dict(self) -> dict[str, Any]:
-        """Everything that has moved since the twin was built, copied.
+        """The twin's state: everything it evolves as it steps, copied.
 
         Each component's state under its name, each filter's in order, and
         the schedule's model time, rates and held values.  Restoring it into

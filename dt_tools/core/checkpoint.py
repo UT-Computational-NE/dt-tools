@@ -55,7 +55,10 @@ class Checkpointable:
             Empty for an object that never changes.
         configuration_attrs: Constructor parameters a person may edit after
             construction, each held in the attribute of the same name.  The
-            constructor call is written with them as they are now.  Only a
+            constructor call is written with them as they are now.  It may
+            also name an argument the constructor normalizes, so that the
+            normalized form is written, as ``Function`` does for the keys it
+            reads, which may be given as a one-pass iterator.  Only a
             class that shares the constructor of the class declaring them
             uses them: a subclass with its own constructor is rebuilt from
             its own arguments unless it declares its own.
@@ -100,7 +103,7 @@ class Checkpointable:
         return bound.args, bound.kwargs
 
     def state_dict(self) -> dict[str, Any]:
-        """What has changed since construction, copied.
+        """The state: what the object evolves as the twin steps, copied.
 
         Returns:
             One entry per :attr:`state_attrs`, under its public name.

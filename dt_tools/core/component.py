@@ -144,7 +144,7 @@ class Component(Checkpointable, ABC):
         return None
 
     def state_dict(self) -> dict[str, Any]:
-        """What has changed since construction, copied.
+        """The state: what the component evolves as the twin steps, copied.
 
         Warns if the component advances itself in ``finalize_step`` but
         declares nothing to save: a restart would then begin it from the

@@ -546,38 +546,174 @@ def edit_in_place(attribute, index, value):
     return lambda obj: getattr(obj, attribute).__setitem__(index, value)
 
 
+def interpolated_table():
+    """An interpolated parameter to edit."""
+    return parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0])
+
+
+def polynomial_fit():
+    """A polynomial parameter to edit."""
+    return parameters.Polynomial("z", [0.0, 1.0])
+
+
+def conductivity_table():
+    """A tabulated thermal property to edit."""
+    return properties.Tabulated([300.0, 600.0], [1.0, 2.0])
+
+
+#: Each declared attribute reassigned, and each array attribute edited in
+#: place, with the class that is built and edited.
 EDITS = [
-    (lambda: parameters.Constant(0.007), "value", assign("value", 0.0072)),
-    (lambda: parameters.Constant([1.0, 2.0]), "value",
-     edit_in_place("value", 0, 9.0)),
-    (lambda: parameters.Constant(np.array([1, 2])), "value",
-     edit_in_place("value", 0, 9.0)),
-    (lambda: parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0]), "key",
-     assign("key", "w")),
-    (lambda: parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0]), "points",
-     assign("points", np.array([0.0, 2.0]))),
-    (lambda: parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0]), "values",
-     edit_in_place("values", 1, 5.0)),
-    (lambda: parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0]), "strict",
-     assign("strict", True)),
-    (lambda: parameters.Polynomial("z", [0.0, 1.0]), "key", assign("key", "w")),
-    (lambda: parameters.Polynomial("z", [0.0, 1.0]), "coefficients",
-     edit_in_place("coefficients", 1, 2.0)),
-    (lambda: parameters.Polynomial("z", [0.0, 1.0]), "span",
-     assign("span", (0.0, 10.0))),
-    (lambda: parameters.FromKey("z"), "key", assign("key", "w")),
-    (lambda: parameters.FromKey("z"), "scale", assign("scale", 3.0)),
-    (lambda: parameters.Function(delayed_fraction), "func",
-     assign("func", source_strength)),
-    (lambda: properties.Polynomial([1.0, 2.0]), "coefficients",
-     edit_in_place("coefficients", 0, 3.0)),
-    (lambda: properties.Tabulated([300.0, 600.0], [1.0, 2.0]), "temperatures",
-     assign("temperatures", np.array([300.0, 900.0]))),
-    (lambda: properties.Tabulated([300.0, 600.0], [1.0, 2.0]), "values",
-     edit_in_place("values", 1, 4.0)),
-    (lambda: properties.Function(np.sqrt), "func",
-     assign("func", doubled_conductivity)),
-    (lambda: xs.Constant(0.5), "value", assign("value", 0.7)),
+    pytest.param(
+        lambda: parameters.Constant(0.007),
+        "value",
+        assign("value", 0.0072),
+        id="parameters.Constant.value-reassigned",
+    ),
+    pytest.param(
+        lambda: parameters.Constant([1.0, 2.0]),
+        "value",
+        edit_in_place("value", 0, 9.0),
+        id="parameters.Constant.value-list-in-place",
+    ),
+    pytest.param(
+        lambda: parameters.Constant(np.array([1, 2])),
+        "value",
+        edit_in_place("value", 0, 9.0),
+        id="parameters.Constant.value-int-array-in-place",
+    ),
+    pytest.param(
+        lambda: parameters.Constant(np.array([1.0, 2.0])),
+        "value",
+        edit_in_place("value", 0, 9.0),
+        id="parameters.Constant.value-float-array-in-place",
+    ),
+    pytest.param(
+        interpolated_table,
+        "key",
+        assign("key", "w"),
+        id="parameters.Interpolated.key-reassigned",
+    ),
+    pytest.param(
+        interpolated_table,
+        "points",
+        assign("points", np.array([0.0, 2.0])),
+        id="parameters.Interpolated.points-reassigned",
+    ),
+    pytest.param(
+        interpolated_table,
+        "points",
+        edit_in_place("points", 1, 2.0),
+        id="parameters.Interpolated.points-in-place",
+    ),
+    pytest.param(
+        interpolated_table,
+        "values",
+        assign("values", np.array([0.0, 5.0])),
+        id="parameters.Interpolated.values-reassigned",
+    ),
+    pytest.param(
+        interpolated_table,
+        "values",
+        edit_in_place("values", 1, 5.0),
+        id="parameters.Interpolated.values-in-place",
+    ),
+    pytest.param(
+        interpolated_table,
+        "strict",
+        assign("strict", True),
+        id="parameters.Interpolated.strict-reassigned",
+    ),
+    pytest.param(
+        polynomial_fit,
+        "key",
+        assign("key", "w"),
+        id="parameters.Polynomial.key-reassigned",
+    ),
+    pytest.param(
+        polynomial_fit,
+        "coefficients",
+        assign("coefficients", np.array([1.0, 2.0])),
+        id="parameters.Polynomial.coefficients-reassigned",
+    ),
+    pytest.param(
+        polynomial_fit,
+        "coefficients",
+        edit_in_place("coefficients", 1, 2.0),
+        id="parameters.Polynomial.coefficients-in-place",
+    ),
+    pytest.param(
+        polynomial_fit,
+        "span",
+        assign("span", (0.0, 10.0)),
+        id="parameters.Polynomial.span-reassigned",
+    ),
+    pytest.param(
+        lambda: parameters.FromKey("z"),
+        "key",
+        assign("key", "w"),
+        id="parameters.FromKey.key-reassigned",
+    ),
+    pytest.param(
+        lambda: parameters.FromKey("z"),
+        "scale",
+        assign("scale", 3.0),
+        id="parameters.FromKey.scale-reassigned",
+    ),
+    pytest.param(
+        lambda: parameters.Function(delayed_fraction),
+        "func",
+        assign("func", source_strength),
+        id="parameters.Function.func-reassigned",
+    ),
+    pytest.param(
+        lambda: properties.Polynomial([1.0, 2.0]),
+        "coefficients",
+        assign("coefficients", np.array([3.0, 2.0])),
+        id="properties.Polynomial.coefficients-reassigned",
+    ),
+    pytest.param(
+        lambda: properties.Polynomial([1.0, 2.0]),
+        "coefficients",
+        edit_in_place("coefficients", 0, 3.0),
+        id="properties.Polynomial.coefficients-in-place",
+    ),
+    pytest.param(
+        conductivity_table,
+        "temperatures",
+        assign("temperatures", np.array([300.0, 900.0])),
+        id="properties.Tabulated.temperatures-reassigned",
+    ),
+    pytest.param(
+        conductivity_table,
+        "temperatures",
+        edit_in_place("temperatures", 1, 900.0),
+        id="properties.Tabulated.temperatures-in-place",
+    ),
+    pytest.param(
+        conductivity_table,
+        "values",
+        assign("values", np.array([1.0, 4.0])),
+        id="properties.Tabulated.values-reassigned",
+    ),
+    pytest.param(
+        conductivity_table,
+        "values",
+        edit_in_place("values", 1, 4.0),
+        id="properties.Tabulated.values-in-place",
+    ),
+    pytest.param(
+        lambda: properties.Function(np.sqrt),
+        "func",
+        assign("func", doubled_conductivity),
+        id="properties.Function.func-reassigned",
+    ),
+    pytest.param(
+        lambda: xs.Constant(0.5),
+        "value",
+        assign("value", 0.7),
+        id="xs.Constant.value-reassigned",
+    ),
 ]
 
 
@@ -601,8 +737,16 @@ class Doubled(Gain):
         super().__init__(key, 2 * gain)
 
 
-class Labelled(Gain):
+class Labeled(Gain):
     """A subclass that keeps its parent's constructor."""
+
+
+class HalvedConstant(parameters.Constant):
+    """A user's Constant whose constructor gives value a meaning of its
+    own."""
+
+    def __init__(self, value):
+        super().__init__(value / 2.0)
 
 
 class Offset(Gain):
@@ -630,11 +774,20 @@ class TestConfiguration:
         assert doubled.checkpoint_args() == (("x", 1.5), {})
         assert type(doubled)(*doubled.checkpoint_args()[0]).gain == 3.0
 
+    def test_a_constant_with_its_own_constructor_is_rebuilt_from_it(
+        self, tmp_path
+    ):
+        """Through the file, from its own argument, not its edited value."""
+        halved = HalvedConstant(4.0)
+        halved.value = 7.0
+        back = round_trip(halved, tmp_path)
+        assert (type(back), back.value) == (HalvedConstant, 2.0)
+
     def test_a_subclass_with_its_parents_constructor_keeps_an_edit(self):
         """The parent's names mean the same in it."""
-        labelled = Labelled("x", 2)
-        labelled.gain = 3.0
-        assert labelled.checkpoint_args() == (("x", 3.0), {"offset": 0.0})
+        labeled = Labeled("x", 2)
+        labeled.gain = 3.0
+        assert labeled.checkpoint_args() == (("x", 3.0), {"offset": 0.0})
 
     def test_a_subclass_may_declare_its_own_configuration(self):
         """Which is written in place of its parent's."""
@@ -648,12 +801,7 @@ class TestConfiguration:
         gain.label = "second"
         assert gain.checkpoint_args()[1]["label"] == "first"
 
-    @pytest.mark.parametrize(
-        "make, attribute, edit", EDITS,
-        ids=[f"{make().__class__.__module__.rsplit('.', 1)[-1]}."
-             f"{make().__class__.__name__}.{attribute}-{index}"
-             for index, (make, attribute, _) in enumerate(EDITS)],
-    )
+    @pytest.mark.parametrize("make, attribute, edit", EDITS)
     def test_an_edit_is_restored(self, tmp_path, make, attribute, edit):
         """Through the file, as the live object holds it, and as its own
         class."""

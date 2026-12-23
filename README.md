@@ -641,9 +641,9 @@ twin = load_checkpoint("restart.h5")       # steps on exactly as the original
 /state/schedule/clock
 ```
 
-A component records its constructor arguments without doing anything. What
-changes after construction it lists in `state_attrs`, or saves through
-`state_dict` / `load_state_dict` when its state lives in children:
+A component records its constructor arguments without doing anything. It
+lists its state, what it evolves as the twin steps, in `state_attrs`, or saves
+it through `state_dict` / `load_state_dict` when it lives in children:
 
 ```python
 class Xenon(Component):
