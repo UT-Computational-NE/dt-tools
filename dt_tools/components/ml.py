@@ -313,7 +313,9 @@ class PredictionParameter(Parameter):
     The strategy predicts again only when an input changes: its type,
     dtype, shape or bytes, so an array edited in place counts.  A component
     evaluates its parameters on every sweep of every step, and inputs such
-    as rod positions or burnup change rarely.
+    as rod positions or burnup change rarely.  An input numpy cannot make
+    a plain array of, such as a ragged list or an object, is predicted
+    every time.
 
     A size-1 prediction is returned as a float.
 
@@ -361,9 +363,9 @@ class PredictionParameter(Parameter):
     def _evaluate(self, ctx: Mapping[str, Any]) -> Any:
         """Predict at *ctx*, unless its inputs are the last ones seen.
 
-        The stored prediction is a copy, and so is each one handed back, so
-        neither a caller nor a predictor that reuses its own array can
-        change it.
+        The stored prediction is a copy, and each hit hands back a copy of
+        it, so neither a caller nor a predictor that reuses its own array
+        can change it.
 
         Raises:
             KeyError: If the strategy returns nothing for :attr:`feature`.

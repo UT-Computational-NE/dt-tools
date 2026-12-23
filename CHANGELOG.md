@@ -36,8 +36,11 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - `PredictionParameter` predicts again when an input array in the context
   is edited in place, where it handed back the last prediction. An input
   that changes only its sign of zero, shape, dtype or type counts as a
-  change too. Each caller gets its own copy of a stored profile, so editing
-  one no longer changes what the next evaluation returns.
+  change too. Each caller gets its own copy of a stored prediction, so
+  editing one no longer changes what the next evaluation returns.
+- `PointKinetics` solves the step again when the fractions or the decay
+  constants keep their values but take a new shape, where it reused the
+  last step.
 
 ## [0.2.1] - 2026-12-21
 
