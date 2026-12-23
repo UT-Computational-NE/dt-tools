@@ -60,6 +60,7 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from operator import attrgetter
 from typing import Any, Literal, Self, get_args
 
@@ -593,30 +594,19 @@ class KineticsParameters(Checkpointable):
         )
 
 
+@dataclass(frozen=True, slots=True, eq=False)
 class _Evaluated:
-    """One evaluation of the parameters, and the matrices built from it."""
+    """One evaluation of the parameters, and the matrices built from it.
 
-    __slots__ = (
-        "beta_eff",
-        "decay_constants",
-        "fractions",
-        "generation_time",
-        "source",
-    )
+    Frozen, because a reused set is handed to every caller: a field rebound
+    or deleted would reach the next one, past the checks.
+    """
 
-    def __init__(
-        self,
-        beta_eff: float,
-        generation_time: float,
-        source: float,
-        fractions: np.ndarray,
-        decay_constants: np.ndarray,
-    ) -> None:
-        self.beta_eff = beta_eff
-        self.generation_time = generation_time
-        self.source = source
-        self.fractions = fractions
-        self.decay_constants = decay_constants
+    beta_eff: float
+    generation_time: float
+    source: float
+    fractions: np.ndarray
+    decay_constants: np.ndarray
 
     @property
     def groups(self) -> int:

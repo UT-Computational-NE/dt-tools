@@ -574,6 +574,25 @@ class TestConstantParametersAreReused:
         with pytest.raises(ValueError, match="read-only"):
             values[0] = 1.0
 
+    @pytest.mark.parametrize(
+        "field",
+        ["beta_eff", "generation_time", "source", "fractions", "decay_constants"],
+    )
+    @pytest.mark.parametrize(
+        "change",
+        [lambda evaluated, field: setattr(evaluated, field, 0.5), delattr],
+        ids=["rebound", "deleted"],
+    )
+    def test_the_reused_set_cannot_be_changed(self, field, change) -> None:
+        """Nor can its fields be rebound or deleted, which would skip the
+        checks for the next caller."""
+        params = parameters()
+        evaluated = params.evaluate({})
+        before = getattr(evaluated, field)
+        with pytest.raises(AttributeError):
+            change(evaluated, field)
+        assert getattr(params.evaluate({}), field) is before
+
     def test_the_callers_arrays_stay_writable(self) -> None:
         """Only the evaluated copies are frozen, not the data they came
         from: the shipped set's decay constants reach the Constant as is."""

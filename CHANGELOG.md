@@ -50,6 +50,10 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - `FuelTemperature` solves again when the pin's `coolant_temperature` is
   changed between two sweeps of a step, where it handed back the last
   solve.
+- The set `KineticsParameters.evaluate` returns can't have a field rebound
+  or deleted. With `Constant` parameters every caller gets the same set,
+  so `evaluated.beta_eff = 0.5` changed what every later evaluation
+  returned, past the `> 0` check.
 
 ## [0.2.1] - 2026-12-21
 
