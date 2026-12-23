@@ -30,6 +30,7 @@ from dt_tools.components import (
     U235_FAST_6GROUP,
     U235_THERMAL_6GROUP,
     ChainBatemanComponent,
+    Constant,
     ControlSearch,
     FuelTemperature,
     Function,
@@ -361,7 +362,7 @@ class TestSharing:
         assert knobs[1] == pytest.approx(0.5)
 
 
-def generation_time(ctx):
+def cooling_generation_time(ctx):
     """A generation time that falls as the fuel heats, s."""
     return 4.6e-5 * (1.0 - 2.0e-5 * (ctx["fuel_temp"] - 293.15))
 
@@ -374,6 +375,18 @@ def delayed_fraction(_ctx):
 def source_strength(_ctx):
     """A constant neutron source, as a module-level function."""
     return 1.0e3
+
+
+class OwnConstant(Constant):
+    """A user's Constant, which a rebuild must not turn into a plain one."""
+
+
+class ScaledParameters(KineticsParameters):
+    """A user's subclass, with an argument of its own."""
+
+    def __init__(self, data, *, scale, **kwargs):
+        super().__init__(data, **kwargs)
+        self.scale = scale
 
 
 def kinetics_twin(**kwargs) -> Twin:
@@ -432,12 +445,35 @@ class TestReassignedKineticsParameters:
         np.testing.assert_array_equal(
             params.data.decay_constants, U235_FAST_6GROUP.decay_constants
         )
+        live = twin.components[0].parameters.evaluate({})
+        for field in ("fractions", "decay_constants"):
+            np.testing.assert_array_equal(
+                getattr(params.evaluate({}), field), getattr(live, field),
+                err_msg=field,
+            )
+
+    @pytest.mark.parametrize("field", ["fractions", "decay_constants"])
+    def test_the_datas_values_stay_the_datas(self, tmp_path, field):
+        """A parameter left to the data reads the data's own array, after a
+        restore as before it."""
+        params = reloaded_parameters(kinetics_twin(), tmp_path / "c.h5")
+        assert getattr(params, field).value is getattr(params.data, field)
+
+    def test_a_constant_subclass_on_the_datas_values_keeps_its_class(
+        self, tmp_path
+    ):
+        """Only a plain Constant is left to the data."""
+        twin = kinetics_twin(
+            fractions=OwnConstant(U235_THERMAL_6GROUP.fractions)
+        )
+        params = reloaded_parameters(twin, tmp_path / "c.h5")
+        assert isinstance(params.fractions, OwnConstant)
 
     def test_parameters_never_reassigned_restore_as_built(self, tmp_path):
         """Each one evaluates as it did, and still reads what it read."""
         twin = kinetics_twin(
             beta_eff=delayed_fraction,
-            generation_time=Function(generation_time, depends_on={"fuel_temp"}),
+            generation_time=Function(cooling_generation_time, depends_on={"fuel_temp"}),
         )
         params = reloaded_parameters(twin, tmp_path / "c.h5")
         ctx = {"fuel_temp": 600.0}
@@ -456,6 +492,27 @@ class TestReassignedKineticsParameters:
         twin.components[0].parameters.source = source_strength
         params = reloaded_parameters(twin, tmp_path / "c.h5")
         assert params.source.func is source_strength
+
+    def test_a_subclass_keeps_its_own_arguments(self, tmp_path):
+        """Only the data and the five parameters are taken as they are now."""
+        params = ScaledParameters(
+            U235_THERMAL_6GROUP, scale=2.0, beta_eff=0.007,
+            generation_time=4.6e-5,
+        )
+        params.beta_eff = 0.0072
+        kinetics = PointKinetics(params).initialise(P0)
+        back = reloaded_parameters(Twin().add(kinetics), tmp_path / "c.h5")
+        assert (back.scale, back.evaluate({}).beta_eff) == (2.0, 0.0072)
+
+    def test_data_given_by_keyword_is_kept(self, tmp_path):
+        """And given once, however it was first given."""
+        params = KineticsParameters(
+            data=U235_THERMAL_6GROUP, beta_eff=0.007, generation_time=4.6e-5
+        )
+        params.data = U235_FAST_6GROUP
+        kinetics = PointKinetics(params).initialise(P0)
+        back = reloaded_parameters(Twin().add(kinetics), tmp_path / "c.h5")
+        assert back.data.name == U235_FAST_6GROUP.name
 
     def test_a_reassigned_lambda_is_refused(self, tmp_path):
         """As it is when given to the constructor, naming the parameter."""

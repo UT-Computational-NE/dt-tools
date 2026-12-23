@@ -367,7 +367,7 @@ class KineticsParameters(Checkpointable):
 
     The five parameters can be reassigned later, in any form the
     constructor takes: ``params.beta_eff = 0.0072``.  A checkpoint keeps
-    the reassignment.
+    the reassignment, and a reassigned ``data``.
 
     Raises:
         TypeError: If a parameter is not a number, sequence, callable or
@@ -421,9 +421,22 @@ class KineticsParameters(Checkpointable):
 
         Not from the constructor's arguments, which a reassignment leaves
         behind.  Each parameter is already a Parameter, so it is stored as
-        one: a callable wrapped in a Function is stored as that Function.
+        one: a callable wrapped in a Function is stored as that Function.  A
+        subclass's own arguments are kept as they were given.
+
+        A plain Constant on the data's own array is stored as None, so the
+        rebuilt one reads the rebuilt data's array as this one does.
         """
-        return (self.data,), dict(zip(self._PARAMETER_NAMES, self._parameters))
+        args, kwargs = super().checkpoint_args()
+        kwargs = {key: value for key, value in kwargs.items() if key != "data"}
+        kwargs.update(zip(self._PARAMETER_NAMES, self._parameters))
+        for name in self._FROM_DATA:
+            parameter = kwargs[name]
+            if type(parameter) is Constant and (  # pylint: disable=unidiomatic-typecheck
+                parameter.value is getattr(self.data, name)
+            ):
+                kwargs[name] = None
+        return (self.data, *args[1:]), kwargs
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Set an attribute, making any of the five parameters a Parameter.
