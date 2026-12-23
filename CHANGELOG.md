@@ -33,14 +33,23 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ### Fixed
 
+- A checkpoint of `KineticsParameters` keeps a reassigned parameter or
+  `data`. It rebuilt them from the constructor's first arguments, as it
+  still does for a subclass.
 - `PredictionParameter` predicts again when an input array in the context
   is edited in place, where it handed back the last prediction. An input
-  that changes only its sign of zero, shape, dtype or type counts as a
-  change too. Each caller gets its own copy of a stored prediction, so
-  editing one no longer changes what the next evaluation returns.
-- `PointKinetics` solves the step again when the fractions or the decay
-  constants keep their values but take a new shape, where it reused the
-  last step.
+  that changes only its sign of zero, its dtype or its type counts as a
+  change too, and an input numpy can't make a plain array of, such as a
+  dict or `None`, is predicted every time. Each evaluation hands back its
+  own copy of the prediction, so editing one no longer changes what the
+  next evaluation returns.
+- `PointKinetics` no longer hands back the last step when the fractions or
+  the decay constants keep their values but take a new shape. It solves the
+  step again, so a set reshaped to 2-D now raises the step's own
+  broadcast `ValueError`.
+- `FuelTemperature` solves again when the pin's `coolant_temperature` is
+  changed between two sweeps of a step, where it handed back the last
+  solve.
 
 ## [0.2.1] - 2026-12-21
 

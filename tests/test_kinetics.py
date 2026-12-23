@@ -595,7 +595,8 @@ class TestConstantParametersAreReused:
             copied.decay_constants[0] = 99.0
 
     def test_nothing_reused_is_checkpointed(self) -> None:
-        """Checkpoints rebuild the parameters from their arguments."""
+        """Checkpoints rebuild the parameters themselves, not what they
+        last evaluated to."""
         params = parameters()
         params.evaluate({})
         assert params.state_dict() == {}
