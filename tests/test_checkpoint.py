@@ -30,8 +30,8 @@ from dt_tools.components import (
     U235_FAST_6GROUP,
     U235_THERMAL_6GROUP,
     ChainBatemanComponent,
-    Constant,
     ControlSearch,
+    DelayedNeutronData,
     FuelTemperature,
     Function,
     KineticsParameters,
@@ -377,15 +377,13 @@ def source_strength(_ctx):
     return 1.0e3
 
 
-class OwnConstant(Constant):
-    """A user's Constant, which a rebuild must not turn into a plain one."""
-
-
 class ScaledParameters(KineticsParameters):
-    """A user's subclass, with an argument of its own."""
+    """A user's subclass, whose constructor takes arguments of its own."""
 
-    def __init__(self, data, *, scale, **kwargs):
-        super().__init__(data, **kwargs)
+    def __init__(self, data, beta, generation_time, *, scale):
+        super().__init__(
+            data, beta_eff=beta * scale, generation_time=generation_time
+        )
         self.scale = scale
 
 
@@ -453,38 +451,22 @@ class TestReassignedKineticsParameters:
             )
 
     @pytest.mark.parametrize("field", ["fractions", "decay_constants"])
-    def test_the_datas_values_stay_the_datas(self, tmp_path, field):
-        """A parameter left to the data reads the data's own array, after a
-        restore as before it."""
-        params = reloaded_parameters(kinetics_twin(), tmp_path / "c.h5")
-        assert getattr(params, field).value is getattr(params.data, field)
-
-    def test_a_constant_subclass_on_the_datas_values_keeps_its_class(
-        self, tmp_path
+    def test_a_parameter_left_to_the_data_keeps_its_values(
+        self, tmp_path, field
     ):
-        """Only a plain Constant is left to the data."""
-        twin = kinetics_twin(
-            fractions=OwnConstant(U235_THERMAL_6GROUP.fractions)
+        """Even when the data's own arrays were reassigned first, which a
+        checkpoint of the data does not keep."""
+        data = DelayedNeutronData(
+            fractions=U235_THERMAL_6GROUP.fractions,
+            decay_constants=U235_THERMAL_6GROUP.decay_constants,
         )
-        params = reloaded_parameters(twin, tmp_path / "c.h5")
-        assert isinstance(params.fractions, OwnConstant)
-
-    def test_parameters_never_reassigned_restore_as_built(self, tmp_path):
-        """Each one evaluates as it did, and still reads what it read."""
-        twin = kinetics_twin(
-            beta_eff=delayed_fraction,
-            generation_time=Function(cooling_generation_time, depends_on={"fuel_temp"}),
+        setattr(data, field, np.full(6, 0.5))
+        params = KineticsParameters(data, beta_eff=0.007, generation_time=4.6e-5)
+        kinetics = PointKinetics(params).initialise(P0)
+        back = reloaded_parameters(Twin().add(kinetics), tmp_path / "c.h5")
+        np.testing.assert_array_equal(
+            getattr(back.evaluate({}), field), getattr(params.evaluate({}), field)
         )
-        params = reloaded_parameters(twin, tmp_path / "c.h5")
-        ctx = {"fuel_temp": 600.0}
-        evaluated = params.evaluate(ctx)
-        built = twin.components[0].parameters.evaluate(ctx)
-        assert params.depends_on == {"fuel_temp"}
-        for field in ("beta_eff", "generation_time", "source", "fractions",
-                      "decay_constants"):
-            np.testing.assert_array_equal(
-                getattr(evaluated, field), getattr(built, field), err_msg=field
-            )
 
     def test_a_reassigned_function_is_stored_by_name(self, tmp_path):
         """A module-level function, given bare, comes back as itself."""
@@ -493,16 +475,14 @@ class TestReassignedKineticsParameters:
         params = reloaded_parameters(twin, tmp_path / "c.h5")
         assert params.source.func is source_strength
 
-    def test_a_subclass_keeps_its_own_arguments(self, tmp_path):
-        """Only the data and the five parameters are taken as they are now."""
-        params = ScaledParameters(
-            U235_THERMAL_6GROUP, scale=2.0, beta_eff=0.007,
-            generation_time=4.6e-5,
-        )
+    def test_a_subclass_is_rebuilt_from_its_own_arguments(self, tmp_path):
+        """As before #141: what its constructor's arguments mean is its
+        own, so a reassignment is its to keep."""
+        params = ScaledParameters(U235_THERMAL_6GROUP, 0.0035, 4.6e-5, scale=2.0)
         params.beta_eff = 0.0072
         kinetics = PointKinetics(params).initialise(P0)
         back = reloaded_parameters(Twin().add(kinetics), tmp_path / "c.h5")
-        assert (back.scale, back.evaluate({}).beta_eff) == (2.0, 0.0072)
+        assert (back.scale, back.evaluate({}).beta_eff) == (2.0, 0.007)
 
     def test_data_given_by_keyword_is_kept(self, tmp_path):
         """And given once, however it was first given."""
