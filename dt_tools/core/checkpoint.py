@@ -59,7 +59,9 @@ class Checkpointable:
             also name an argument the constructor normalizes, so that the
             normalized form is written.  ``Function`` names ``depends_on``
             for this reason: it may be given a one-pass iterator, which is
-            spent by the time a checkpoint is written.  Only a
+            spent by the time a checkpoint is written.  A name that is not
+            one constructor parameter, or that is ``*args`` or ``**kwargs``,
+            is refused when the class is written.  Only a
             class that shares the constructor of the class declaring them
             uses them: a subclass with its own constructor is rebuilt from
             its own arguments unless it declares its own.
@@ -69,7 +71,7 @@ class Checkpointable:
     configuration_attrs: ClassVar[tuple[str, ...]] = ()
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Refuse a configuration name the constructor cannot take by name.
+        """Refuse a configuration name that is not one constructor parameter.
 
         Checked when the class is written: an edit to such a name could not
         be put back into the constructor call, so a checkpoint would drop it.
@@ -81,16 +83,17 @@ class Checkpointable:
         if "configuration_attrs" not in vars(cls):
             return
         parameters = inspect.signature(cls.__init__).parameters
-        by_name = (inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                   inspect.Parameter.KEYWORD_ONLY)
+        # These collect many arguments, so one attribute cannot stand in.
+        collecting = (inspect.Parameter.VAR_POSITIONAL,
+                      inspect.Parameter.VAR_KEYWORD)
         for name in cls.configuration_attrs:
-            if name not in parameters or parameters[name].kind not in by_name:
+            if name not in parameters or parameters[name].kind in collecting:
                 raise TypeError(
                     f"{cls.__name__}.configuration_attrs names {name!r}, which "
-                    "its constructor does not take by name, so an edit to it "
-                    "could not be put back into the call. Name only "
-                    "constructor parameters taken by name, each held in the "
-                    "attribute of the same name."
+                    "is not a single parameter of its constructor, so an edit "
+                    "to it could not be put back into the call. Name only the "
+                    "constructor's own parameters, not *args or **kwargs, "
+                    "each held in the attribute of the same name."
                 )
 
     def __new__(cls, *args: Any, **kwargs: Any) -> "Checkpointable":

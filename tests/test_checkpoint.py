@@ -751,13 +751,27 @@ class TestConfiguration:
     def test_a_name_the_constructor_cannot_take_is_refused(self, init, name):
         """When the class is written, not when a checkpoint drops the edit:
         an edit to it could not be put back into the call."""
-        with pytest.raises(TypeError, match=rf"Misnamed.*'{name}'.*by name"):
+        with pytest.raises(
+            TypeError, match=rf"Misnamed.*'{name}'.*not a single parameter"
+        ):
             type("Misnamed", (Checkpointable,), {
                 "configuration_attrs": (name,), "__init__": init,
             })
 
+    def test_a_positional_only_parameter_keeps_an_edit(self):
+        """Binding puts it back by position, so it is not refused."""
+        class Positional(Checkpointable):
+            configuration_attrs = ("gain",)
+
+            def __init__(self, gain, /):
+                self.gain = gain
+
+        positional = Positional(1.0)
+        positional.gain = 5.0
+        assert positional.checkpoint_args() == ((5.0,), {})
+
     def test_following_the_advice_for_a_misnamed_entry_works(self):
-        """Naming only what the constructor takes by name."""
+        """Naming only the constructor's own parameters."""
         class Named(Checkpointable):
             configuration_attrs = ("gain",)
 
