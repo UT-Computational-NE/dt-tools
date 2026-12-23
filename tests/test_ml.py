@@ -305,6 +305,41 @@ class TestPredictionParameter:
         parameter = PredictionParameter(strategy, "z", predict=strategy)
         assert parameter({"a": 2.0, "b": 3.0}) == pytest.approx(3.0)
 
+    def test_a_feature_the_model_does_not_predict_is_refused(self) -> None:
+        """Named at construction, not at the first evaluation."""
+        strategy = StubStrategy()
+        with pytest.raises(ValueError, match="'w'"):
+            PredictionParameter(strategy, "w", predict=strategy)
+
+    def test_an_untrained_strategy_is_refused(self) -> None:
+        """As for the component."""
+        with pytest.raises(ValueError, match="not trained"):
+            PredictionParameter(StubStrategy(trained=False), "y")
+
+    def test_its_inputs_reach_the_owning_components_requires(self) -> None:
+        """A feedback coefficient from a surface: the component requires the
+        surface's inputs, and the resolver checks them."""
+        strategy = StubStrategy(inputs=("fuel_temp",), outputs=("alpha",),
+                                fn=lambda v: -1.0e-5 * v["fuel_temp"] / 300.0)
+        feedback = ReactivityFeedback(
+            value_key="fuel_temp",
+            coefficient=PredictionParameter(strategy, "alpha", predict=strategy),
+            reactivity_key="rho_temp")
+        assert "fuel_temp" in feedback.requires
+        ctx = Twin().add(feedback).run({"fuel_temp": 600.0})
+        assert ctx["rho_temp"] == pytest.approx(-2.0e-5 * 600.0, rel=1e-6)
+
+    def test_repr_names_the_wiring(self) -> None:
+        """Strategy type, feature and inputs."""
+        strategy = StubStrategy(inputs=("x",), outputs=("y",))
+        text = repr(PredictionParameter(strategy, "y", predict=strategy))
+        assert "StubStrategy" in text and "'y'" in text and "['x']" in text
+
+
+class TestPredictionParameterReuse:
+    """A prediction is reused while its inputs are bit for bit the same,
+    and no one can change it."""
+
     def test_predicts_again_only_when_an_input_changes(self) -> None:
         """Parked inputs are one prediction, however often it is asked."""
         strategy = StubStrategy()
@@ -331,6 +366,14 @@ class TestPredictionParameter:
         parameter = PredictionParameter(strategy, "y", predict=strategy)
         assert parameter({"a": 0.0}) == 1.0
         assert parameter({"a": -0.0}) == -1.0
+
+    def test_a_one_ulp_change_is_seen(self) -> None:
+        """Compared bit for bit, not within a tolerance."""
+        strategy = StubStrategy(inputs=("a",))
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        parameter({"a": np.array([1.0])})
+        parameter({"a": np.array([np.nextafter(1.0, 2.0)])})
+        assert strategy.calls == 2
 
     @pytest.mark.parametrize("dtype", [float, complex])
     def test_a_new_shape_is_seen(self, dtype) -> None:
@@ -427,35 +470,15 @@ class TestPredictionParameter:
         kept[0] = 9.0
         np.testing.assert_array_equal(profile, [1.0, 2.0])
 
-    def test_a_feature_the_model_does_not_predict_is_refused(self) -> None:
-        """Named at construction, not at the first evaluation."""
-        strategy = StubStrategy()
-        with pytest.raises(ValueError, match="'w'"):
-            PredictionParameter(strategy, "w", predict=strategy)
-
-    def test_an_untrained_strategy_is_refused(self) -> None:
-        """As for the component."""
-        with pytest.raises(ValueError, match="not trained"):
-            PredictionParameter(StubStrategy(trained=False), "y")
-
-    def test_its_inputs_reach_the_owning_components_requires(self) -> None:
-        """A feedback coefficient from a surface: the component requires the
-        surface's inputs, and the resolver checks them."""
-        strategy = StubStrategy(inputs=("fuel_temp",), outputs=("alpha",),
-                                fn=lambda v: -1.0e-5 * v["fuel_temp"] / 300.0)
-        feedback = ReactivityFeedback(
-            value_key="fuel_temp",
-            coefficient=PredictionParameter(strategy, "alpha", predict=strategy),
-            reactivity_key="rho_temp")
-        assert "fuel_temp" in feedback.requires
-        ctx = Twin().add(feedback).run({"fuel_temp": 600.0})
-        assert ctx["rho_temp"] == pytest.approx(-2.0e-5 * 600.0, rel=1e-6)
-
-    def test_repr_names_the_wiring(self) -> None:
-        """Strategy type, feature and inputs."""
-        strategy = StubStrategy(inputs=("x",), outputs=("y",))
-        text = repr(PredictionParameter(strategy, "y", predict=strategy))
-        assert "StubStrategy" in text and "'y'" in text and "['x']" in text
+    def test_a_list_prediction_is_copied_too(self) -> None:
+        """A predictor may hand back a list, which a caller can edit."""
+        strategy = StubStrategy(inputs=("a",))
+        parameter = PredictionParameter(
+            strategy, "y", predict=lambda _strategy, _values: {"y": [1.0, 2.0]})
+        for _ in range(3):
+            profile = parameter({"a": 1.0})
+            assert profile == [1.0, 2.0]
+            profile[0] = 9.0
 
 
 class TestFloat32Precision:

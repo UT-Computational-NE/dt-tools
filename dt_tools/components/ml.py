@@ -377,19 +377,19 @@ class PredictionParameter(Parameter):
             and self._last is not None
             and _same(inputs, self._last[0])
         ):
-            return deepcopy(self._last[1])
+            return _copy(self._last[1])
         predicted = self.predict(self.strategy, dict(zip(self.input_names, values)))
         if self.feature not in predicted:
             raise KeyError(
                 f"{type(self.strategy).__name__} returned {sorted(predicted)}, "
                 f"not {self.feature!r}"
             )
-        value = deepcopy(_as_scalar(predicted[self.feature]))
+        value = _copy(_as_scalar(predicted[self.feature]))
         if inputs is not None:
             # The bits are copied now, so an input edited in place later
             # does not match them.
             stored = [(head, bits.copy()) for head, bits in inputs]
-            self._last = (stored, deepcopy(value))
+            self._last = (stored, _copy(value))
         return value
 
     def __repr__(self) -> str:
@@ -450,6 +450,19 @@ def _same(
         head == stored_head and np.array_equal(bits, stored_bits)
         for (head, bits), (stored_head, stored_bits) in zip(inputs, stored)
     )
+
+
+def _copy(value: Any) -> Any:
+    """A copy of a prediction no one else holds.
+
+    A float is handed back as it is, since it cannot be edited, and an array
+    is copied by its own method, which is cheaper than ``deepcopy``.
+    """
+    if isinstance(value, float):
+        return value
+    if isinstance(value, np.ndarray):
+        return value.copy()
+    return deepcopy(value)
 
 
 def _as_scalar(value: Any) -> Any:
