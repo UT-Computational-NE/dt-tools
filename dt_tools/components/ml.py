@@ -456,11 +456,13 @@ def _copy(value: Any) -> Any:
     """A copy of a prediction no one else holds.
 
     A float is handed back as it is, since it cannot be edited, and an array
-    is copied by its own method, which is cheaper than ``deepcopy``.
+    of numbers by its own copy, which is cheaper than ``deepcopy``.  An
+    array of objects is copied deeply, as anything else is, since its own
+    copy would share the objects it holds.
     """
     if isinstance(value, float):
         return value
-    if isinstance(value, np.ndarray):
+    if isinstance(value, np.ndarray) and not value.dtype.hasobject:
         return value.copy()
     return deepcopy(value)
 

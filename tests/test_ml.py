@@ -470,6 +470,18 @@ class TestPredictionParameterReuse:
         kept[0] = 9.0
         np.testing.assert_array_equal(profile, [1.0, 2.0])
 
+    def test_an_object_array_prediction_is_copied_deeply(self) -> None:
+        """An array copy would share the lists it holds."""
+        strategy = StubStrategy(inputs=("a",))
+        predicted = np.empty(2, dtype=object)
+        predicted[0], predicted[1] = [1.0, 2.0], [3.0]
+        parameter = PredictionParameter(
+            strategy, "y", predict=lambda _strategy, _values: {"y": predicted})
+        for _ in range(3):
+            profile = parameter({"a": 1.0})
+            assert profile.tolist() == [[1.0, 2.0], [3.0]]
+            profile[0].append(99.0)
+
     def test_a_list_prediction_is_copied_too(self) -> None:
         """A predictor may hand back a list, which a caller can edit."""
         strategy = StubStrategy(inputs=("a",))
