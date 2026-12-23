@@ -353,7 +353,7 @@ class PredictionParameter(Parameter):
                 f"{type(strategy).__name__} is not trained, so it cannot "
                 "predict; train or load it first"
             )
-        self._last: tuple[tuple, Any] | None = None
+        self._last: tuple[list[tuple[tuple, np.ndarray]], Any] | None = None
 
     @property
     def depends_on(self) -> frozenset[str]:
@@ -363,17 +363,20 @@ class PredictionParameter(Parameter):
     def _evaluate(self, ctx: Mapping[str, Any]) -> Any:
         """Predict at *ctx*, unless its inputs are the last ones seen.
 
-        The stored prediction is a copy, and each hit hands back a copy of
-        it, so neither a caller nor a predictor that reuses its own array
-        can change it.
+        Each evaluation hands back its own copy of the prediction, and the
+        stored one is a copy too, so neither a caller nor a predictor that
+        reuses its own array can change what a later evaluation returns.
 
         Raises:
             KeyError: If the strategy returns nothing for :attr:`feature`.
         """
         values = [ctx[name] for name in self.input_names]
-        # Only a prediction with a key is stored, so a None key cannot match.
-        key = _inputs_key(values)
-        if self._last is not None and self._last[0] == key:
+        inputs = _inputs(values)
+        if (
+            inputs is not None
+            and self._last is not None
+            and _same(inputs, self._last[0])
+        ):
             return deepcopy(self._last[1])
         predicted = self.predict(self.strategy, dict(zip(self.input_names, values)))
         if self.feature not in predicted:
@@ -381,9 +384,12 @@ class PredictionParameter(Parameter):
                 f"{type(self.strategy).__name__} returned {sorted(predicted)}, "
                 f"not {self.feature!r}"
             )
-        value = _as_scalar(predicted[self.feature])
-        if key is not None:
-            self._last = (key, deepcopy(value))
+        value = deepcopy(_as_scalar(predicted[self.feature]))
+        if inputs is not None:
+            # The bits are copied now, so an input edited in place later
+            # does not match them.
+            stored = [(head, bits.copy()) for head, bits in inputs]
+            self._last = (stored, deepcopy(value))
         return value
 
     def __repr__(self) -> str:
@@ -394,26 +400,56 @@ class PredictionParameter(Parameter):
         )
 
 
-def _inputs_key(values: Sequence[Any]) -> tuple | None:
-    """Each input's type, dtype, shape and bytes, taken now.
+#: The unsigned integer type of each item size, to compare items by bits.
+_UNSIGNED = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}
+
+
+def _inputs(values: Sequence[Any]) -> list[tuple[tuple, np.ndarray]] | None:
+    """Each input's type, dtype and shape, and its bits.
 
     The predictor reads each input as given, so ``0`` and ``0.0``, a list and
     an array, and ``-0.0`` and ``0.0`` each count as different inputs.  The
-    bytes are a copy, so an array edited in place later does not match.
+    bits are a view where the item size allows, so checking a large input
+    against the stored one costs no copy of it.
 
-    None when an input has no plain array form (ragged, or of object dtype),
-    so it is predicted every time.
+    None when an input has no plain array form, so it is predicted every
+    time: numpy refuses it (a ragged list, or an object whose ``__array__``
+    raises), or it is of object dtype.
     """
-    key = []
+    inputs = []
     for value in values:
+        # numpy calls the input's own __array__, which may raise anything,
+        # and refuses to view an object array's pointers as integers.
         try:
             array = np.asarray(value)
-        except ValueError:
+            head = (type(value), array.dtype.str, array.shape)
+            inputs.append((head, _bits(array)))
+        except Exception:  # pylint: disable=broad-exception-caught
             return None
-        if array.dtype.hasobject:
-            return None
-        key.append((type(value), array.dtype.str, array.shape, array.tobytes()))
-    return tuple(key)
+    return inputs
+
+
+def _bits(array: np.ndarray) -> np.ndarray:
+    """*array*'s items as unsigned integers of their size, a view if it can be.
+
+    An item size with no unsigned type, such as a complex or a string's,
+    is taken as bytes.
+    """
+    unsigned = _UNSIGNED.get(array.dtype.itemsize)
+    if unsigned is None:
+        return np.ascontiguousarray(array).reshape(-1).view(np.uint8)
+    return array.view(unsigned)
+
+
+def _same(
+    inputs: list[tuple[tuple, np.ndarray]],
+    stored: list[tuple[tuple, np.ndarray]],
+) -> bool:
+    """Whether every input has the stored type, dtype, shape and bits."""
+    return all(
+        head == stored_head and np.array_equal(bits, stored_bits)
+        for (head, bits), (stored_head, stored_bits) in zip(inputs, stored)
+    )
 
 
 def _as_scalar(value: Any) -> Any:

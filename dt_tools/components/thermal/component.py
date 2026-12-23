@@ -280,13 +280,16 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
                    else float(ctx[self.coolant_key]))
         if coolant is not None:
             # The sink the profile is solved against and the reductions are
-            # read against.  Set before the solve and part of the cache
-            # key, so a sweep at the same inputs is the same solve.
+            # read against.  Set before the solve, and read back below.
             self.pin.coolant_temperature = coolant
-        # Compared by their bits, so -0.0 is not 0.0.
-        key = tuple(
-            None if value is None else value.hex()
-            for value in (power, surface_htc, dt, coolant)
+        # Compared by their bits, so -0.0 is not 0.0.  The coolant is the
+        # pin's, which is what the solve reads, whether it came from the
+        # context or a caller set it on the pin.
+        key = (
+            power.hex(),
+            None if surface_htc is None else surface_htc.hex(),
+            None if dt is None else dt.hex(),
+            float(self.pin.coolant_temperature).hex(),
         )
         if self._cache_key != key or self._cache is None:
             if self.steady_state:

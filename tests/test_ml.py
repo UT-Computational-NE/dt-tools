@@ -332,12 +332,14 @@ class TestPredictionParameter:
         assert parameter({"a": 0.0}) == 1.0
         assert parameter({"a": -0.0}) == -1.0
 
-    def test_a_new_shape_is_seen(self) -> None:
-        """The same bytes in a new shape are a new input."""
+    @pytest.mark.parametrize("dtype", [float, complex])
+    def test_a_new_shape_is_seen(self, dtype) -> None:
+        """The same bytes in a new shape are a new input.  A complex item
+        has no unsigned type of its size, so its bits are taken as bytes."""
         strategy = StubStrategy(inputs=("a",), fn=lambda v: v["a"].ndim)
         parameter = PredictionParameter(strategy, "y", predict=strategy)
-        assert parameter({"a": np.zeros(2)}) == 1.0
-        assert parameter({"a": np.zeros((1, 2))}) == 2.0
+        assert parameter({"a": np.zeros(2, dtype=dtype)}) == 1.0
+        assert parameter({"a": np.zeros((1, 2), dtype=dtype)}) == 2.0
 
     def test_a_new_dtype_is_seen(self) -> None:
         """An integer zero and a float zero share their bytes."""
@@ -366,11 +368,32 @@ class TestPredictionParameter:
         assert parameter(ctx) == 2.0
 
     def test_a_ragged_input_is_predicted_every_time(self) -> None:
-        """It has no array form to key on, so it is not refused either."""
+        """It has no array form to key on, so it is not refused either, even
+        once a keyed prediction is stored."""
         strategy = StubStrategy(inputs=("a",), fn=lambda v: len(v["a"]))
         parameter = PredictionParameter(strategy, "y", predict=strategy)
+        assert parameter({"a": [1.0]}) == 1.0
         for _ in range(2):
             assert parameter({"a": [[1.0], [1.0, 2.0]]}) == 2.0
+        assert strategy.calls == 3
+
+    @pytest.mark.parametrize("error", [TypeError, RuntimeError])
+    def test_an_input_numpy_refuses_is_predicted_every_time(self, error) -> None:
+        """As a GPU tensor or one that tracks gradients refuses: whatever
+        numpy raises, the input is not keyed, and not refused either."""
+
+        class Refuses:
+            """Raises from ``__array__``."""
+
+            value = 1.0
+
+            def __array__(self, *_args, **_kwargs):
+                raise error("no array for you")
+
+        strategy = StubStrategy(inputs=("a",), fn=lambda v: v["a"].value)
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        for _ in range(2):
+            assert parameter({"a": Refuses()}) == 1.0
         assert strategy.calls == 2
 
     def test_a_caller_cannot_change_the_stored_prediction(self) -> None:
@@ -392,6 +415,17 @@ class TestPredictionParameter:
         parameter({"a": 1.0})
         kept[0] = 9.0
         np.testing.assert_array_equal(parameter({"a": 1.0}), [1.0, 2.0])
+
+    def test_a_new_prediction_is_handed_back_as_a_copy(self) -> None:
+        """Not the predictor's own array, which it may reuse under the
+        caller."""
+        strategy = StubStrategy(inputs=("a",))
+        kept = np.array([1.0, 2.0])
+        parameter = PredictionParameter(
+            strategy, "y", predict=lambda _strategy, _values: {"y": kept})
+        profile = parameter({"a": 1.0})
+        kept[0] = 9.0
+        np.testing.assert_array_equal(profile, [1.0, 2.0])
 
     def test_a_feature_the_model_does_not_predict_is_refused(self) -> None:
         """Named at construction, not at the first evaluation."""
