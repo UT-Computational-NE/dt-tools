@@ -13,3 +13,4 @@ A checkpoint saves a twin as two records: the constructor call that rebuilds eac
 - A subclass keeps its parent's `configuration_attrs` only while it shares the parent's constructor. A subclass with its own constructor is rebuilt from its own arguments, as before, unless it declares `configuration_attrs` itself.
 - An edit skips the constructor's checks, so a checkpoint can save a configuration that the constructor rejects. Loading that checkpoint raises the constructor's error.
 - A public attribute that the object reads only at construction is not configuration in this sense. Reassigning it changes nothing in the live twin, so it is left out of `configuration_attrs`.
+- A thermal property is not configuration. A pin builds its property band from its materials once, so an edit after the pin is built would be read by the solve but not the band. A pin's stack, down to its properties, is fixed once the pin is built (#147, #148).

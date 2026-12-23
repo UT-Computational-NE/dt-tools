@@ -41,9 +41,8 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   still does for a subclass.
 - A checkpoint of a parameter keeps an edit made after construction, such
   as `constant.value = 0.0072` or an array edited in place. The `Constant`,
-  `Interpolated`, `Polynomial`, `FromKey` and `Function` parameters and the
-  thermal `Polynomial`, `Tabulated` and `Function` properties were rebuilt
-  from their constructors' first arguments.
+  `Interpolated`, `Polynomial`, `FromKey` and `Function` parameters were
+  rebuilt from their constructors' first arguments.
 
 ## [0.2.1] - 2026-12-21
 

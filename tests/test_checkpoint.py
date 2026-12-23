@@ -43,7 +43,6 @@ from dt_tools.components import (
     xenon_samarium_chain,
     xs,
 )
-from dt_tools.components.thermal import properties
 from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.io import MemoryReporter, Source, run
 from fixtures.triga import triga_pin
@@ -531,11 +530,6 @@ def round_trip(value, tmp_path):
     return load_checkpoint(tmp_path / "c.h5").initial_data["value"]
 
 
-def doubled_conductivity(temperature):
-    """A thermal property as a module-level function, W/m/K."""
-    return 2.0 + 0.0 * temperature
-
-
 def assign(attribute, value):
     """An edit that reassigns *attribute*."""
     return lambda obj: setattr(obj, attribute, value)
@@ -554,11 +548,6 @@ def interpolated_table():
 def polynomial_fit():
     """A polynomial parameter to edit."""
     return parameters.Polynomial("z", [0.0, 1.0])
-
-
-def conductivity_table():
-    """A tabulated thermal property to edit."""
-    return properties.Tabulated([300.0, 600.0], [1.0, 2.0])
 
 
 #: Each declared attribute reassigned, and each array attribute edited in
@@ -667,48 +656,6 @@ EDITS = [
         id="parameters.Function.func-reassigned",
     ),
     pytest.param(
-        lambda: properties.Polynomial([1.0, 2.0]),
-        "coefficients",
-        assign("coefficients", np.array([3.0, 2.0])),
-        id="properties.Polynomial.coefficients-reassigned",
-    ),
-    pytest.param(
-        lambda: properties.Polynomial([1.0, 2.0]),
-        "coefficients",
-        edit_in_place("coefficients", 0, 3.0),
-        id="properties.Polynomial.coefficients-in-place",
-    ),
-    pytest.param(
-        conductivity_table,
-        "temperatures",
-        assign("temperatures", np.array([300.0, 900.0])),
-        id="properties.Tabulated.temperatures-reassigned",
-    ),
-    pytest.param(
-        conductivity_table,
-        "temperatures",
-        edit_in_place("temperatures", 1, 900.0),
-        id="properties.Tabulated.temperatures-in-place",
-    ),
-    pytest.param(
-        conductivity_table,
-        "values",
-        assign("values", np.array([1.0, 4.0])),
-        id="properties.Tabulated.values-reassigned",
-    ),
-    pytest.param(
-        conductivity_table,
-        "values",
-        edit_in_place("values", 1, 4.0),
-        id="properties.Tabulated.values-in-place",
-    ),
-    pytest.param(
-        lambda: properties.Function(np.sqrt),
-        "func",
-        assign("func", doubled_conductivity),
-        id="properties.Function.func-reassigned",
-    ),
-    pytest.param(
         lambda: xs.Constant(0.5),
         "value",
         assign("value", 0.7),
@@ -795,6 +742,42 @@ class TestConfiguration:
         offset.gain, offset.offset = 5.0, 2.0
         assert offset.checkpoint_args() == (("x", 2.0), {})
 
+    @pytest.mark.parametrize("init, name", [
+        (lambda self, gain: None, "derived"),
+        (lambda self, **options: None, "gain"),
+        (lambda self, **options: None, "options"),
+        (lambda self, *gains: None, "gains"),
+    ], ids=["not-a-parameter", "a-keyword", "all-keywords", "positionals"])
+    def test_a_name_the_constructor_cannot_take_is_refused(self, init, name):
+        """When the class is written, not when a checkpoint drops the edit:
+        an edit to it could not be put back into the call."""
+        with pytest.raises(TypeError, match=rf"Misnamed.*'{name}'.*by name"):
+            type("Misnamed", (Checkpointable,), {
+                "configuration_attrs": (name,), "__init__": init,
+            })
+
+    def test_following_the_advice_for_a_misnamed_entry_works(self):
+        """Naming only what the constructor takes by name."""
+        class Named(Checkpointable):
+            configuration_attrs = ("gain",)
+
+            def __init__(self, gain):
+                self.gain = gain
+                self.derived = 2 * gain
+
+        named = Named(1.0)
+        named.gain = 5.0
+        assert named.checkpoint_args() == ((5.0,), {})
+
+    def test_an_empty_declaration_writes_the_call_as_given(self):
+        """Keywords stay keywords: nothing is read back from the object."""
+        class Unconfigured(Gain):
+            configuration_attrs = ()
+
+        unconfigured = Unconfigured(key="x", gain=2)
+        unconfigured.gain = 3.0
+        assert unconfigured.checkpoint_args() == ((), {"key": "x", "gain": 2})
+
     def test_an_undeclared_argument_is_written_as_given(self):
         """Only the configuration named is read back from the object."""
         gain = Gain("x", 2, label="first")
@@ -859,7 +842,8 @@ class TestConfiguration:
     def test_a_file_written_before_configuration_still_loads(
         self, tmp_path, monkeypatch
     ):
-        """Written as the constructor's first arguments, as before #143."""
+        """Written with an empty declaration, which writes the constructor's
+        arguments exactly as given, as master's writer did."""
         live = parameters.Polynomial("z", [0.0, 1.0], span=(0.0, 2.0))
         with monkeypatch.context() as patched:
             patched.setattr(parameters.Polynomial, "configuration_attrs", ())

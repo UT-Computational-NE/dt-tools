@@ -57,8 +57,9 @@ class Checkpointable:
             construction, each held in the attribute of the same name.  The
             constructor call is written with them as they are now.  It may
             also name an argument the constructor normalizes, so that the
-            normalized form is written, as ``Function`` does for the keys it
-            reads, which may be given as a one-pass iterator.  Only a
+            normalized form is written.  ``Function`` names ``depends_on``
+            for this reason: it may be given a one-pass iterator, which is
+            spent by the time a checkpoint is written.  Only a
             class that shares the constructor of the class declaring them
             uses them: a subclass with its own constructor is rebuilt from
             its own arguments unless it declares its own.
@@ -66,6 +67,31 @@ class Checkpointable:
 
     state_attrs: ClassVar[tuple[str, ...]] = ()
     configuration_attrs: ClassVar[tuple[str, ...]] = ()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Refuse a configuration name the constructor cannot take by name.
+
+        Checked when the class is written: an edit to such a name could not
+        be put back into the constructor call, so a checkpoint would drop it.
+
+        Raises:
+            TypeError: Naming the class and the entry.
+        """
+        super().__init_subclass__(**kwargs)
+        if "configuration_attrs" not in vars(cls):
+            return
+        parameters = inspect.signature(cls.__init__).parameters
+        by_name = (inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                   inspect.Parameter.KEYWORD_ONLY)
+        for name in cls.configuration_attrs:
+            if name not in parameters or parameters[name].kind not in by_name:
+                raise TypeError(
+                    f"{cls.__name__}.configuration_attrs names {name!r}, which "
+                    "its constructor does not take by name, so an edit to it "
+                    "could not be put back into the call. Name only "
+                    "constructor parameters taken by name, each held in the "
+                    "attribute of the same name."
+                )
 
     def __new__(cls, *args: Any, **kwargs: Any) -> "Checkpointable":
         """Record the arguments the object is about to be built with.
@@ -95,7 +121,7 @@ class Checkpointable:
         declarer = next(
             cls for cls in type(self).__mro__ if "configuration_attrs" in vars(cls)
         )
-        if type(self).__init__ is not declarer.__init__:
+        if not self.configuration_attrs or type(self).__init__ is not declarer.__init__:
             return args, kwargs
         bound = inspect.signature(type(self)).bind(*args, **kwargs)
         for name in self.configuration_attrs:
