@@ -391,7 +391,12 @@ def kinetics_twin(**kwargs) -> Twin:
     """A twin of point kinetics alone, its parameters built from *kwargs*."""
     kwargs.setdefault("beta_eff", 0.007)
     kwargs.setdefault("generation_time", 4.6e-5)
-    kinetics = PointKinetics(KineticsParameters(U235_THERMAL_6GROUP, **kwargs))
+    return twin_of(KineticsParameters(U235_THERMAL_6GROUP, **kwargs))
+
+
+def twin_of(params: KineticsParameters) -> Twin:
+    """A twin of point kinetics alone, on *params*, started critical."""
+    kinetics = PointKinetics(params)
     kinetics.initialise(P0, {"fuel_temp": 600.0})
     return Twin().add(kinetics)
 
@@ -462,11 +467,27 @@ class TestReassignedKineticsParameters:
         )
         setattr(data, field, np.full(6, 0.5))
         params = KineticsParameters(data, beta_eff=0.007, generation_time=4.6e-5)
-        kinetics = PointKinetics(params).initialise(P0)
-        back = reloaded_parameters(Twin().add(kinetics), tmp_path / "c.h5")
+        back = reloaded_parameters(twin_of(params), tmp_path / "c.h5")
         np.testing.assert_array_equal(
             getattr(back.evaluate({}), field), getattr(params.evaluate({}), field)
         )
+
+    def test_parameters_never_reassigned_restore_as_built(self, tmp_path):
+        """Each one evaluates as it did, and still reads what it read."""
+        twin = kinetics_twin(
+            beta_eff=delayed_fraction,
+            generation_time=Function(cooling_generation_time, depends_on={"fuel_temp"}),
+        )
+        params = reloaded_parameters(twin, tmp_path / "c.h5")
+        ctx = {"fuel_temp": 600.0}
+        evaluated = params.evaluate(ctx)
+        built = twin.components[0].parameters.evaluate(ctx)
+        assert params.depends_on == {"fuel_temp"}
+        for field in ("beta_eff", "generation_time", "source", "fractions",
+                      "decay_constants"):
+            np.testing.assert_array_equal(
+                getattr(evaluated, field), getattr(built, field), err_msg=field
+            )
 
     def test_a_reassigned_function_is_stored_by_name(self, tmp_path):
         """A module-level function, given bare, comes back as itself."""
@@ -480,8 +501,7 @@ class TestReassignedKineticsParameters:
         own, so a reassignment is its to keep."""
         params = ScaledParameters(U235_THERMAL_6GROUP, 0.0035, 4.6e-5, scale=2.0)
         params.beta_eff = 0.0072
-        kinetics = PointKinetics(params).initialise(P0)
-        back = reloaded_parameters(Twin().add(kinetics), tmp_path / "c.h5")
+        back = reloaded_parameters(twin_of(params), tmp_path / "c.h5")
         assert (back.scale, back.evaluate({}).beta_eff) == (2.0, 0.007)
 
     def test_data_given_by_keyword_is_kept(self, tmp_path):
@@ -490,8 +510,7 @@ class TestReassignedKineticsParameters:
             data=U235_THERMAL_6GROUP, beta_eff=0.007, generation_time=4.6e-5
         )
         params.data = U235_FAST_6GROUP
-        kinetics = PointKinetics(params).initialise(P0)
-        back = reloaded_parameters(Twin().add(kinetics), tmp_path / "c.h5")
+        back = reloaded_parameters(twin_of(params), tmp_path / "c.h5")
         assert back.data.name == U235_FAST_6GROUP.name
 
     def test_a_reassigned_lambda_is_refused(self, tmp_path):
