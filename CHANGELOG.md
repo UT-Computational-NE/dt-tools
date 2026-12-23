@@ -17,6 +17,9 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   `10.5281/zenodo.25498126`, which `CITATION.cff` and a README badge now give.
 - A `KineticsParameters` parameter can be reassigned in any form its
   constructor takes, such as `params.beta_eff = 0.0072`.
+- `Checkpointable.configuration_attrs` names the constructor parameters a
+  person may edit after construction, so that a checkpoint writes them as
+  they are now.
 
 ### Changed
 
@@ -36,6 +39,11 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - A checkpoint of `KineticsParameters` keeps a reassigned parameter or
   `data`. It rebuilt them from the constructor's first arguments, as it
   still does for a subclass.
+- A checkpoint of a parameter keeps an edit made after construction, such
+  as `constant.value = 0.0072` or an array edited in place. The `Constant`,
+  `Interpolated`, `Polynomial`, `FromKey` and `Function` parameters and the
+  thermal `Polynomial`, `Tabulated` and `Function` properties were rebuilt
+  from their constructors' first arguments.
 
 ## [0.2.1] - 2026-12-21
 

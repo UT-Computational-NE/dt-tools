@@ -141,6 +141,8 @@ class Constant(Parameter):
         TypeError: If *value* is not numeric.
     """
 
+    configuration_attrs = ("value",)
+
     def __init__(
         self, value: Union[float, Sequence[float], Sequence[Sequence[float]]]
     ) -> None:
@@ -187,6 +189,8 @@ class Interpolated(Parameter):
         ValueError: If the table is empty, mismatched in length, or not
             strictly increasing.
     """
+
+    configuration_attrs = ("key", "points", "values", "strict")
 
     def __init__(
         self,
@@ -287,6 +291,8 @@ class FromKey(Parameter):
         ValueError: If *key* is empty.
     """
 
+    configuration_attrs = ("key", "scale")
+
     def __init__(self, key: str, *, scale: float = 1.0) -> None:
         if not str(key):
             raise ValueError("a key parameter needs a key")
@@ -338,6 +344,8 @@ class Polynomial(Parameter):
     Raises:
         ValueError: If there are no coefficients, or *span* is degenerate.
     """
+
+    configuration_attrs = ("key", "coefficients", "span")
 
     def __init__(
         self,
@@ -405,6 +413,8 @@ class Function(Parameter):
     Raises:
         TypeError: If *func* is not callable.
     """
+
+    configuration_attrs = ("func", "depends_on")
 
     def __init__(
         self,

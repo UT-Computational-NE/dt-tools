@@ -70,6 +70,8 @@ class Polynomial(Property):
         ValueError: If no coefficients are given.
     """
 
+    configuration_attrs = ("coefficients",)
+
     def __init__(self, coefficients: Sequence[float]) -> None:
         self.coefficients = np.asarray(coefficients, dtype=float).ravel()
         if self.coefficients.size == 0:
@@ -103,6 +105,8 @@ class Tabulated(Property):
         ValueError: If the table is empty, mismatched, not strictly
             increasing, or contains a non-positive value.
     """
+
+    configuration_attrs = ("temperatures", "values")
 
     def __init__(
         self, temperatures: Sequence[float], values: Sequence[float]
@@ -152,6 +156,8 @@ class Function(Property):
     Raises:
         TypeError: If *func* is not callable.
     """
+
+    configuration_attrs = ("func",)
 
     def __init__(self, func: Callable[[np.ndarray], np.ndarray]) -> None:
         if not callable(func):

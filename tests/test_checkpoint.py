@@ -39,8 +39,12 @@ from dt_tools.components import (
     PointKinetics,
     ReactivityFeedback,
     ReactivitySum,
+    parameters,
     xenon_samarium_chain,
+    xs,
 )
+from dt_tools.components.thermal import properties
+from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.io import MemoryReporter, Source, run
 from fixtures.triga import triga_pin
 from tests.components import SampledPower
@@ -519,6 +523,202 @@ class TestReassignedKineticsParameters:
         twin.components[0].parameters.source = lambda ctx: 1.0e3
         with pytest.raises(CheckpointError, match=r"kwargs/source/.*lambda"):
             save_checkpoint(twin, tmp_path / "c.h5")
+
+
+def round_trip(value, tmp_path):
+    """*value*, saved in a twin's initial data and rebuilt from the file."""
+    save_checkpoint(Twin(initial_data={"value": value}), tmp_path / "c.h5")
+    return load_checkpoint(tmp_path / "c.h5").initial_data["value"]
+
+
+def doubled_conductivity(temperature):
+    """A thermal property as a module-level function, W/m/K."""
+    return 2.0 + 0.0 * temperature
+
+
+def assign(attribute, value):
+    """An edit that reassigns *attribute*."""
+    return lambda obj: setattr(obj, attribute, value)
+
+
+def edit_in_place(attribute, index, value):
+    """An edit that sets one entry of the array *attribute* holds."""
+    return lambda obj: getattr(obj, attribute).__setitem__(index, value)
+
+
+EDITS = [
+    (lambda: parameters.Constant(0.007), "value", assign("value", 0.0072)),
+    (lambda: parameters.Constant([1.0, 2.0]), "value",
+     edit_in_place("value", 0, 9.0)),
+    (lambda: parameters.Constant(np.array([1, 2])), "value",
+     edit_in_place("value", 0, 9.0)),
+    (lambda: parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0]), "key",
+     assign("key", "w")),
+    (lambda: parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0]), "points",
+     assign("points", np.array([0.0, 2.0]))),
+    (lambda: parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0]), "values",
+     edit_in_place("values", 1, 5.0)),
+    (lambda: parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0]), "strict",
+     assign("strict", True)),
+    (lambda: parameters.Polynomial("z", [0.0, 1.0]), "key", assign("key", "w")),
+    (lambda: parameters.Polynomial("z", [0.0, 1.0]), "coefficients",
+     edit_in_place("coefficients", 1, 2.0)),
+    (lambda: parameters.Polynomial("z", [0.0, 1.0]), "span",
+     assign("span", (0.0, 10.0))),
+    (lambda: parameters.FromKey("z"), "key", assign("key", "w")),
+    (lambda: parameters.FromKey("z"), "scale", assign("scale", 3.0)),
+    (lambda: parameters.Function(delayed_fraction), "func",
+     assign("func", source_strength)),
+    (lambda: properties.Polynomial([1.0, 2.0]), "coefficients",
+     edit_in_place("coefficients", 0, 3.0)),
+    (lambda: properties.Tabulated([300.0, 600.0], [1.0, 2.0]), "temperatures",
+     assign("temperatures", np.array([300.0, 900.0]))),
+    (lambda: properties.Tabulated([300.0, 600.0], [1.0, 2.0]), "values",
+     edit_in_place("values", 1, 4.0)),
+    (lambda: properties.Function(np.sqrt), "func",
+     assign("func", doubled_conductivity)),
+    (lambda: xs.Constant(0.5), "value", assign("value", 0.7)),
+]
+
+
+class Gain(Checkpointable):
+    """A user's class that names part of its configuration."""
+
+    configuration_attrs = ("gain", "offset")
+
+    def __init__(self, key, gain, *, offset=0.0, label=""):
+        self.key = key
+        self.gain = float(gain)
+        self.offset = offset
+        self.label = label
+
+
+class Doubled(Gain):
+    """A subclass whose constructor gives the parent's name a meaning of
+    its own."""
+
+    def __init__(self, key, gain):
+        super().__init__(key, 2 * gain)
+
+
+class Labelled(Gain):
+    """A subclass that keeps its parent's constructor."""
+
+
+class Offset(Gain):
+    """A subclass with its own constructor and its own configuration."""
+
+    configuration_attrs = ("offset",)
+
+    def __init__(self, key, offset):
+        super().__init__(key, 1.0, offset=offset)
+
+
+class TestConfiguration:
+    """A checkpoint writes the configuration as it is now (#143)."""
+
+    def test_a_reassigned_attribute_is_written(self):
+        """In the constructor call, where its argument was."""
+        gain = Gain("x", 2)
+        gain.gain = 3.0
+        assert gain.checkpoint_args() == (("x", 3.0), {"offset": 0.0})
+
+    def test_a_subclass_with_its_own_constructor_keeps_its_arguments(self):
+        """The parent's names may mean nothing to it, as in #141."""
+        doubled = Doubled("x", 1.5)
+        doubled.gain = 9.0
+        assert doubled.checkpoint_args() == (("x", 1.5), {})
+        assert type(doubled)(*doubled.checkpoint_args()[0]).gain == 3.0
+
+    def test_a_subclass_with_its_parents_constructor_keeps_an_edit(self):
+        """The parent's names mean the same in it."""
+        labelled = Labelled("x", 2)
+        labelled.gain = 3.0
+        assert labelled.checkpoint_args() == (("x", 3.0), {"offset": 0.0})
+
+    def test_a_subclass_may_declare_its_own_configuration(self):
+        """Which is written in place of its parent's."""
+        offset = Offset("x", 1.0)
+        offset.gain, offset.offset = 5.0, 2.0
+        assert offset.checkpoint_args() == (("x", 2.0), {})
+
+    def test_an_undeclared_argument_is_written_as_given(self):
+        """Only the configuration named is read back from the object."""
+        gain = Gain("x", 2, label="first")
+        gain.label = "second"
+        assert gain.checkpoint_args()[1]["label"] == "first"
+
+    @pytest.mark.parametrize(
+        "make, attribute, edit", EDITS,
+        ids=[f"{make().__class__.__module__.rsplit('.', 1)[-1]}."
+             f"{make().__class__.__name__}.{attribute}-{index}"
+             for index, (make, attribute, _) in enumerate(EDITS)],
+    )
+    def test_an_edit_is_restored(self, tmp_path, make, attribute, edit):
+        """Through the file, as the live object holds it, and as its own
+        class."""
+        live = make()
+        edit(live)
+        back = round_trip(live, tmp_path)
+        assert type(back) is type(live)
+        np.testing.assert_array_equal(
+            getattr(back, attribute), getattr(live, attribute)
+        )
+
+    def test_an_edited_kinetics_parameter_is_restored(self, tmp_path):
+        """The case #143 was filed for: an edit to the Constant itself."""
+        twin = kinetics_twin()
+        params = twin.components[0].parameters
+        params.beta_eff.value = 0.0072
+        params.decay_constants.value = list(U235_THERMAL_6GROUP.decay_constants)
+        params.decay_constants.value[0] = 1.0
+        back = reloaded_parameters(twin, tmp_path / "c.h5").evaluate({})
+        assert back.beta_eff == 0.0072
+        assert back.decay_constants[0] == 1.0
+
+    def test_the_keys_a_function_reads_are_written_as_kept(self, tmp_path):
+        """Not as the iterator it was given, which is spent by then."""
+        function = parameters.Function(
+            cooling_generation_time, depends_on=(k for k in ["fuel_temp"])
+        )
+        assert round_trip(function, tmp_path).depends_on == {"fuel_temp"}
+
+    def test_a_reassigned_lambda_is_refused(self, tmp_path):
+        """As it is when given to the constructor, naming where it is."""
+        function = parameters.Function(delayed_fraction)
+        function.func = lambda ctx: 0.0072
+        with pytest.raises(CheckpointError, match=r"func.*lambda"):
+            round_trip(function, tmp_path)
+
+    def test_an_edit_the_constructor_refuses_is_refused_on_loading(
+        self, tmp_path
+    ):
+        """Saved as it is, and refused by the constructor, naming the class."""
+        table = parameters.Interpolated("z", [0.0, 1.0], [0.0, 1.0])
+        table.points = np.array([1.0, 0.0])
+        with pytest.raises(ValueError, match="strictly increasing") as caught:
+            round_trip(table, tmp_path)
+        assert "Interpolated" in "".join(caught.value.__notes__)
+
+    def test_restoring_keeps_the_twins_own_configuration(self, tmp_path):
+        """Configuration travels in the constructor call, not the state."""
+        twin = kinetics_twin()
+        twin.components[0].parameters.beta_eff.value = 0.0072
+        save_checkpoint(twin, tmp_path / "c.h5")
+        restored = restore_checkpoint(kinetics_twin(), tmp_path / "c.h5")
+        assert restored.components[0].parameters.evaluate({}).beta_eff == 0.007
+
+    def test_a_file_written_before_configuration_still_loads(
+        self, tmp_path, monkeypatch
+    ):
+        """Written as the constructor's first arguments, as before #143."""
+        live = parameters.Polynomial("z", [0.0, 1.0], span=(0.0, 2.0))
+        with monkeypatch.context() as patched:
+            patched.setattr(parameters.Polynomial, "configuration_attrs", ())
+            save_checkpoint(Twin(initial_data={"value": live}), tmp_path / "c.h5")
+        back = load_checkpoint(tmp_path / "c.h5").initial_data["value"]
+        assert (back.key, back.span) == ("z", (0.0, 2.0))
+        np.testing.assert_array_equal(back.coefficients, [0.0, 1.0])
 
 
 class TestWhatCannotBeStored:
