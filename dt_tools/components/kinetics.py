@@ -366,9 +366,8 @@ class KineticsParameters(Checkpointable):
         decay_constants: Override for the per-group decay constants, 1/s.
 
     The five parameters can be reassigned later, in any form the
-    constructor takes: ``params.beta_eff = 0.0072``.  A checkpoint rebuilds
-    the parameters from the constructor's arguments, so it does not keep a
-    reassignment.
+    constructor takes: ``params.beta_eff = 0.0072``.  A checkpoint keeps
+    the reassignment.
 
     Raises:
         TypeError: If a parameter is not a number, sequence, callable or
@@ -416,6 +415,15 @@ class KineticsParameters(Checkpointable):
         state = self.__dict__.copy()
         state["_reused"] = None
         return state
+
+    def checkpoint_args(self) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """Rebuild from the data and parameters as they are now.
+
+        Not from the constructor's arguments, which a reassignment leaves
+        behind.  Each parameter is already a Parameter, so it is stored as
+        one: a callable wrapped in a Function is stored as that Function.
+        """
+        return (self.data,), dict(zip(self._PARAMETER_NAMES, self._parameters))
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Set an attribute, making any of the five parameters a Parameter.

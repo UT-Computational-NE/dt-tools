@@ -27,10 +27,12 @@ from dt_tools import (
     Twin,
 )
 from dt_tools.components import (
+    U235_FAST_6GROUP,
     U235_THERMAL_6GROUP,
     ChainBatemanComponent,
     ControlSearch,
     FuelTemperature,
+    Function,
     KineticsParameters,
     Material,
     PointKinetics,
@@ -357,6 +359,110 @@ class TestSharing:
             twin.step({"load": 3.0})["knob"]
         )
         assert knobs[1] == pytest.approx(0.5)
+
+
+def generation_time(ctx):
+    """A generation time that falls as the fuel heats, s."""
+    return 4.6e-5 * (1.0 - 2.0e-5 * (ctx["fuel_temp"] - 293.15))
+
+
+def delayed_fraction(_ctx):
+    """A constant beta_eff, as a module-level function."""
+    return 0.007
+
+
+def source_strength(_ctx):
+    """A constant neutron source, as a module-level function."""
+    return 1.0e3
+
+
+def kinetics_twin(**kwargs) -> Twin:
+    """A twin of point kinetics alone, its parameters built from *kwargs*."""
+    kwargs.setdefault("beta_eff", 0.007)
+    kwargs.setdefault("generation_time", 4.6e-5)
+    kinetics = PointKinetics(KineticsParameters(U235_THERMAL_6GROUP, **kwargs))
+    kinetics.initialise(P0, {"fuel_temp": 600.0})
+    return Twin().add(kinetics)
+
+
+def reloaded_parameters(twin: Twin, path) -> KineticsParameters:
+    """The kinetics parameters of *twin*, saved to *path* and rebuilt."""
+    save_checkpoint(twin, path)
+    return load_checkpoint(path).components[0].parameters
+
+
+class TestReassignedKineticsParameters:
+    """A checkpoint keeps the parameters as they are now (#141)."""
+
+    @pytest.mark.parametrize("field, value, expected", [
+        ("beta_eff", 0.0072, 0.0072),
+        ("generation_time", 5.0e-5, 5.0e-5),
+        ("source", 1.0e3, 1.0e3),
+        ("fractions", [1.0] * 6, np.full(6, 1.0 / 6.0)),
+        ("decay_constants", [1.0] * 6, np.ones(6)),
+    ])
+    def test_a_reassigned_parameter_is_kept(
+        self, tmp_path, field, value, expected
+    ):
+        """Not the value the constructor was first given."""
+        twin = kinetics_twin()
+        setattr(twin.components[0].parameters, field, value)
+        params = reloaded_parameters(twin, tmp_path / "c.h5")
+        np.testing.assert_array_equal(
+            getattr(params.evaluate({}), field), expected
+        )
+
+    @pytest.mark.parametrize("field", ["fractions", "decay_constants"])
+    def test_none_keeps_the_datas_values(self, tmp_path, field):
+        """None set after an override comes back as the data's values."""
+        twin = kinetics_twin(**{field: [1.0] * 6})
+        setattr(twin.components[0].parameters, field, None)
+        params = reloaded_parameters(twin, tmp_path / "c.h5")
+        np.testing.assert_array_equal(
+            getattr(params.evaluate({}), field),
+            getattr(kinetics_twin().components[0].parameters.evaluate({}), field),
+        )
+
+    def test_reassigned_data_is_kept(self, tmp_path):
+        """The data too, which sets the group count."""
+        twin = kinetics_twin()
+        twin.components[0].parameters.data = U235_FAST_6GROUP
+        params = reloaded_parameters(twin, tmp_path / "c.h5")
+        assert params.data.name == U235_FAST_6GROUP.name
+        np.testing.assert_array_equal(
+            params.data.decay_constants, U235_FAST_6GROUP.decay_constants
+        )
+
+    def test_parameters_never_reassigned_restore_as_built(self, tmp_path):
+        """Each one evaluates as it did, and still reads what it read."""
+        twin = kinetics_twin(
+            beta_eff=delayed_fraction,
+            generation_time=Function(generation_time, depends_on={"fuel_temp"}),
+        )
+        params = reloaded_parameters(twin, tmp_path / "c.h5")
+        ctx = {"fuel_temp": 600.0}
+        evaluated = params.evaluate(ctx)
+        built = twin.components[0].parameters.evaluate(ctx)
+        assert params.depends_on == {"fuel_temp"}
+        for field in ("beta_eff", "generation_time", "source", "fractions",
+                      "decay_constants"):
+            np.testing.assert_array_equal(
+                getattr(evaluated, field), getattr(built, field), err_msg=field
+            )
+
+    def test_a_reassigned_function_is_stored_by_name(self, tmp_path):
+        """A module-level function, given bare, comes back as itself."""
+        twin = kinetics_twin()
+        twin.components[0].parameters.source = source_strength
+        params = reloaded_parameters(twin, tmp_path / "c.h5")
+        assert params.source.func is source_strength
+
+    def test_a_reassigned_lambda_is_refused(self, tmp_path):
+        """As it is when given to the constructor, naming the parameter."""
+        twin = kinetics_twin()
+        twin.components[0].parameters.source = lambda ctx: 1.0e3
+        with pytest.raises(CheckpointError, match=r"kwargs/source/.*lambda"):
+            save_checkpoint(twin, tmp_path / "c.h5")
 
 
 class TestWhatCannotBeStored:
