@@ -929,16 +929,20 @@ class PointKinetics(_PointKineticsState):
                 f"{self._name}: {self.dt_key} must be > 0, got {dt}"
             )
         # The step is a pure function of these, so finalize_step can take
-        # the converged sweep's answer rather than solve it again.
-        key = (
-            reactivity,
-            dt,
-            evaluated.beta_eff,
-            evaluated.generation_time,
-            evaluated.source,
-            evaluated.fractions.tobytes(),
-            evaluated.decay_constants.tobytes(),
-            self._state.tobytes(),
+        # the converged sweep's answer rather than solve it again.  Each is
+        # compared by its bits and shape.
+        key = tuple(
+            _fingerprint(value)
+            for value in (
+                reactivity,
+                dt,
+                evaluated.beta_eff,
+                evaluated.generation_time,
+                evaluated.source,
+                evaluated.fractions,
+                evaluated.decay_constants,
+                self._state,
+            )
         )
         if self._last is not None and self._last[0] == key:
             return self._last[1]

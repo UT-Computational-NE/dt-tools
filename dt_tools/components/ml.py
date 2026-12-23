@@ -65,7 +65,8 @@ Requires numpy::
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from typing import Any
 
 from dt_tools.components.parameters import Parameter
@@ -309,7 +310,8 @@ class PredictionParameter(Parameter):
     strategy's input features are :attr:`depends_on`, so a component given
     this parameter requires them, and the resolver checks they are produced.
 
-    The strategy predicts again only when an input changes.  A component
+    The strategy predicts again only when an input changes: its type,
+    dtype, shape or bytes, so an array edited in place counts.  A component
     evaluates its parameters on every sweep of every step, and inputs such
     as rod positions or burnup change rarely.
 
@@ -349,7 +351,7 @@ class PredictionParameter(Parameter):
                 f"{type(strategy).__name__} is not trained, so it cannot "
                 "predict; train or load it first"
             )
-        self._last: tuple[list[Any], Any] | None = None
+        self._last: tuple[tuple, Any] | None = None
 
     @property
     def depends_on(self) -> frozenset[str]:
@@ -359,14 +361,18 @@ class PredictionParameter(Parameter):
     def _evaluate(self, ctx: Mapping[str, Any]) -> Any:
         """Predict at *ctx*, unless its inputs are the last ones seen.
 
+        The stored prediction is a copy, and so is each one handed back, so
+        neither a caller nor a predictor that reuses its own array can
+        change it.
+
         Raises:
             KeyError: If the strategy returns nothing for :attr:`feature`.
         """
         values = [ctx[name] for name in self.input_names]
-        if self._last is not None and all(
-            np.array_equal(new, old) for new, old in zip(values, self._last[0])
-        ):
-            return self._last[1]
+        # Only a prediction with a key is stored, so a None key cannot match.
+        key = _inputs_key(values)
+        if self._last is not None and self._last[0] == key:
+            return deepcopy(self._last[1])
         predicted = self.predict(self.strategy, dict(zip(self.input_names, values)))
         if self.feature not in predicted:
             raise KeyError(
@@ -374,7 +380,8 @@ class PredictionParameter(Parameter):
                 f"not {self.feature!r}"
             )
         value = _as_scalar(predicted[self.feature])
-        self._last = (values, value)
+        if key is not None:
+            self._last = (key, deepcopy(value))
         return value
 
     def __repr__(self) -> str:
@@ -383,6 +390,28 @@ class PredictionParameter(Parameter):
             f"PredictionParameter({type(self.strategy).__name__}, "
             f"{self.feature!r}, depends_on={sorted(self.input_names)!r})"
         )
+
+
+def _inputs_key(values: Sequence[Any]) -> tuple | None:
+    """Each input's type, dtype, shape and bytes, taken now.
+
+    The predictor reads each input as given, so ``0`` and ``0.0``, a list and
+    an array, and ``-0.0`` and ``0.0`` each count as different inputs.  The
+    bytes are a copy, so an array edited in place later does not match.
+
+    None when an input has no plain array form (ragged, or of object dtype),
+    so it is predicted every time.
+    """
+    key = []
+    for value in values:
+        try:
+            array = np.asarray(value)
+        except ValueError:
+            return None
+        if array.dtype.hasobject:
+            return None
+        key.append((type(value), array.dtype.str, array.shape, array.tobytes()))
+    return tuple(key)
 
 
 def _as_scalar(value: Any) -> Any:

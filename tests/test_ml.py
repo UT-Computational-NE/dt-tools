@@ -7,6 +7,8 @@ everything except that one function.  One test at the end uses the real
 package when it is available.
 """
 
+import math
+
 import numpy as np
 import pytest
 
@@ -311,6 +313,85 @@ class TestPredictionParameter:
             parameter({"a": 2.0, "b": 3.0, "unrelated": 1.0})
         parameter({"a": 2.0, "b": 4.0})
         assert strategy.calls == 2
+
+    def test_an_array_edited_in_place_is_seen(self) -> None:
+        """The inputs are remembered as they were, not as the context's
+        array now is."""
+        strategy = StubStrategy(inputs=("a",), fn=lambda v: v["a"].sum())
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        ctx = {"a": np.array([1.0, 2.0])}
+        assert parameter(ctx) == pytest.approx(3.0)
+        ctx["a"][0] = 5.0
+        assert parameter(ctx) == pytest.approx(7.0)
+
+    def test_a_negative_zero_is_seen(self) -> None:
+        """``-0.0 == 0.0``, but a predictor can tell them apart."""
+        strategy = StubStrategy(inputs=("a",),
+                                fn=lambda v: math.copysign(1.0, v["a"]))
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        assert parameter({"a": 0.0}) == 1.0
+        assert parameter({"a": -0.0}) == -1.0
+
+    def test_a_new_shape_is_seen(self) -> None:
+        """The same bytes in a new shape are a new input."""
+        strategy = StubStrategy(inputs=("a",), fn=lambda v: v["a"].ndim)
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        assert parameter({"a": np.zeros(2)}) == 1.0
+        assert parameter({"a": np.zeros((1, 2))}) == 2.0
+
+    def test_a_new_dtype_is_seen(self) -> None:
+        """An integer zero and a float zero share their bytes."""
+        strategy = StubStrategy(inputs=("a",),
+                                fn=lambda v: float(v["a"].dtype.kind == "i"))
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        assert parameter({"a": np.zeros(1)}) == 0.0
+        assert parameter({"a": np.zeros(1, dtype=np.int64)}) == 1.0
+
+    def test_a_new_type_is_seen(self) -> None:
+        """A list and an array of the same floats are read differently."""
+        strategy = StubStrategy(inputs=("a",),
+                                fn=lambda v: float(isinstance(v["a"], list)))
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        assert parameter({"a": np.array([0.0])}) == 0.0
+        assert parameter({"a": [0.0]}) == 1.0
+
+    def test_an_object_input_is_predicted_every_time(self) -> None:
+        """Its bytes are a pointer, which stays the same while the object
+        it points to is edited."""
+        strategy = StubStrategy(inputs=("a",), fn=lambda v: v["a"]["x"])
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        ctx = {"a": {"x": 1.0}}
+        assert parameter(ctx) == 1.0
+        ctx["a"]["x"] = 2.0
+        assert parameter(ctx) == 2.0
+
+    def test_a_ragged_input_is_predicted_every_time(self) -> None:
+        """It has no array form to key on, so it is not refused either."""
+        strategy = StubStrategy(inputs=("a",), fn=lambda v: len(v["a"]))
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        for _ in range(2):
+            assert parameter({"a": [[1.0], [1.0, 2.0]]}) == 2.0
+        assert strategy.calls == 2
+
+    def test_a_caller_cannot_change_the_stored_prediction(self) -> None:
+        """Each caller gets its own copy of a profile, free to edit."""
+        strategy = StubStrategy(inputs=("a",), fn=lambda v: [v["a"], 2.0])
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        for _ in range(3):
+            profile = parameter({"a": 1.0})
+            np.testing.assert_array_equal(profile, [1.0, 2.0])
+            profile[0] = 9.0
+        assert strategy.calls == 1
+
+    def test_the_predictor_cannot_change_the_stored_prediction(self) -> None:
+        """A predictor that hands back an array it keeps may reuse it."""
+        strategy = StubStrategy(inputs=("a",))
+        kept = np.array([1.0, 2.0])
+        parameter = PredictionParameter(
+            strategy, "y", predict=lambda _strategy, _values: {"y": kept})
+        parameter({"a": 1.0})
+        kept[0] = 9.0
+        np.testing.assert_array_equal(parameter({"a": 1.0}), [1.0, 2.0])
 
     def test_a_feature_the_model_does_not_predict_is_refused(self) -> None:
         """Named at construction, not at the first evaluation."""

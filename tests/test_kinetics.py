@@ -886,6 +886,18 @@ class TestComponent:
         fresh.finalize_step({"rho_total": 0.002, "dt": 0.1, "T": 310.0})
         np.testing.assert_array_equal(swept.state, fresh.state)
 
+    @pytest.mark.parametrize("field", ["fractions", "decay_constants"])
+    def test_a_parameter_in_a_new_shape_is_solved_again(self, field) -> None:
+        """The same bytes in a new shape are not handed the stored step.
+        A fresh step cannot broadcast a (2, 3) set, so it raises."""
+        component = PointKinetics(parameters()).initialise(power=1.0)
+        ctx = {"rho_total": 0.002, "dt": 0.1}
+        component.execute(ctx)
+        constant = getattr(component.parameters, field)
+        constant.value = constant.value.reshape(2, 3)
+        with pytest.raises(ValueError, match="broadcast"):
+            component.execute(ctx)
+
     def test_keys_are_configurable(self) -> None:
         """So two kinetics models can coexist."""
         component = PointKinetics(

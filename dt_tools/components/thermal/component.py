@@ -177,8 +177,7 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         self.profile_key = profile_key
         self.coolant_key = coolant_key
         self._temperature = np.full(pin.cells, pin.coolant_temperature)
-        self._cache_key: tuple[float, float | None, float | None,
-                               float | None] | None = None
+        self._cache_key: tuple[str | None, ...] | None = None
         self._cache: np.ndarray | None = None
 
         if not pin.heated_layer_names:
@@ -284,7 +283,11 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
             # read against.  Set before the solve and part of the cache
             # key, so a sweep at the same inputs is the same solve.
             self.pin.coolant_temperature = coolant
-        key = (power, surface_htc, dt, coolant)
+        # Compared by their bits, so -0.0 is not 0.0.
+        key = tuple(
+            None if value is None else value.hex()
+            for value in (power, surface_htc, dt, coolant)
+        )
         if self._cache_key != key or self._cache is None:
             if self.steady_state:
                 result = self.pin.solve(

@@ -1197,6 +1197,15 @@ class TestComponent:
             assert ctx["fuel_temp"] == pytest.approx(first)
         assert component.profile == pytest.approx(before)
 
+    def test_a_sweep_at_a_new_step_size_is_solved_again(self) -> None:
+        """dt is part of the cache's key: a longer step heats further."""
+        component = FuelTemperature(triga_pin()).initialise(1.0e5)
+        first: dict = {"power": 2.0e5, "dt": 1.0}
+        second: dict = {"power": 2.0e5, "dt": 2.0}
+        component.execute(first)
+        component.execute(second)
+        assert second["fuel_temp"] > first["fuel_temp"]
+
     def test_finalize_commits(self) -> None:
         """Only finalize may advance the stored profile."""
         component = FuelTemperature(triga_pin()).initialise(1.0e5)

@@ -31,6 +31,14 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - `SubcriticalRequiredError`'s message says "source-driven equilibrium", the
   glossary's term, where it said "steady state".
 
+### Fixed
+
+- `PredictionParameter` predicts again when an input array in the context
+  is edited in place, where it handed back the last prediction. An input
+  that changes only its sign of zero, shape, dtype or type counts as a
+  change too. Each caller gets its own copy of a stored profile, so editing
+  one no longer changes what the next evaluation returns.
+
 ## [0.2.1] - 2026-12-21
 
 ### Added
