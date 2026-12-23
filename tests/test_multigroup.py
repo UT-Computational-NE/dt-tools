@@ -37,6 +37,7 @@ from dt_tools.components.multigroup import (
 from dt_tools.components.parameters import Function, Interpolated
 
 from fixtures.triga import triga_pin
+from tests.fixed import refused
 
 BETA = 0.0070
 
@@ -1606,3 +1607,48 @@ class TestPower:
         spent = twin.step({"power": 1.0e6, "burnup": 30.0})["flux"].sum()
         # Less energy per fission means more flux for the same power.
         assert spent > fresh
+
+
+class TestFixedSettings:
+    """The state is sized from the cross sections and data once (#147)."""
+
+    @staticmethod
+    def _kinetics(**kwargs):
+        """A critical two-group model, six precursor groups."""
+        kwargs.setdefault("cross_sections", critical_two_group())
+        kwargs.setdefault("data", U235_THERMAL_6GROUP)
+        return MultigroupKinetics(beta_eff=BETA, **kwargs).initialise(1.0)
+
+    def test_new_cross_sections_are_refused(self) -> None:
+        """A one-group set would meet a two-group flux."""
+        kinetics = self._kinetics()
+        cross_sections = kinetics.cross_sections
+        refused(kinetics, "cross_sections", one_group())
+        assert kinetics.cross_sections is cross_sections
+        fresh = self._kinetics()
+        Twin().add(kinetics).step({"dt": 0.01})
+        Twin().add(fresh).step({"dt": 0.01})
+        np.testing.assert_array_equal(kinetics.flux, fresh.flux)
+
+    def test_following_the_cross_sections_advice_sizes_the_flux(self) -> None:
+        """Building with the advised argument gives the new set (rule 2)."""
+        new = one_group()
+        argument = refused(self._kinetics(), "cross_sections", new)
+        kinetics = self._kinetics(**{argument: new})
+        assert kinetics.cross_sections is new
+        assert kinetics.flux.shape == (1,)
+
+    def test_new_data_are_refused(self) -> None:
+        """One-group data would meet six precursor groups."""
+        kinetics = self._kinetics()
+        refused(kinetics, "data", U235_THERMAL_6GROUP.collapse())
+        assert kinetics.data is U235_THERMAL_6GROUP
+        assert kinetics.precursors.shape == (6,)
+
+    def test_following_the_data_advice_sizes_the_precursors(self) -> None:
+        """Building with the advised argument gives the new data (rule 2)."""
+        new = U235_THERMAL_6GROUP.collapse()
+        argument = refused(self._kinetics(), "data", new)
+        kinetics = self._kinetics(**{argument: new})
+        assert kinetics.data is new
+        assert kinetics.precursors.shape == (1,)

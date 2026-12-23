@@ -22,6 +22,7 @@ from dt_tools.components.kinetics import (
     KineticsParameters,
     PointKinetics,
 )
+from tests.fixed import refused
 
 BETA = 0.0070
 GEN_TIME = 42e-6
@@ -808,3 +809,50 @@ class TestReuse:
             for component, dt, results in zip(pair, steps, in_turn):
                 results.append(run(component, dt, k))
         assert np.array_equal(in_turn, alone)
+
+
+class TestFixedSettings:
+    """The stepping method and the state's size are chosen once (#147)."""
+
+    def test_a_new_stepping_method_is_refused(self) -> None:
+        """It keeps stepping, and reporting, the method it was built with."""
+        times = np.arange(0.0, 5.0)
+        power = 50.0 * np.exp(0.01 * times)
+        component = InversePointKinetics(parameters()).initialize(power[0])
+        refused(component, "between_samples", "constant_reactivity")
+        assert component.between_samples == "linear_power"
+        assert "between_samples='linear_power'" in repr(component)
+        fresh = InversePointKinetics(parameters()).initialize(power[0])
+        np.testing.assert_array_equal(
+            invert(component, times, power), invert(fresh, times, power)
+        )
+
+    def test_following_the_stepping_advice_switches_method(self) -> None:
+        """Building with the advised argument gives the new method (rule 2)."""
+        argument = refused(
+            InversePointKinetics(parameters()),
+            "between_samples",
+            "constant_reactivity",
+        )
+        component = InversePointKinetics(
+            parameters(), **{argument: "constant_reactivity"}
+        )
+        assert component.between_samples == "constant_reactivity"
+        assert "between_samples='constant_reactivity'" in repr(component)
+
+    def test_a_new_parameter_set_is_refused(self) -> None:
+        """A one-group set would meet a six-group state."""
+        component = InversePointKinetics(parameters()).initialize(50.0)
+        refused(component, "parameters", parameters(U235_THERMAL_6GROUP.collapse()))
+        assert component.parameters.groups == 6
+        assert component.state.shape == (7,)
+
+    def test_following_the_parameters_advice_sizes_the_state(self) -> None:
+        """Building with the advised argument gives the new set (rule 2)."""
+        one_group = parameters(U235_THERMAL_6GROUP.collapse())
+        argument = refused(
+            InversePointKinetics(parameters()), "parameters", one_group
+        )
+        component = InversePointKinetics(**{argument: one_group})
+        assert component.parameters is one_group
+        assert component.initialize(50.0).state.shape == (2,)

@@ -15,7 +15,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from typing import Union
 
-from dt_tools.core.checkpoint import Checkpointable
+from dt_tools.core.checkpoint import Checkpointable, Fixed
 
 try:
     import numpy as np
@@ -42,7 +42,19 @@ class Property(Checkpointable, ABC):  # pylint: disable=too-few-public-methods
 
     Implementations must accept an array of temperatures and return an array
     of the same shape, because the solver evaluates a whole profile at once.
+
+    A property is fixed once built: a pin finds its property band from it
+    when the pin is built, so a new value would not reach the band.  Its
+    attributes can't be reassigned, and its arrays are read-only copies,
+    in a copy or an unpickled property too.  Build a new property instead.
     """
+
+    def __setstate__(self, state: dict) -> None:
+        """Restore a copy or a pickle, with its arrays read-only again."""
+        self.__dict__.update(state)
+        for value in state.values():
+            if isinstance(value, np.ndarray):
+                value.setflags(write=False)
 
     @abstractmethod
     def __call__(self, temperature: np.ndarray) -> np.ndarray:
@@ -70,8 +82,10 @@ class Polynomial(Property):
         ValueError: If no coefficients are given.
     """
 
+    coefficients = Fixed("Coefficients from the constant term upward.")
+
     def __init__(self, coefficients: Sequence[float]) -> None:
-        self.coefficients = np.asarray(coefficients, dtype=float).ravel()
+        self._coefficients = _frozen(coefficients)
         if self.coefficients.size == 0:
             raise ValueError("a polynomial needs at least one coefficient")
 
@@ -104,11 +118,14 @@ class Tabulated(Property):
             increasing, or contains a non-positive value.
     """
 
+    temperatures = Fixed("Abscissae in kelvin, strictly increasing.")
+    values = Fixed("The property at those temperatures.")
+
     def __init__(
         self, temperatures: Sequence[float], values: Sequence[float]
     ) -> None:
-        self.temperatures = np.asarray(temperatures, dtype=float).ravel()
-        self.values = np.asarray(values, dtype=float).ravel()
+        self._temperatures = _frozen(temperatures)
+        self._values = _frozen(values)
         if self.temperatures.size == 0:
             raise ValueError("a tabulated property needs at least one point")
         if self.temperatures.shape != self.values.shape:
@@ -146,6 +163,10 @@ class Function(Property):
     For correlations a polynomial cannot express -- the UZrH heat capacity
     has a ``1/T**2`` term, for instance.
 
+    A pin finds its property band by calling *func* when the pin is built,
+    and again only when its coolant temperature changes.  State inside
+    *func* that changes in between is not seen by the band.
+
     Args:
         func: Called with an array of temperatures, returning an array.
 
@@ -153,10 +174,12 @@ class Function(Property):
         TypeError: If *func* is not callable.
     """
 
+    func = Fixed("Called with an array of temperatures, returning an array.")
+
     def __init__(self, func: Callable[[np.ndarray], np.ndarray]) -> None:
         if not callable(func):
             raise TypeError(f"func must be callable, got {type(func).__name__}")
-        self.func = func
+        self._func = func
 
     def __call__(self, temperature: np.ndarray) -> np.ndarray:
         """Evaluate *func* and broadcast the result."""
@@ -169,6 +192,13 @@ class Function(Property):
         """Return a string representation."""
         name = getattr(self.func, "__name__", repr(self.func))
         return f"Function({name})"
+
+
+def _frozen(values: Sequence[float]) -> np.ndarray:
+    """*values* as a flat, read-only float array of their own."""
+    array = np.array(values, dtype=float).ravel().copy()
+    array.setflags(write=False)
+    return array
 
 
 PropertyLike = Union[

@@ -31,6 +31,7 @@ from dt_tools.components.kinetics import (
     UnresolvedStepError,
 )
 from dt_tools.components.parameters import Constant, Function, Interpolated
+from tests.fixed import refused
 
 BETA = 0.0070
 GEN_TIME = 4.6e-5
@@ -1086,3 +1087,23 @@ class TestTwinIntegration:
         for _ in range(5):
             twin.run({"rho_total": 0.5 * BETA, "dt": 0.05})
         assert component.power == pytest.approx(1.0e5)
+
+
+class TestFixedSettings:
+    """The precursor state is sized from the parameters once (#147)."""
+
+    def test_a_new_parameter_set_is_refused(self) -> None:
+        """A one-group set would meet a six-group state."""
+        component = PointKinetics(parameters()).initialise(1.0)
+        refused(component, "parameters", parameters(ONE_GROUP))
+        assert component.parameters.groups == 6
+        fresh = PointKinetics(parameters()).initialise(1.0)
+        assert march(component, 0.001, 0.1, 5) == march(fresh, 0.001, 0.1, 5)
+
+    def test_following_the_advice_sizes_the_state(self) -> None:
+        """Building with the advised argument gives the new set (rule 2)."""
+        one_group = parameters(ONE_GROUP)
+        argument = refused(PointKinetics(parameters()), "parameters", one_group)
+        component = PointKinetics(**{argument: one_group}).initialise(1.0)
+        assert component.parameters is one_group
+        assert component.state.shape == (2,)

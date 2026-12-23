@@ -10,7 +10,7 @@ from dt_tools.components.thermal.properties import (
     PropertyLike,
     as_property,
 )
-from dt_tools.core.checkpoint import Checkpointable
+from dt_tools.core.checkpoint import Checkpointable, fixed_error
 
 __all__ = ["Gap", "Layer", "Material"]
 
@@ -39,6 +39,10 @@ class Material:
     they may be given as numbers, polynomial coefficient sequences or
     callables and will be objects afterwards.
 
+    A material is fixed once built: a pin finds its property band from
+    the correlations when it is built, so a new value would not reach it.
+    Build a new material, and a new pin from it.
+
     Attributes:
         name: Identifier, used in error messages.
         conductivity: Thermal conductivity, W/m/K.
@@ -65,6 +69,25 @@ class Material:
                 raise type(exc)(
                     f"{self.name!r}: {attribute} is invalid: {exc}"
                 ) from None
+        object.__setattr__(self, "_built", True)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Set a field while the material is built, and refuse after.
+
+        Raises:
+            AttributeError: Once the material is built.
+        """
+        if self.__dict__.get("_built", False):
+            raise fixed_error(self, name, then=", and a new pin from it")
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        """Refuse, as for a reassignment.
+
+        Raises:
+            AttributeError: Always.
+        """
+        raise fixed_error(self, name, then=", and a new pin from it")
 
     @classmethod
     def from_density(

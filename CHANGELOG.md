@@ -30,9 +30,29 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   `CITATION.cff` gives his ORCID.
 - `SubcriticalRequiredError`'s message says "source-driven equilibrium", the
   glossary's term, where it said "steady state".
+- Settings an object builds something from once, when it is built, are
+  read-only, and reassigning one raises `AttributeError` saying to build a
+  new object with the value you want. Before, a reassignment raised nothing
+  and was ignored or half-applied. This breaks code that reassigns one, so
+  the next release is a minor one. They are `BatemanComponent.key_prefix`
+  and `.nuclide_names`, `ChainBatemanComponent.chain`, `DecayChain.nuclides`,
+  `PointKinetics.parameters`, `InversePointKinetics.parameters` and
+  `.between_samples`, `MultigroupKinetics.cross_sections` and `.data`,
+  `FuelPin.stack` and `.length`, `FuelTemperature.pin`, every field of a
+  `Material`, the attributes of the thermal properties `Polynomial`,
+  `Tabulated` and `Function`, `PredictionComponent.strategy` (and so
+  `XsSetComponent.strategy`), `PredictionParameter.strategy`, and
+  `XsSetCrossSections.key` and `.names`. The arrays of a `Polynomial` or
+  `Tabulated` property are read-only copies. `dt_tools.core.checkpoint.Fixed`
+  makes such a setting.
 
 ### Fixed
 
+- A `FuelPin` finds its property band again when its coolant temperature
+  changes, as `FuelTemperature` with a `coolant_key` changes it. The band
+  stayed where the pin was built, so a coolant moved across a root of a
+  correlation was solved on the wrong band, and the profile came out wrong
+  with no error. Setting the temperature it already has costs nothing.
 - A checkpoint of `KineticsParameters` keeps a reassigned parameter or
   `data`. It rebuilt them from the constructor's first arguments, as it
   still does for a subclass.
