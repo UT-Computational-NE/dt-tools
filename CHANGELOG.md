@@ -31,6 +31,12 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - `SubcriticalRequiredError`'s message says "source-driven equilibrium", the
   glossary's term, where it said "steady state".
 
+### Fixed
+
+- A checkpoint of `KineticsParameters` keeps a reassigned parameter or
+  `data`. It rebuilt them from the constructor's first arguments, as it
+  still does for a subclass.
+
 ## [0.2.1] - 2026-12-21
 
 ### Added
