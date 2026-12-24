@@ -219,6 +219,8 @@ class PredictionComponent(Component):
             ``isTrained`` as False.
     """
 
+    configuration_attrs = ("predict",)
+
     strategy = _Fixed("The trained prediction strategy.")
 
     def __init__(
@@ -333,6 +335,8 @@ class PredictionParameter(Parameter):
         ValueError: If the strategy does not predict *feature*, declares no
             features, or reports ``isTrained`` as False.
     """
+
+    configuration_attrs = ("feature", "predict")
 
     strategy = _Fixed("The trained prediction strategy.")
 

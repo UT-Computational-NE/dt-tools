@@ -168,6 +168,8 @@ class DecayChain(Checkpointable):
             :class:`~dt_tools.components.xs.CrossSection`.
     """
 
+    configuration_attrs = ("transitions", "fission_xs")
+
     nuclides = _Fixed("Species in the chain, in vector order.")
 
     def __init__(
@@ -501,6 +503,7 @@ class BatemanComponent(Component):
     """
 
     state_attrs = ("_N",)
+    configuration_attrs = ("dt_key",)
 
     nuclide_names = _Fixed("Nuclide names, in vector order.")
     key_prefix = _Fixed("Prefix of the published concentration keys.")
@@ -727,6 +730,8 @@ class ChainBatemanComponent(BatemanComponent, ABC):
         key_prefix: Prefix for the published concentration keys.
         dt_key: Context key holding the step size.
     """
+
+    configuration_attrs = ("flux_key", "dt_key")
 
     nuclide_names = _Fixed("Nuclide names, in vector order.", argument="chain")
     chain = _Fixed("The chain to solve.")

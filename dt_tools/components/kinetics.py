@@ -368,13 +368,20 @@ class KineticsParameters(Checkpointable):
 
     The five parameters can be reassigned later, in any form the
     constructor takes: ``params.beta_eff = 0.0072``.  A checkpoint keeps
-    the reassignment, and a reassigned ``data``, except in a subclass, which
-    is rebuilt from its own constructor's arguments.
+    the reassignment, and a reassigned ``data``, except in a subclass with
+    its own constructor, which is rebuilt from its own arguments.  A
+    fraction or decay constant left to the data's values is kept as the
+    :class:`~dt_tools.components.parameters.Constant` it was stored as.
 
     Raises:
         TypeError: If a parameter is not a number, sequence, callable or
             :class:`~dt_tools.components.parameters.Parameter`.
     """
+
+    configuration_attrs = (
+        "data", "beta_eff", "generation_time", "source", "fractions",
+        "decay_constants",
+    )
 
     #: The five parameters, in the constructor's order.
     _PARAMETER_NAMES = (
@@ -417,21 +424,6 @@ class KineticsParameters(Checkpointable):
         state = self.__dict__.copy()
         state["_reused"] = None
         return state
-
-    def checkpoint_args(self) -> tuple[tuple[Any, ...], dict[str, Any]]:
-        """Rebuild from the data and parameters as they are now.
-
-        Not from the constructor's arguments, which a reassignment leaves
-        behind.  Each parameter is already a Parameter, so it is stored as
-        one: a callable wrapped in a Function is stored as that Function.
-
-        A subclass is rebuilt from its own constructor's arguments, as
-        before: what they mean is its own, so it overrides this to keep a
-        reassignment.
-        """
-        if type(self) is not KineticsParameters:  # pylint: disable=unidiomatic-typecheck
-            return super().checkpoint_args()
-        return (self.data,), dict(zip(self._PARAMETER_NAMES, self._parameters))
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Set an attribute, making any of the five parameters a Parameter.
@@ -851,6 +843,11 @@ class PointKinetics(_PointKineticsState):
         ValueError: If *efold_limit* is not positive.
     """
 
+    configuration_attrs = (
+        "reactivity_key", "dt_key", "power_key", "precursor_key",
+        "efold_limit",
+    )
+
     def __init__(  # pylint: disable=too-many-arguments
         self,
         parameters: KineticsParameters,
@@ -1204,6 +1201,8 @@ class InversePointKinetics(_PointKineticsState):
         ImportError: If it is ``"constant_reactivity"`` and scipy is not
             installed.
     """
+
+    configuration_attrs = ("power_key", "dt_key", "reactivity_key", "precursor_key")
 
     between_samples = _Fixed(
         'How power runs between samples: ``"linear_power"`` or '

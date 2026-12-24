@@ -86,6 +86,11 @@ class MultigroupCrossSections(Checkpointable):  # pylint: disable=too-many-insta
             :class:`~dt_tools.components.parameters.Parameter`.
     """
 
+    configuration_attrs = (
+        "groups", "total", "scatter", "nu_fission", "chi", "diffusion",
+        "buckling", "velocities", "kappa_fission", "volume", "name",
+    )
+
     def __init__(  # pylint: disable=too-many-arguments
         self,
         groups: int,

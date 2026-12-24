@@ -300,6 +300,7 @@ class Filter(Checkpointable, ABC):
     """
 
     state_attrs = ("_last_input", "_seen")
+    configuration_attrs = ("key",)
 
     def __init__(self, key: str) -> None:
         if not str(key):
@@ -465,6 +466,10 @@ class ScalarKalman(Filter):
     """
 
     state_attrs = ("_last_input", "_seen", "_estimate", "_variance", "_innovation")
+    configuration_attrs = (
+        "key", "process_variance", "measurement_variance", "transition",
+        "observation",
+    )
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -630,6 +635,7 @@ class HoldLastGood(Filter):
     """
 
     state_attrs = ("_last_input", "_seen", "_last_good", "_held")
+    configuration_attrs = ("key", "above", "below", "max_held")
 
     def __init__(
         self,
@@ -793,6 +799,7 @@ class Estimator(Component):
     """
 
     state_attrs = ("_committed",)
+    configuration_attrs = ("conditioner", "estimate_key")
 
     def __init__(
         self,
