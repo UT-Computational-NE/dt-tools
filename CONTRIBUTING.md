@@ -204,6 +204,19 @@ a `deepcopy` brought its arrays back writable. `test_a_negative_zero_is_seen`,
 `test_a_new_shape_is_seen` and `test_a_copy_freezes_its_own_set` each fail
 when their part is undone.
 
+A stored result kept safe by copying is copied as deep as a caller can
+reach. What a caller is handed shares nothing it can edit with the stored
+result, or with an object that whatever computed the result keeps.
+
+**Example:** `PredictionParameter` in `dt_tools/components/ml.py` stores a
+copy of each prediction and hands back a copy on every evaluation. Review 1
+of #145 found it handing back the predictor's own array on a miss, and
+review 3 found `ndarray.copy()` on an object array, which shares the lists
+the array holds. `_copy` now sends an object array to `deepcopy`.
+`test_a_new_prediction_is_handed_back_as_a_copy` and
+`test_an_object_array_prediction_is_copied_deeply` each fail when their
+part is undone.
+
 ## Changelog
 
 A PR that changes user-visible behavior adds a line under `[Unreleased]` in

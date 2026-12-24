@@ -65,7 +65,8 @@ Requires numpy::
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from typing import Any
 
 from dt_tools.components.parameters import Parameter
@@ -309,9 +310,12 @@ class PredictionParameter(Parameter):
     strategy's input features are :attr:`depends_on`, so a component given
     this parameter requires them, and the resolver checks they are produced.
 
-    The strategy predicts again only when an input changes.  A component
+    The strategy predicts again only when an input changes: its type,
+    dtype, shape or bytes, so an array edited in place counts.  A component
     evaluates its parameters on every sweep of every step, and inputs such
-    as rod positions or burnup change rarely.
+    as rod positions or burnup change rarely.  An input numpy cannot make
+    a plain array of, such as a ragged list or an object, is predicted
+    every time.
 
     A size-1 prediction is returned as a float.
 
@@ -349,7 +353,7 @@ class PredictionParameter(Parameter):
                 f"{type(strategy).__name__} is not trained, so it cannot "
                 "predict; train or load it first"
             )
-        self._last: tuple[list[Any], Any] | None = None
+        self._last: tuple[list[tuple[tuple, np.ndarray]], Any] | None = None
 
     @property
     def depends_on(self) -> frozenset[str]:
@@ -359,22 +363,33 @@ class PredictionParameter(Parameter):
     def _evaluate(self, ctx: Mapping[str, Any]) -> Any:
         """Predict at *ctx*, unless its inputs are the last ones seen.
 
+        Each evaluation hands back its own copy of the prediction, and the
+        stored one is a copy too, so neither a caller nor a predictor that
+        reuses its own array can change what a later evaluation returns.
+
         Raises:
             KeyError: If the strategy returns nothing for :attr:`feature`.
         """
         values = [ctx[name] for name in self.input_names]
-        if self._last is not None and all(
-            np.array_equal(new, old) for new, old in zip(values, self._last[0])
+        inputs = _inputs(values)
+        if (
+            inputs is not None
+            and self._last is not None
+            and _same(inputs, self._last[0])
         ):
-            return self._last[1]
+            return _copy(self._last[1])
         predicted = self.predict(self.strategy, dict(zip(self.input_names, values)))
         if self.feature not in predicted:
             raise KeyError(
                 f"{type(self.strategy).__name__} returned {sorted(predicted)}, "
                 f"not {self.feature!r}"
             )
-        value = _as_scalar(predicted[self.feature])
-        self._last = (values, value)
+        value = _copy(_as_scalar(predicted[self.feature]))
+        if inputs is not None:
+            # The bits are copied now, so an input edited in place later
+            # does not match them.
+            stored = [(head, bits.copy()) for head, bits in inputs]
+            self._last = (stored, _copy(value))
         return value
 
     def __repr__(self) -> str:
@@ -383,6 +398,73 @@ class PredictionParameter(Parameter):
             f"PredictionParameter({type(self.strategy).__name__}, "
             f"{self.feature!r}, depends_on={sorted(self.input_names)!r})"
         )
+
+
+#: The unsigned integer type of each item size, to compare items by bits.
+_UNSIGNED = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}
+
+
+def _inputs(values: Sequence[Any]) -> list[tuple[tuple, np.ndarray]] | None:
+    """Each input's type, dtype and shape, and its bits.
+
+    The predictor reads each input as given, so ``0`` and ``0.0``, a list and
+    an array, and ``-0.0`` and ``0.0`` each count as different inputs.  The
+    bits are a view where the item size allows, so checking a large input
+    against the stored one costs no copy of it.
+
+    None when an input has no plain array form, so it is predicted every
+    time: numpy refuses it (a ragged list, or an object whose ``__array__``
+    raises), or it is of object dtype.
+    """
+    inputs = []
+    for value in values:
+        # numpy calls the input's own __array__, which may raise anything,
+        # and refuses to view an object array's pointers as integers.
+        try:
+            array = np.asarray(value)
+            head = (type(value), array.dtype.str, array.shape)
+            inputs.append((head, _bits(array)))
+        except Exception:  # pylint: disable=broad-exception-caught
+            return None
+    return inputs
+
+
+def _bits(array: np.ndarray) -> np.ndarray:
+    """*array*'s items as unsigned integers of their size, a view if it can be.
+
+    An item size with no unsigned type, such as a complex or a string's,
+    is taken as bytes.
+    """
+    unsigned = _UNSIGNED.get(array.dtype.itemsize)
+    if unsigned is None:
+        return np.ascontiguousarray(array).reshape(-1).view(np.uint8)
+    return array.view(unsigned)
+
+
+def _same(
+    inputs: list[tuple[tuple, np.ndarray]],
+    stored: list[tuple[tuple, np.ndarray]],
+) -> bool:
+    """Whether every input has the stored type, dtype, shape and bits."""
+    return all(
+        head == stored_head and np.array_equal(bits, stored_bits)
+        for (head, bits), (stored_head, stored_bits) in zip(inputs, stored)
+    )
+
+
+def _copy(value: Any) -> Any:
+    """A copy of a prediction no one else holds.
+
+    A float is handed back as it is, since it cannot be edited, and an array
+    of numbers by its own copy, which is cheaper than ``deepcopy``.  An
+    array of objects is copied deeply, as anything else is, since its own
+    copy would share the objects it holds.
+    """
+    if isinstance(value, float):
+        return value
+    if isinstance(value, np.ndarray) and not value.dtype.hasobject:
+        return value.copy()
+    return deepcopy(value)
 
 
 def _as_scalar(value: Any) -> Any:
