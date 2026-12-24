@@ -19,7 +19,8 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
 
 __all__ = ["FuelTemperature", "SurfaceHTC"]
 
-#: The pin's settings a solve reads, besides its coolant temperature.
+#: The pin's settings a solve reads, besides its coolant temperature.  The
+#: same names as ``FuelPin.configuration_attrs``, which a test checks.
 _PIN_SETTINGS = ("surface_htc", "pin_count", "atol", "rtol", "max_iterations")
 
 

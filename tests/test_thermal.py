@@ -21,6 +21,7 @@ from dt_tools.components.thermal import (
     Tabulated,
     as_property,
 )
+from dt_tools.components.thermal.component import _PIN_SETTINGS
 from dt_tools.components.thermal.pin import _solve_tridiagonal
 
 # The concrete element these golden values are tuned to.  Repository data,
@@ -946,6 +947,11 @@ def counted(component: FuelTemperature) -> list:
 class TestLivePinSettings:
     """A pin setting changed between two sweeps of a step is solved again,
     and one left alone is not (#148)."""
+
+    def test_the_key_holds_every_setting_a_checkpoint_keeps(self) -> None:
+        """The pin's editable settings are the ones the solve reads, so a
+        new one added to either list must join the other."""
+        assert sorted(_PIN_SETTINGS) == sorted(FuelPin.configuration_attrs)
 
     @pytest.mark.parametrize("name, built, changed", [
         ("surface_htc", 1000.0, 2000.0),
