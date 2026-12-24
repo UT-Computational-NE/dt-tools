@@ -98,6 +98,7 @@ from dt_tools.components.parameters import (
     ParameterLike,
     as_parameter,
 )
+from dt_tools.core.checkpoint import _Fixed
 
 try:
     import numpy as np
@@ -384,6 +385,9 @@ class XsSetCrossSections(MultigroupCrossSections):
         ValueError: If speeds are given both here and in *names*.
     """
 
+    key = _Fixed("Context key the set is published under.")
+    names = _Fixed("What each group constant is called inside the set.")
+
     def __init__(  # pylint: disable=too-many-arguments
         self,
         groups: int,
@@ -407,8 +411,8 @@ class XsSetCrossSections(MultigroupCrossSections):
                 )
             parameters["velocities"] = as_parameter(velocities)
         super().__init__(groups, volume=volume, name=name, **parameters)
-        self.key = key
-        self.names = names
+        self._key = key
+        self._names = names
 
     def __repr__(self) -> str:
         """Return a string representation."""

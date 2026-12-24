@@ -22,6 +22,7 @@ from dt_tools.components.multigroup.xs_set import (
     xs_set_parameters,
 )
 from dt_tools.components.parameters import FromKey
+from tests.fixed import refused
 
 # A two-group set, given twice: once the way xs_tools stores it, and once
 # the way MultigroupCrossSections takes it. Everything below turns on the
@@ -602,3 +603,65 @@ class TestEndToEnd:
         assert isinstance(context["xsset"], XSSet)
         assert context["k_eff"] == pytest.approx(expected, rel=1e-6)
         assert twin.run({"bank": 2.0, "power": 1.1e6})["k_eff"] < expected
+
+
+class TestFixedSettings:
+    """The parameters and the features are built once (#147)."""
+
+    def test_a_new_key_is_refused(self) -> None:
+        """The parameters were built to read the old key."""
+        cross_sections = XsSetCrossSections(2, volume=VOLUME)
+        refused(cross_sections, "key", "other")
+        assert cross_sections.key == "xsset"
+        assert cross_sections.depends_on == {"xsset"}
+        assert "key='xsset'" in repr(cross_sections)
+
+    def test_following_the_key_advice_reads_the_new_key(self) -> None:
+        """Building with the advised argument gives the new key (rule 2)."""
+        argument = refused(XsSetCrossSections(2), "key", "other")
+        cross_sections = XsSetCrossSections(
+            2, volume=VOLUME, **{argument: "other"}
+        )
+        assert cross_sections.key == "other"
+        assert cross_sections.depends_on == {"other"}
+        k, _ = cross_sections.evaluate({"other": xs_set()}).solve()
+        assert k == pytest.approx(hand_built().evaluate({}).solve()[0])
+
+    def test_new_names_are_refused(self) -> None:
+        """The parameters were built to read the old names."""
+        cross_sections = XsSetCrossSections(2, volume=VOLUME)
+        names = cross_sections.names
+        refused(cross_sections, "names", XsSetNames(removal="REM"))
+        assert cross_sections.names is names
+        k, _ = cross_sections.evaluate({"xsset": xs_set()}).solve()
+        assert k == pytest.approx(hand_built().evaluate({}).solve()[0])
+
+    def test_following_the_names_advice_reads_the_new_names(self) -> None:
+        """Building with the advised argument gives the new names (rule 2)."""
+        new = XsSetNames(removal="REM")
+        argument = refused(XsSetCrossSections(2), "names", new)
+        cross_sections = XsSetCrossSections(2, volume=VOLUME, **{argument: new})
+        assert cross_sections.names is new
+        renamed = xs_set(REM=np.array(REMOVAL))
+        del renamed["XSRM"]
+        k, _ = cross_sections.evaluate({"xsset": renamed}).solve()
+        assert k == pytest.approx(hand_built().evaluate({}).solve()[0])
+
+    def test_a_component_refuses_a_new_strategy(self) -> None:
+        """XsSetComponent inherits PredictionComponent's refusal."""
+        strategy = StubStrategy()
+        component = XsSetComponent(strategy, predict=strategy)
+        refused(component, "strategy", StubStrategy(outputs=("other",)))
+        assert component.strategy is strategy
+        assert component.provides == {"xsset"}
+
+    def test_following_the_component_advice_takes_its_features(self) -> None:
+        """Building with the advised argument gives the new strategy (rule 2)."""
+        other = StubStrategy(outputs=("other",))
+        strategy = StubStrategy()
+        argument = refused(
+            XsSetComponent(strategy, predict=strategy), "strategy", other
+        )
+        component = XsSetComponent(**{argument: other}, predict=other)
+        assert component.strategy is other
+        assert component.provides == {"other"}

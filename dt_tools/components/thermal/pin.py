@@ -22,7 +22,7 @@ from collections.abc import Callable, Sequence
 from typing import Union
 
 from dt_tools.components.thermal.materials import Gap, Layer, Material
-from dt_tools.core.checkpoint import Checkpointable
+from dt_tools.core.checkpoint import Checkpointable, _Fixed
 
 try:
     import numpy as np
@@ -141,6 +141,9 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
     # solve reads them.  A test checks that the two lists agree.
     configuration_attrs = ("surface_htc", "pin_count", "atol", "rtol", "max_iterations")
 
+    stack = _Fixed("Layers and gaps from the centre outward.")
+    length = _Fixed("Active length of the pin, m.")
+
     def __init__(  # pylint: disable=too-many-arguments
         self,
         stack: Sequence[Union[Layer, Gap]],
@@ -153,9 +156,9 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         rtol: float = 1e-10,
         max_iterations: int = 100,
     ) -> None:
-        self.stack = tuple(stack)
-        self.length = float(length)
-        self.coolant_temperature = float(coolant_temperature)
+        self._stack = tuple(stack)
+        self._length = float(length)
+        self._coolant_temperature = float(coolant_temperature)
         self.surface_htc = surface_htc
         self.pin_count = int(pin_count)
         self.atol = float(atol)
@@ -287,6 +290,27 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         self.heated_volume = heated_volume
 
     # -- Properties ---------------------------------------------------
+
+    @property
+    def coolant_temperature(self) -> float:
+        """Bulk coolant temperature, K.
+
+        Setting a new value finds the property band again, as if the pin
+        were built at it.  Setting the value it already has costs nothing,
+        which matters to :class:`FuelTemperature`, which sets it on every
+        sweep.
+        """
+        return self._coolant_temperature
+
+    @coolant_temperature.setter
+    def coolant_temperature(self, value: float) -> None:
+        value = float(value)
+        # By value, not by bits (rule 9), because the band reads the
+        # coolant only through its nearest point on a 1 K grid: -0.0 and
+        # 0.0 find the same band, and a NaN, never equal, scans each time.
+        if value != self._coolant_temperature:
+            self._coolant_temperature = value
+            self._band_lo, self._band_hi = self._property_band()
 
     @property
     def cells(self) -> int:

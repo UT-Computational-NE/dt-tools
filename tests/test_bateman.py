@@ -1,6 +1,8 @@
 """Tests for the generalised Bateman solver."""
 
 import math
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
 import pytest
@@ -13,7 +15,9 @@ from dt_tools.components import (
     Nuclide,
     Transition,
 )
+from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.resolve import MissingFinalizeKeysError
+from tests.fixed import refused, refused_deletion
 
 
 # --- Helpers ---------------------------------------------------------
@@ -530,3 +534,114 @@ class TestEquilibrium:
         assert chain.equilibrium(1e13)[0] > 0.0
         with pytest.raises(ValueError, match="no removal path"):
             chain.equilibrium(0.0)
+
+
+class TestFixedSettings:
+    """A setting the inventory is built from once can't be reassigned (#147)."""
+
+    def test_a_new_key_prefix_is_refused(self) -> None:
+        """A user's subclass refuses it, and keeps publishing the old keys."""
+        component = Decayer(simple_chain(), {"a": 1.0})
+        refused(component, "key_prefix", "m_")
+        assert component.key_prefix == "n_"
+        ctx: dict = {}
+        component.execute(ctx)
+        assert ctx == {"n_a": 1.0, "n_b": 0.0}
+
+    def test_following_the_key_prefix_advice_publishes_new_keys(self) -> None:
+        """Building with the advised argument gives the new prefix (rule 2)."""
+        argument = refused(Decayer(simple_chain()), "key_prefix", "m_")
+        component = Decayer(simple_chain(), {"a": 1.0}, **{argument: "m_"})
+        assert component.key_prefix == "m_"
+        ctx: dict = {}
+        component.execute(ctx)
+        assert ctx == {"m_a": 1.0, "m_b": 0.0}
+
+    def test_deleting_a_setting_is_refused(self) -> None:
+        """A deletion is refused as a reassignment is, and changes nothing."""
+        component = Decayer(simple_chain())
+        refused_deletion(component, "key_prefix")
+        assert component.key_prefix == "n_"
+
+    def test_the_class_holds_the_documented_descriptor(self) -> None:
+        """Read off the class, a setting is what the API reference documents."""
+        assert isinstance(BatemanComponent.key_prefix, _Fixed)
+        assert BatemanComponent.key_prefix.__doc__ == (
+            "Prefix of the published concentration keys."
+        )
+
+    def test_new_nuclide_names_are_refused(self) -> None:
+        """Reversed names would store by one order and read by the other."""
+        component = Held(["a", "b"])
+        refused(component, "nuclide_names", ("b", "a"))
+        assert component.nuclide_names == ("a", "b")
+        component.set_inventory({"a": 10.0, "b": 20.0})
+        assert component.inventory_of("a") == 10.0
+        assert list(component.inventory) == [10.0, 20.0]
+
+    def test_following_the_nuclide_names_advice_orders_the_vector(self) -> None:
+        """Building with the advised argument gives the new order (rule 2)."""
+        argument = refused(Held(["a", "b"]), "nuclide_names", ("b", "a"))
+        component = Held(**{argument: ("b", "a")})
+        component.set_inventory({"a": 10.0, "b": 20.0})
+        assert component.nuclide_names == ("b", "a")
+        assert list(component.inventory) == [20.0, 10.0]
+
+    def test_a_chain_component_advises_a_new_chain_for_new_names(self) -> None:
+        """Its names come from the chain, so the advice names the chain."""
+        argument = refused(Decayer(simple_chain()), "nuclide_names", ("x",))
+        assert argument == "chain"
+        component = Decayer(**{argument: DecayChain([Nuclide("x")])})
+        assert component.nuclide_names == ("x",)
+
+    def test_a_new_chain_is_refused(self) -> None:
+        """The inventory's size and keys come from the chain it was built with."""
+        chain = simple_chain()
+        component = Decayer(chain, {"a": 1.0})
+        bigger = DecayChain([Nuclide("a"), Nuclide("b"), Nuclide("c")])
+        refused(component, "chain", bigger)
+        assert component.chain is chain
+        component.finalize_step({"dt": 1.0, "flux": 0.0})
+        assert component.inventory.shape == (2,)
+
+    def test_following_the_chain_advice_sizes_the_inventory(self) -> None:
+        """Building with the advised argument gives the new chain (rule 2)."""
+        bigger = DecayChain([Nuclide("a"), Nuclide("b"), Nuclide("c")])
+        argument = refused(Decayer(simple_chain()), "chain", bigger)
+        component = Decayer(**{argument: bigger})
+        assert component.chain is bigger
+        assert component.nuclide_names == ("a", "b", "c")
+
+    def test_new_nuclides_are_refused(self) -> None:
+        """New decay constants would meet the old absorption and index."""
+        chain = simple_chain()
+        before = chain.matrix(1.0)
+        absorbing = (
+            Nuclide("a", decay_constant=1.0, absorption_xs=5.0),
+            Nuclide("b", decay_constant=1e-3),
+        )
+        refused(chain, "nuclides", absorbing)
+        refused(chain, "nuclides", tuple(reversed(chain.nuclides)))
+        assert chain.names == ("a", "b")
+        np.testing.assert_array_equal(chain.matrix(1.0), before)
+
+    def test_following_the_nuclides_advice_builds_their_matrix(self) -> None:
+        """Building with the advised argument gives the new matrix (rule 2)."""
+        absorbing = (
+            Nuclide("a", decay_constant=1.0, absorption_xs=5.0),
+            Nuclide("b", decay_constant=1e-3),
+        )
+        argument = refused(simple_chain(), "nuclides", absorbing)
+        chain = DecayChain(**{argument: absorbing})
+        assert chain.nuclides == absorbing
+        assert chain.matrix(1.0)[0, 0] == -6.0
+
+
+class Held(BatemanComponent):
+    """Nuclides that neither decay nor are produced."""
+
+    name = "held"
+
+    def transition_matrix(self, ctx: Mapping[str, Any]) -> np.ndarray:
+        """No removal and no production."""
+        return np.zeros((len(self.nuclide_names),) * 2)

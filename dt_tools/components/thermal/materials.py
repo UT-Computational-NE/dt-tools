@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 from dt_tools.components.thermal.properties import (
@@ -10,25 +10,46 @@ from dt_tools.components.thermal.properties import (
     PropertyLike,
     as_property,
 )
-from dt_tools.core.checkpoint import Checkpointable
+from dt_tools.core.checkpoint import Checkpointable, _Fixed, _fixed_error
 
 __all__ = ["Gap", "Layer", "Material"]
 
+#: What else a new material needs, after a refused field.
+_NEW_PIN = ", and a new pin from it"
+
+#: How a scaled heat capacity is rebuilt: through the material.
+_FROM_DENSITY = ", through from_density" + _NEW_PIN
+
 
 class _Scaled(Checkpointable):  # pylint: disable=too-few-public-methods
-    """A property times a constant, as a callable a checkpoint can store."""
+    """A property times a constant, as a callable a checkpoint can store.
+
+    Fixed once built, like the properties: a pin finds its band from it.
+    :meth:`Material.from_density` is how a user builds one, so the refusal
+    advises a new material from it, with the density or specific heat.
+    """
+
+    factor = _Fixed(
+        "The constant.", argument="density", build="Material", then=_FROM_DENSITY
+    )
+    prop = _Fixed(
+        "The property it multiplies.",
+        argument="specific_heat",
+        build="Material",
+        then=_FROM_DENSITY,
+    )
 
     def __init__(self, factor: float, prop: PropertyLike) -> None:
-        self.factor = float(factor)
-        self.prop = as_property(prop)
+        self._factor = float(factor)
+        self._prop = as_property(prop)
 
     def __call__(self, temperature: Any) -> Any:
         """The scaled value at *temperature*."""
-        return self.factor * self.prop(temperature)
+        return self._factor * self._prop(temperature)
 
     def __repr__(self) -> str:
         """Return a string representation."""
-        return f"{self.factor:g} * {self.prop!r}"
+        return f"{self._factor:g} * {self._prop!r}"
 
 
 @dataclass
@@ -38,6 +59,10 @@ class Material:
     Both properties are normalised to :class:`Property` on construction, so
     they may be given as numbers, polynomial coefficient sequences or
     callables and will be objects afterwards.
+
+    A material is fixed once built: a pin finds its property band from
+    the correlations when it is built, so a new value would not reach it.
+    Build a new material, and a new pin from it.
 
     Attributes:
         name: Identifier, used in error messages.
@@ -65,6 +90,38 @@ class Material:
                 raise type(exc)(
                     f"{self.name!r}: {attribute} is invalid: {exc}"
                 ) from None
+        object.__setattr__(self, "_built", True)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Set a field while the material is built, and refuse after.
+
+        Raises:
+            AttributeError: For a field, once the material is built.
+        """
+        self._refuse_a_built_field(name)
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        """Refuse a field, as for a reassignment.
+
+        Raises:
+            AttributeError: For a field, once the material is built.
+        """
+        self._refuse_a_built_field(name)
+        object.__delattr__(self, name)
+
+    def _refuse_a_built_field(self, name: str) -> None:
+        """Raise if *name* is a field, or the lock, and the material is built."""
+        if not self.__dict__.get("_built", False):
+            return
+        if name == "_built":
+            raise AttributeError(
+                f"{type(self).__name__}._built marks the material as built, "
+                "so it can't be changed. Build a new "
+                f"{type(self).__name__} with the values you want."
+            )
+        if name in {field.name for field in fields(self)}:
+            raise _fixed_error(self, name, then=_NEW_PIN)
 
     @classmethod
     def from_density(

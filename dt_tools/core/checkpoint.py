@@ -158,6 +158,117 @@ class Checkpointable:
             setattr(self, attribute, deepcopy(state[key]))
 
 
+class _Fixed:
+    """An attribute set when its object is built, and refused after.
+
+    For a setting the object builds something from once, in ``__init__``:
+    a key table, a mesh, a feature list.  Reassigning it would leave what
+    was built from it behind, so it is read-only, and the refusal says to
+    build a new object instead.  A checkpoint rebuilds the object from its
+    constructor call, which a fixed attribute can't drift from.
+
+    The value lives in the private attribute of the same name, with a
+    leading underscore, which ``__init__`` sets.
+
+    Example:
+        A pin whose length is fixed::
+
+            class Pin(Checkpointable):
+                length = _Fixed("Active length, m.")
+
+                def __init__(self, length: float) -> None:
+                    self._length = float(length)
+
+        ``Pin(1.0).length = 2.0`` then raises :class:`AttributeError`:
+        "Pin.length is fixed when the object is built, so it can't be
+        reassigned. Build a new Pin with the length you want."
+
+    Args:
+        doc: The attribute's docstring.
+        argument: The constructor argument that sets it, when that is not
+            the attribute's own name.
+        build: What to build a new one of, when the user doesn't build the
+            owner's class directly.  As for :func:`_fixed_error`.
+        then: Added to the advice, as for :func:`_fixed_error`.
+    """
+
+    def __init__(
+        self,
+        doc: str,
+        *,
+        argument: str | None = None,
+        build: str | None = None,
+        then: str = "",
+    ) -> None:
+        self.__doc__ = doc
+        self._advice = {"argument": argument, "build": build, "then": then}
+        self._name = ""
+        self._private = ""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        """Take the attribute's name from the class body."""
+        self._name = name
+        self._private = f"_{name}"
+
+    def __get__(self, instance: Any, owner: type | None = None) -> Any:
+        """The value set in ``__init__``, or this descriptor on the class."""
+        if instance is None:
+            return self
+        return getattr(instance, self._private)
+
+    def __set__(self, instance: Any, value: Any) -> None:
+        """Refuse, saying to build a new object.
+
+        Raises:
+            AttributeError: Always.
+        """
+        raise _fixed_error(instance, self._name, **self._advice)
+
+    def __delete__(self, instance: Any) -> None:
+        """Refuse, as for a reassignment.
+
+        Raises:
+            AttributeError: Always.
+        """
+        raise _fixed_error(instance, self._name, **self._advice)
+
+
+def _fixed_error(
+    owner: Any,
+    attribute: str,
+    *,
+    argument: str | None = None,
+    build: str | None = None,
+    then: str = "",
+) -> AttributeError:
+    """The refusal to reassign an attribute fixed when *owner* was built.
+
+    :class:`_Fixed` raises it, and so does a class that can't use a
+    descriptor, such as a dataclass that fixes its fields.
+
+    Args:
+        owner: The object refusing.
+        attribute: The attribute's name.
+        argument: The constructor argument that sets it, when that is not
+            *attribute*.
+        build: The class to build a new one of, when that is not *owner*'s:
+            for a private helper, the public class the user builds it
+            through.
+        then: Added to the advice, for what else has to be rebuilt, such
+            as ", and a new pin from it".
+
+    Returns:
+        The error, naming the attribute and the class, and ending with
+        what to build instead.
+    """
+    cls = type(owner).__name__
+    return AttributeError(
+        f"{cls}.{attribute} is fixed when the object is built, so it can't "
+        f"be reassigned. Build a new {build or cls} with the "
+        f"{argument or attribute} you want{then}."
+    )
+
+
 def check_state_keys(owner: Any, state: Mapping[str, Any], expected: Any) -> None:
     """Refuse a state whose entries are not the ones *owner* saves.
 

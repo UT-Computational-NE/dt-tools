@@ -1,6 +1,8 @@
 """Tests for the fuel-pin thermal solver."""
 
+import copy
 import math
+import pickle
 
 import numpy as np
 import pytest
@@ -23,6 +25,7 @@ from dt_tools.components.thermal import (
 )
 from dt_tools.components.thermal.component import _PIN_SETTINGS
 from dt_tools.components.thermal.pin import _solve_tridiagonal
+from tests.fixed import refused, refused_deletion
 
 # The concrete element these golden values are tuned to.  Repository data,
 # not library data -- see fixtures/triga.py.
@@ -1556,3 +1559,361 @@ class TestTwinIntegration:
         assert ctx["power"] == pytest.approx(
             5.0e5 - 2.0e3 * (ctx["fuel_temp"] - 293.15), rel=1e-6
         )
+
+
+# --- Settings fixed when built (#147) --------------------------------
+
+
+class TestFixedPin:
+    """The mesh is built from the stack and the length once."""
+
+    def test_a_new_stack_is_refused(self) -> None:
+        """The pin keeps the mesh it was built with."""
+        pin = solid_pin()
+        stack = pin.stack
+        refused(pin, "stack", stack + stack)
+        assert pin.stack is stack
+        np.testing.assert_array_equal(pin.solve(POWER), solid_pin().solve(POWER))
+
+    def test_following_the_stack_advice_meshes_the_new_stack(self) -> None:
+        """Building with the advised argument gives the new mesh (rule 2)."""
+        new = (Layer(uniform_material(), R_OUTER, 5, generates_heat=True),)
+        argument = refused(solid_pin(), "stack", new)
+        pin = FuelPin(**{argument: new}, length=LENGTH)
+        assert pin.stack == new
+        assert pin.cells == 5
+
+    def test_a_new_length_is_refused(self) -> None:
+        """The heated volume and the surface keep to the same length."""
+        pin = solid_pin()
+        refused(pin, "length", 2.0 * LENGTH)
+        assert pin.length == LENGTH
+        assert pin.surface_heat_flow(pin.solve(POWER)) == pytest.approx(POWER)
+
+    def test_following_the_length_advice_keeps_energy(self) -> None:
+        """Building with the advised argument gives the new length (rule 2)."""
+        argument = refused(solid_pin(), "length", 2.0 * LENGTH)
+        pin = solid_pin(**{argument: 2.0 * LENGTH})
+        assert pin.length == 2.0 * LENGTH
+        assert pin.surface_heat_flow(pin.solve(POWER)) == pytest.approx(POWER)
+
+
+class Counted:
+    """A conductivity that counts its calls, so a test can see the band scan.
+
+    ``(T - 350)(T - 450) / 1000``: positive below 350 K and above 450 K,
+    so a coolant at 300 K and one at 600 K lie in different bands.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, temperature: np.ndarray) -> np.ndarray:
+        """Count, then evaluate."""
+        self.calls += 1
+        return (temperature - 350.0) * (temperature - 450.0) / 1000.0
+
+
+def two_band_pin(coolant_temperature: float, conductivity=None) -> FuelPin:
+    """A pin whose conductivity has two positive runs."""
+    material = Material("two_band", conductivity or Counted(), 2.0e6)
+    return FuelPin(
+        [Layer(material, R_OUTER, 10, generates_heat=True)],
+        length=LENGTH,
+        coolant_temperature=coolant_temperature,
+        surface_htc=HTC,
+    )
+
+
+class TestCoolantBand:
+    """The property band follows the coolant temperature (#147)."""
+
+    @pytest.mark.parametrize("built,moved", [(300.0, 600.0), (600.0, 300.0)])
+    def test_a_coolant_moved_across_a_root_gets_its_own_band(
+        self, built, moved
+    ) -> None:
+        """It solves as a pin built at the new temperature does.
+
+        Each direction is one side of the changed-value guard (rule 1). On
+        the stale band the properties are read at the old run's edge, and
+        the profile converges to the wrong answer without an error.
+        """
+        pin = two_band_pin(built)
+        pin.coolant_temperature = moved
+        np.testing.assert_array_equal(
+            pin.solve(100.0), two_band_pin(moved).solve(100.0)
+        )
+
+    def test_the_same_coolant_does_not_scan_again(self) -> None:
+        """Setting the value it already has costs nothing."""
+        conductivity = Counted()
+        pin = two_band_pin(300.0, conductivity)
+        conductivity.calls = 0
+        pin.coolant_temperature = 300.0
+        assert conductivity.calls == 0
+        pin.coolant_temperature = 301.0
+        assert conductivity.calls > 0
+
+    @pytest.mark.parametrize("value", [600, np.float32(600.0)])
+    def test_the_setter_coerces_to_float(self, value) -> None:
+        """As the constructor does."""
+        pin = two_band_pin(300.0)
+        pin.coolant_temperature = value
+        assert type(pin.coolant_temperature) is float  # pylint: disable=unidiomatic-typecheck
+        assert pin.coolant_temperature == 600.0
+
+    def test_a_live_coolant_inside_one_band_solves_as_before(self) -> None:
+        """The same profiles as a pin built at each coolant temperature.
+
+        Inside one band the band does not change, so this is what master
+        gave too.
+        """
+        component = FuelTemperature(
+            triga_pin(), steady_state=True, coolant_key="pool",
+            profile_key="profile",
+        )
+        guess = np.full(component.pin.cells, 293.15)
+        for pool in (293.15, 303.15, 283.15):
+            ctx = {"power": 1.0e5, "pool": pool}
+            component.execute(ctx)
+            fresh = triga_pin(coolant_temperature=pool)
+            np.testing.assert_array_equal(
+                ctx["profile"], fresh.solve(1.0e5, guess=guess)
+            )
+
+    def test_a_live_coolant_inside_one_band_steps_as_before(self) -> None:
+        """The same transient profiles as a pin built at each temperature.
+
+        Each step is compared with a fresh pin stepped from the profile the
+        component had committed, so the comparison does not drift.
+        """
+        component = FuelTemperature(
+            triga_pin(), coolant_key="pool", profile_key="profile",
+        ).initialise(1.0e5)
+        for k, pool in enumerate((293.15, 303.15, 303.15, 283.15)):
+            ctx = {"power": 1.0e5 * (1.0 + 0.1 * k), "pool": pool, "dt": 0.5}
+            previous = component.profile
+            component.execute(ctx)
+            component.finalize_step(ctx)
+            fresh = triga_pin(coolant_temperature=pool)
+            expected = fresh.solve(ctx["power"], previous, 0.5)
+            np.testing.assert_array_equal(ctx["profile"], expected)
+            np.testing.assert_array_equal(component.profile, expected)
+
+
+class TestFixedMaterial:
+    """The band is built from each material's correlations once."""
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [("name", "other"), ("conductivity", 5.0), ("heat_capacity", 1.0e6)],
+    )
+    def test_a_new_field_is_refused(self, field, value) -> None:
+        """The material, and a pin built from it, are as they were."""
+        material = uniform_material()
+        before = getattr(material, field)
+        pin = FuelPin(
+            [Layer(material, R_OUTER, 20, generates_heat=True)],
+            length=LENGTH, coolant_temperature=T_COOL, surface_htc=HTC,
+        )
+        refused(material, field, value)
+        assert getattr(material, field) is before
+        np.testing.assert_array_equal(pin.solve(POWER), solid_pin().solve(POWER))
+
+    def test_an_attribute_that_is_not_a_field_is_set(self) -> None:
+        """Only the fields are fixed; the advice could name no other."""
+        material = uniform_material()
+        material.note = "measured"  # pylint: disable=attribute-defined-outside-init
+        assert material.note == "measured"
+        del material.note
+        assert not hasattr(material, "note")
+
+    @pytest.mark.parametrize("undo", ["delete", "reset"])
+    def test_the_lock_cannot_be_undone(self, undo) -> None:
+        """Deleting or resetting what marks it built is refused too."""
+        material = uniform_material()
+        with pytest.raises(AttributeError) as caught:
+            if undo == "delete":
+                del material._built  # pylint: disable=protected-access
+            else:
+                material._built = False  # pylint: disable=protected-access
+        assert str(caught.value).endswith(
+            "Build a new Material with the values you want."
+        )
+        refused(material, "conductivity", 5.0)
+
+    def test_deleting_a_field_is_refused(self) -> None:
+        """A deletion is refused as a reassignment is, and changes nothing."""
+        material = uniform_material()
+        refused_deletion(material, "conductivity")
+        assert material.conductivity(np.array([300.0])) == [K]
+
+    def test_the_advice_says_to_build_a_new_pin_too(self) -> None:
+        """A pin built from the old material keeps the old band."""
+        with pytest.raises(
+            AttributeError, match=r", and a new pin from it\.$"
+        ):
+            uniform_material().conductivity = 5.0
+
+    def test_following_the_advice_conducts_with_the_new_value(self) -> None:
+        """Building with the advised argument gives the new value (rule 2)."""
+        argument = refused(uniform_material(), "conductivity", 2.0 * K)
+        material = Material(
+            "uniform", **{"heat_capacity": 2.0e6, argument: 2.0 * K}
+        )
+        assert material.conductivity(np.array([300.0])) == [2.0 * K]
+        pin = FuelPin(
+            [Layer(material, R_OUTER, 20, generates_heat=True)], length=LENGTH
+        )
+        assert pin.conductivity(np.full(20, 300.0)) == pytest.approx(2.0 * K)
+
+    def test_from_density_still_builds(self) -> None:
+        """Its properties are set before the material is fixed."""
+        material = Material.from_density("x", 10.0, density=2.0, specific_heat=3.0)
+        refused(material, "heat_capacity", 1.0)
+        assert material.heat_capacity(np.array([500.0])) == pytest.approx([6.0])
+
+
+class TestFixedProperties:
+    """A property's data are read only, and its attributes fixed."""
+
+    @pytest.mark.parametrize(
+        "prop,attribute,value",
+        [
+            (Polynomial([1.0, 2.0]), "coefficients", [5.0]),
+            (Tabulated([300.0, 400.0], [1.0, 2.0]), "temperatures", [1.0, 2.0]),
+            (Tabulated([300.0, 400.0], [1.0, 2.0]), "values", [5.0, 6.0]),
+            (Function(np.sqrt), "func", np.exp),
+        ],
+        ids=["coefficients", "temperatures", "values", "func"],
+    )
+    def test_a_new_attribute_is_refused(self, prop, attribute, value) -> None:
+        """The property evaluates as it did."""
+        temperature = np.array([350.0])
+        before = prop(temperature)
+        refused(prop, attribute, value)
+        np.testing.assert_array_equal(prop(temperature), before)
+
+    @pytest.mark.parametrize(
+        "prop,attribute",
+        [
+            (Polynomial([1.0, 2.0]), "coefficients"),
+            (Tabulated([300.0, 400.0], [1.0, 2.0]), "temperatures"),
+            (Tabulated([300.0, 400.0], [1.0, 2.0]), "values"),
+        ],
+        ids=["coefficients", "temperatures", "values"],
+    )
+    def test_an_edit_in_place_is_refused(self, prop, attribute) -> None:
+        """Also in a copy and an unpickled property."""
+        for each in (prop, copy.deepcopy(prop), pickle.loads(pickle.dumps(prop))):
+            with pytest.raises(ValueError, match="read-only"):
+                getattr(each, attribute)[0] = 1.0
+
+    @pytest.mark.parametrize(
+        "prop,attribute",
+        [
+            (Polynomial([1.0, 2.0]), "coefficients"),
+            (Tabulated([300.0, 400.0], [1.0, 2.0]), "temperatures"),
+            (Tabulated([300.0, 400.0], [1.0, 2.0]), "values"),
+        ],
+        ids=["coefficients", "temperatures", "values"],
+    )
+    def test_no_writable_array_lies_behind_the_data(self, prop, attribute) -> None:
+        """The array owns its data, so no writable base is one step away."""
+        assert getattr(prop, attribute).base is None
+
+    def test_the_data_are_copied_when_built(self) -> None:
+        """An edit to the caller's array does not reach the property."""
+        coefficients = np.array([1.0, 2.0])
+        temperatures, values = np.array([300.0, 400.0]), np.array([1.0, 2.0])
+        polynomial = Polynomial(coefficients)
+        tabulated = Tabulated(temperatures, values)
+        coefficients[0] = temperatures[0] = values[0] = 100.0
+        assert polynomial(np.array([0.0])) == [1.0]
+        assert tabulated(np.array([300.0])) == [1.0]
+
+    @pytest.mark.parametrize(
+        "prop,attribute,value,others,temperature,expected",
+        [
+            (Polynomial([1.0]), "coefficients", [2.0], {}, 300.0, 2.0),
+            (Tabulated([300.0], [1.0]), "values", [3.0],
+             {"temperatures": [300.0]}, 300.0, 3.0),
+            (Tabulated([300.0], [1.0]), "temperatures", [300.0, 400.0],
+             {"values": [1.0, 2.0]}, 350.0, 1.5),
+            (Function(np.sqrt), "func", lambda t: 4.0 + 0.0 * t, {}, 300.0,
+             4.0),
+        ],
+        ids=["coefficients", "values", "temperatures", "func"],
+    )
+    def test_following_the_advice_evaluates_the_new_value(  # pylint: disable=too-many-arguments
+        self, prop, attribute, value, others, temperature, expected
+    ) -> None:
+        """Building with the advised argument gives the new value (rule 2)."""
+        argument = refused(prop, attribute, value)
+        rebuilt = type(prop)(**others, **{argument: value})
+        assert rebuilt(np.array([temperature])) == [expected]
+
+
+class TestFixedScaled:
+    """The scaled specific heat from_density builds is fixed too."""
+
+    @pytest.mark.parametrize("attribute,value", [("factor", 4.0), ("prop", 1.0)])
+    def test_a_new_factor_or_prop_is_refused(self, attribute, value) -> None:
+        """The material's heat capacity stays what its band was found from.
+
+        The advice is to build a new material, as the user built this one.
+        """
+        material = Material.from_density("fuel", 10.0, 6000.0, 300.0)
+        refused(material.heat_capacity.func, attribute, value, build="Material")
+        assert material.heat_capacity(np.array([400.0])) == [1.8e6]
+
+    def test_the_advice_names_from_density_and_a_new_pin(self) -> None:
+        """The user built it through from_density, so that is the way back."""
+        scaled = Material.from_density("fuel", 10.0, 6000.0, 300.0).heat_capacity.func
+        with pytest.raises(
+            AttributeError,
+            match=r"Build a new Material with the density you want, through "
+            r"from_density, and a new pin from it\.$",
+        ):
+            scaled.factor = 4.0
+
+    @pytest.mark.parametrize(
+        "attribute,value,expected", [("factor", 4.0, 1200.0), ("prop", 1.0, 6000.0)]
+    )
+    def test_following_the_advice_scales_the_new_value(
+        self, attribute, value, expected
+    ) -> None:
+        """from_density with the advised argument gives the new value (rule 2)."""
+        material = Material.from_density("fuel", 10.0, 6000.0, 300.0)
+        argument = refused(
+            material.heat_capacity.func, attribute, value, build="Material"
+        )
+        rebuilt = Material.from_density(
+            **{"name": "fuel", "conductivity": 10.0, "density": 6000.0,
+               "specific_heat": 300.0, argument: value}
+        )
+        assert rebuilt.heat_capacity(np.array([400.0])) == [expected]
+
+
+class TestFixedFuelTemperature:
+    """The committed profile is sized from the pin once."""
+
+    def test_a_new_pin_is_refused(self) -> None:
+        """The component keeps solving the pin it was built with."""
+        pin = triga_pin()
+        component = FuelTemperature(pin, steady_state=True)
+        refused(component, "pin", solid_pin())
+        assert component.pin is pin
+        ctx = {"power": 1.0e5}
+        component.execute(ctx)
+        fresh = {"power": 1.0e5}
+        FuelTemperature(triga_pin(), steady_state=True).execute(fresh)
+        assert ctx == fresh
+
+    def test_following_the_advice_solves_the_new_pin(self) -> None:
+        """Building with the advised argument gives the new pin (rule 2)."""
+        new = solid_pin()
+        argument = refused(FuelTemperature(triga_pin()), "pin", new)
+        component = FuelTemperature(**{argument: new})
+        assert component.pin is new
+        assert component.profile.shape == (new.cells,)

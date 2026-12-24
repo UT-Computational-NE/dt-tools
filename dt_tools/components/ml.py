@@ -70,6 +70,7 @@ from copy import deepcopy
 from typing import Any
 
 from dt_tools.components.parameters import Parameter
+from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.component import Component
 
 try:
@@ -220,6 +221,8 @@ class PredictionComponent(Component):
 
     configuration_attrs = ("predict",)
 
+    strategy = _Fixed("The trained prediction strategy.")
+
     def __init__(
         self,
         strategy: Any,
@@ -227,7 +230,7 @@ class PredictionComponent(Component):
         name: str = "prediction",
         predict: Callable[[Any, Mapping[str, Any]], Mapping[str, Any]] | None = None,
     ) -> None:
-        self.strategy = strategy
+        self._strategy = strategy
         self._name = str(name)
         self.predict = mltools_predict if predict is None else predict
 
@@ -340,6 +343,8 @@ class PredictionParameter(Parameter):
 
     configuration_attrs = ("feature", "predict")
 
+    strategy = _Fixed("The trained prediction strategy.")
+
     def __init__(
         self,
         strategy: Any,
@@ -347,7 +352,7 @@ class PredictionParameter(Parameter):
         *,
         predict: Callable[[Any, Mapping[str, Any]], Mapping[str, Any]] | None = None,
     ) -> None:
-        self.strategy = strategy
+        self._strategy = strategy
         self.feature = str(feature)
         self.predict = mltools_predict if predict is None else predict
         self.input_names = _feature_names(strategy, "input_features")
