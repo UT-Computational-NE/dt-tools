@@ -23,6 +23,7 @@ from dt_tools.components.thermal import (
     Tabulated,
     as_property,
 )
+from dt_tools.components.thermal.component import _PIN_SETTINGS
 from dt_tools.components.thermal.pin import _solve_tridiagonal
 from tests.fixed import refused, refused_deletion
 
@@ -931,6 +932,201 @@ class TestLiveCoolant:
         component.pin.coolant_temperature += 20.0
         component.execute(warm)
         assert warm["fuel_temp"] > cold["fuel_temp"]
+
+
+def counted(component: FuelTemperature) -> list:
+    """The solves *component*'s pin runs from now on, one entry each."""
+    calls: list = []
+    solve = component.pin.solve
+
+    def counting(*args, **kwargs):
+        calls.append(None)
+        return solve(*args, **kwargs)
+
+    component.pin.solve = counting
+    return calls
+
+
+class TestLivePinSettings:
+    """A pin setting changed between two sweeps of a step is solved again,
+    and one left alone is not (#148)."""
+
+    def test_the_key_holds_every_setting_a_checkpoint_keeps(self) -> None:
+        """The pin's editable settings are the ones the solve reads, so a
+        new one added to either list must join the other."""
+        assert sorted(_PIN_SETTINGS) == sorted(FuelPin.configuration_attrs)
+
+    @pytest.mark.parametrize("name, built, changed", [
+        ("surface_htc", 1000.0, 2000.0),
+        ("surface_htc", 1000.0, 500.0),
+        ("pin_count", 1, 2),
+        ("pin_count", 2, 1),
+        ("atol", 1e-6, 1e-5),
+        ("atol", 1e-6, 1e-7),
+        ("rtol", 1e-10, 1e-9),
+        ("rtol", 1e-10, 1e-11),
+        ("max_iterations", 100, 200),
+        ("max_iterations", 100, 50),
+    ])
+    def test_a_changed_setting_is_solved_again(self, name, built, changed) -> None:
+        """Each way, since the key compares the new value with the old."""
+        component = FuelTemperature(solid_pin(**{name: built}), steady_state=True)
+        calls = counted(component)
+        ctx: dict = {"power": POWER}
+        component.execute(ctx)
+        setattr(component.pin, name, changed)
+        component.execute(ctx)
+        assert len(calls) == 2
+
+    @pytest.mark.parametrize("name, built, changed", [
+        ("pin_count", 2.0, np.float64(2.0)),
+        ("atol", np.zeros(1), np.zeros(1, dtype=np.int64)),
+        ("atol", np.array([1e-6]), np.array([[1e-6]])),
+    ], ids=["type", "dtype", "shape"])
+    def test_the_same_bits_held_otherwise_are_solved_again(
+        self, name, built, changed,
+    ) -> None:
+        """A new type, dtype or shape is a change, as the bits alone are
+        not.  Each case changes that one and keeps the others."""
+        component = FuelTemperature(solid_pin(), steady_state=True)
+        setattr(component.pin, name, built)
+        calls = counted(component)
+        ctx: dict = {"power": POWER}
+        component.execute(ctx)
+        setattr(component.pin, name, changed)
+        component.execute(ctx)
+        assert len(calls) == 2
+
+    def test_a_float_iteration_limit_is_refused_as_the_solve_refuses_it(
+        self,
+    ) -> None:
+        """``range`` refuses 100.0, which a key comparing 100 as a number
+        would answer with the stored solve."""
+        component = FuelTemperature(solid_pin(), steady_state=True)
+        ctx: dict = {"power": POWER}
+        component.execute(ctx)
+        component.pin.max_iterations = 100.0
+        with pytest.raises(TypeError, match="integer"):
+            component.execute(ctx)
+
+    @pytest.mark.parametrize("name, changed", [
+        ("surface_htc", 2000.0),
+        ("pin_count", 2),
+    ])
+    def test_the_new_solve_is_the_one_built_with_it(self, name, changed) -> None:
+        """Not the stored solve handed back."""
+        component = FuelTemperature(solid_pin(), steady_state=True)
+        component.execute({"power": POWER})
+        setattr(component.pin, name, changed)
+        edited: dict = {"power": POWER}
+        component.execute(edited)
+        fresh: dict = {"power": POWER}
+        FuelTemperature(solid_pin(**{name: changed}),
+                        steady_state=True).execute(fresh)
+        assert edited["fuel_temp"] == pytest.approx(fresh["fuel_temp"],
+                                                    rel=1e-12)
+
+    @pytest.mark.parametrize("name", [
+        "surface_htc", "pin_count", "atol", "rtol", "max_iterations",
+    ])
+    def test_a_setting_set_to_its_own_value_reuses(self, name) -> None:
+        """Compared by value: a new object with the same bits is no change."""
+        component = FuelTemperature(solid_pin(), steady_state=True)
+        calls = counted(component)
+        ctx: dict = {"power": POWER}
+        component.execute(ctx)
+        value = getattr(component.pin, name)
+        setattr(component.pin, name, type(value)(str(value)))
+        component.execute(ctx)
+        assert len(calls) == 1
+
+    def test_a_coefficient_switched_to_a_callable_and_back_is_solved_again(
+        self,
+    ) -> None:
+        """Even to a callable returning the same number: a callable is
+        keyed by identity, so it never matches a number."""
+        component = FuelTemperature(solid_pin(), steady_state=True)
+        calls = counted(component)
+        ctx: dict = {"power": POWER}
+        component.execute(ctx)
+        component.pin.surface_htc = lambda _power: HTC
+        component.execute(ctx)
+        component.pin.surface_htc = HTC
+        component.execute(ctx)
+        assert len(calls) == 3
+
+    def test_the_same_callable_coefficient_reuses(self) -> None:
+        """Set again, it is still the object the solve was made with."""
+        def correlation(_power):
+            return HTC
+
+        component = FuelTemperature(solid_pin(surface_htc=correlation),
+                                    steady_state=True)
+        calls = counted(component)
+        ctx: dict = {"power": POWER}
+        component.execute(ctx)
+        component.pin.surface_htc = correlation
+        component.execute(ctx)
+        assert len(calls) == 1
+
+    def test_an_equal_callable_coefficient_is_a_new_one(self) -> None:
+        """Compared by identity: a correlation that says it equals the
+        stored one may still return another coefficient."""
+
+        class Film:
+            """Equal to every other Film, whatever its coefficient."""
+
+            def __init__(self, htc):
+                self.htc = htc
+
+            def __call__(self, _power):
+                return self.htc
+
+            def __eq__(self, other):
+                return isinstance(other, Film)
+
+            __hash__ = object.__hash__
+
+        component = FuelTemperature(solid_pin(surface_htc=Film(HTC)),
+                                    steady_state=True)
+        first: dict = {"power": POWER}
+        component.execute(first)
+        component.pin.surface_htc = Film(2.0 * HTC)
+        second: dict = {"power": POWER}
+        component.execute(second)
+        assert second["fuel_temp"] < first["fuel_temp"]
+
+    def test_a_setting_with_no_plain_array_is_solved_every_time(self) -> None:
+        """An int too large for any integer dtype is an object array, whose
+        bytes are a pointer, so it is not keyed."""
+        component = FuelTemperature(solid_pin(pin_count=10**20),
+                                    steady_state=True)
+        calls = counted(component)
+        ctx: dict = {"power": POWER}
+        component.execute(ctx)
+        component.execute(ctx)
+        assert len(calls) == 2
+
+    def test_a_setting_numpy_refuses_is_solved_every_time(self) -> None:
+        """Not keyed, and not refused either: the solve reads it as it
+        likes."""
+
+        class Halves:
+            """A pin count of two that numpy cannot make an array of."""
+
+            def __array__(self, *_args, **_kwargs):
+                raise TypeError("no array for you")
+
+            def __rtruediv__(self, other):
+                return other / 2
+
+        component = FuelTemperature(solid_pin(), steady_state=True)
+        calls = counted(component)
+        component.pin.pin_count = Halves()
+        ctx: dict = {"power": POWER}
+        for _ in range(2):
+            component.execute(ctx)
+        assert len(calls) == 2
 
 
 class TestPropertyRangeGuards:

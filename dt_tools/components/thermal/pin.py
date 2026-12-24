@@ -137,6 +137,8 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         ValueError: If the stack, geometry or solver settings are invalid.
     """
 
+    # FuelTemperature's cache keys these too (_PIN_SETTINGS), since the
+    # solve reads them.  A test checks that the two lists agree.
     configuration_attrs = ("surface_htc", "pin_count", "atol", "rtol", "max_iterations")
 
     stack = _Fixed("Layers and gaps from the centre outward.")

@@ -20,6 +20,10 @@ except ImportError as exc:  # pragma: no cover - exercised by install shape
 
 __all__ = ["FuelTemperature", "SurfaceHTC"]
 
+#: The pin's settings a solve reads, besides its coolant temperature.  The
+#: same names as ``FuelPin.configuration_attrs``, which a test checks.
+_PIN_SETTINGS = ("surface_htc", "pin_count", "atol", "rtol", "max_iterations")
+
 
 class SurfaceHTC(Component):
     """The clad-surface heat transfer coefficient, as a context key.
@@ -120,9 +124,13 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
     without touching that profile, so repeating a Gauss-Seidel sweep at the
     same power gives the same answer; ``finalize_step`` commits.  The solve
     is cached on the inputs it was called with -- the power, the surface
-    coefficient, the step size and the coolant temperature -- so the commit
-    reuses the last sweep's work rather than repeating it, and a cache miss
-    merely costs a re-solve rather than giving a wrong answer.
+    coefficient, the step size, the coolant temperature, and the pin's
+    ``surface_htc``, ``pin_count``, ``atol``, ``rtol`` and
+    ``max_iterations`` -- so the commit reuses the last sweep's work rather
+    than repeating it, and a cache miss merely costs a re-solve rather than
+    giving a wrong answer.  A callable ``surface_htc`` is keyed by identity,
+    so a change to state inside it between two sweeps of one step is not
+    seen: set a new callable on the pin instead.
 
     Example:
         >>> from dt_tools.components import FuelTemperature
@@ -186,7 +194,7 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         self.profile_key = profile_key
         self.coolant_key = coolant_key
         self._temperature = np.full(pin.cells, pin.coolant_temperature)
-        self._cache_key: tuple[str | None, ...] | None = None
+        self._cache_key: tuple[Any, ...] | None = None
         self._cache: np.ndarray | None = None
 
         if not pin.heated_layer_names:
@@ -293,14 +301,18 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
             self.pin.coolant_temperature = coolant
         # Compared by their bits, so -0.0 is not 0.0.  The coolant is the
         # pin's, which is what the solve reads, whether it came from the
-        # context or a caller set it on the pin.
-        key = (
+        # context or a caller set it on the pin.  So are the other
+        # settings, which a caller may set between two sweeps.
+        settings = tuple(
+            _setting(getattr(self.pin, name)) for name in _PIN_SETTINGS
+        )
+        key = None if None in settings else (
             power.hex(),
             None if surface_htc is None else surface_htc.hex(),
             None if dt is None else dt.hex(),
             float(self.pin.coolant_temperature).hex(),
-        )
-        if self._cache_key != key or self._cache is None:
+        ) + settings
+        if key is None or self._cache_key != key or self._cache is None:
             if self.steady_state:
                 result = self.pin.solve(
                     power, guess=self._temperature, surface_htc=surface_htc,
@@ -408,3 +420,39 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         self._cache_key = None
         self._cache = None
         return self
+
+
+class _Identity:  # pylint: disable=too-few-public-methods
+    """An object as a cache key holds it, equal to the very same one only."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Identity) and other.value is self.value
+
+
+def _setting(value: Any) -> Any:
+    """A pin setting as the cache's key holds it.
+
+    A callable, such as a ``surface_htc`` correlation, by identity, so a new
+    one is a change even when it says it equals the old.  A number by its
+    type, dtype, shape and bits, so ``-0.0`` is not ``0.0`` and ``100.0`` is
+    not ``100``.
+
+    None when the value has no plain array form, so it is solved every
+    time: numpy refuses it, or it is of object dtype, whose bytes are a
+    pointer.
+    """
+    if callable(value):
+        return _Identity(value)
+    # numpy calls the value's own __array__, which may raise anything.
+    try:
+        array = np.asarray(value)
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+    if array.dtype.hasobject:
+        return None
+    return type(value), array.dtype.str, array.shape, array.tobytes()
