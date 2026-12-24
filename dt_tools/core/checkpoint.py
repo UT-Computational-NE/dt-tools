@@ -6,7 +6,12 @@ rates:
 * **The constructor call.**  Every :class:`Checkpointable` remembers the
   arguments it was built with, so the object can be built again.  Nothing
   has to be written per class: a subclass is covered the moment it exists.
-* **The state.**  Whatever has moved since construction -- a precursor
+  The call carries the object's configuration -- what a person chose for
+  it -- and a person may edit that after construction too, as
+  ``constant.value = 0.0072``.  A class that allows it names the edited
+  attributes in :attr:`~Checkpointable.configuration_attrs`, and the call is
+  written with them as they are now.
+* **The state.**  What the twin evolves as it steps -- a precursor
   inventory, a temperature profile, a filter's variance.  A class lists the
   attributes in :attr:`~Checkpointable.state_attrs`, or overrides
   :meth:`~Checkpointable.state_dict` and
@@ -21,6 +26,7 @@ This module is standard library only.  Writing either record to a file is
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any, ClassVar
@@ -44,12 +50,51 @@ class Checkpointable:
     """Remembers its constructor arguments, and saves and loads its state.
 
     Attributes:
-        state_attrs: The attributes that change after construction.  Saved
-            under their names with any leading underscore dropped.  Empty
-            for an object that never changes.
+        state_attrs: The attributes the object evolves as the twin steps.
+            Saved under their names with any leading underscore dropped.
+            Empty for an object that never changes.
+        configuration_attrs: Constructor parameters a person may edit after
+            construction, each held in the attribute of the same name.  The
+            constructor call is written with them as they are now.  It may
+            also name an argument the constructor normalizes, so that the
+            normalized form is written.  ``Function`` names ``depends_on``
+            for this reason: it may be given a one-pass iterator, which is
+            spent by the time a checkpoint is written.  A name that is not
+            one constructor parameter, or that is ``*args`` or ``**kwargs``,
+            is refused when the class is written.  Only a
+            class that shares the constructor of the class declaring them
+            uses them: a subclass with its own constructor is rebuilt from
+            its own arguments unless it declares its own.
     """
 
     state_attrs: ClassVar[tuple[str, ...]] = ()
+    configuration_attrs: ClassVar[tuple[str, ...]] = ()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Refuse a configuration name that is not one constructor parameter.
+
+        Checked when the class is written: an edit to such a name could not
+        be put back into the constructor call, so a checkpoint would drop it.
+
+        Raises:
+            TypeError: Naming the class and the entry.
+        """
+        super().__init_subclass__(**kwargs)
+        if "configuration_attrs" not in vars(cls):
+            return
+        parameters = inspect.signature(cls.__init__).parameters
+        # These collect many arguments, so one attribute cannot stand in.
+        collecting = (inspect.Parameter.VAR_POSITIONAL,
+                      inspect.Parameter.VAR_KEYWORD)
+        for name in cls.configuration_attrs:
+            if name not in parameters or parameters[name].kind in collecting:
+                raise TypeError(
+                    f"{cls.__name__}.configuration_attrs names {name!r}, which "
+                    "is not a single parameter of its constructor, so an edit "
+                    "to it could not be put back into the call. Name only the "
+                    "constructor's own parameters, not *args or **kwargs, "
+                    "each held in the attribute of the same name."
+                )
 
     def __new__(cls, *args: Any, **kwargs: Any) -> "Checkpointable":
         """Record the arguments the object is about to be built with.
@@ -66,16 +111,28 @@ class Checkpointable:
     def checkpoint_args(self) -> tuple[tuple[Any, ...], dict[str, Any]]:
         """The arguments that rebuild this object, before its state is loaded.
 
+        The arguments the object was built with, each one named in
+        :attr:`configuration_attrs` replaced by its attribute as it is now.
         Overridden by a class whose constructor takes something that cannot
         be stored, when it can say the same thing another way.
 
         Returns:
             ``(args, kwargs)`` for ``type(self)(*args, **kwargs)``.
         """
-        return self._init_args  # type: ignore[attr-defined]  # pylint: disable=no-member
+        args, kwargs = self._init_args  # type: ignore[attr-defined]  # pylint: disable=no-member
+        # What the names mean is the declaring class's constructor's.
+        declarer = next(
+            cls for cls in type(self).__mro__ if "configuration_attrs" in vars(cls)
+        )
+        if not self.configuration_attrs or type(self).__init__ is not declarer.__init__:
+            return args, kwargs
+        bound = inspect.signature(type(self)).bind(*args, **kwargs)
+        for name in self.configuration_attrs:
+            bound.arguments[name] = getattr(self, name)
+        return bound.args, bound.kwargs
 
     def state_dict(self) -> dict[str, Any]:
-        """What has changed since construction, copied.
+        """The state: what the object evolves as the twin steps, copied.
 
         Returns:
             One entry per :attr:`state_attrs`, under its public name.
