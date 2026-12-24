@@ -575,6 +575,25 @@ class TestConstantParametersAreReused:
         with pytest.raises(ValueError, match="read-only"):
             values[0] = 1.0
 
+    @pytest.mark.parametrize(
+        "field",
+        ["beta_eff", "generation_time", "source", "fractions", "decay_constants"],
+    )
+    @pytest.mark.parametrize(
+        "change",
+        [lambda evaluated, field: setattr(evaluated, field, 0.5), delattr],
+        ids=["rebound", "deleted"],
+    )
+    def test_the_reused_set_cannot_be_changed(self, field, change) -> None:
+        """Nor can its fields be rebound or deleted, which would skip the
+        checks for the next caller."""
+        params = parameters()
+        evaluated = params.evaluate({})
+        before = getattr(evaluated, field)
+        with pytest.raises(AttributeError):
+            change(evaluated, field)
+        assert getattr(params.evaluate({}), field) is before
+
     def test_the_callers_arrays_stay_writable(self) -> None:
         """Only the evaluated copies are frozen, not the data they came
         from: the shipped set's decay constants reach the Constant as is."""
@@ -887,6 +906,18 @@ class TestComponent:
         fresh = component()
         fresh.finalize_step({"rho_total": 0.002, "dt": 0.1, "T": 310.0})
         np.testing.assert_array_equal(swept.state, fresh.state)
+
+    @pytest.mark.parametrize("field", ["fractions", "decay_constants"])
+    def test_a_parameter_in_a_new_shape_is_solved_again(self, field) -> None:
+        """The same bytes in a new shape are not handed the stored step.
+        A fresh step cannot broadcast a (2, 3) set, so it raises."""
+        component = PointKinetics(parameters()).initialise(power=1.0)
+        ctx = {"rho_total": 0.002, "dt": 0.1}
+        component.execute(ctx)
+        constant = getattr(component.parameters, field)
+        constant.value = constant.value.reshape(2, 3)
+        with pytest.raises(ValueError, match="broadcast"):
+            component.execute(ctx)
 
     def test_keys_are_configurable(self) -> None:
         """So two kinetics models can coexist."""
