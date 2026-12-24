@@ -324,10 +324,10 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         if not lower <= start <= upper:
             raise ValueError(
                 f"initial {start} is outside the bounds {(lower, upper)}. "
-                "Give an initial within the bounds, or widen them. Loading a "
-                "checkpoint, initial is where the knob was saved: widen the "
-                "bounds to include it, or move the knob inside them, before "
-                "saving."
+                "Give an initial within the bounds, or widen them. When "
+                "loading a checkpoint, initial is where the knob was saved: "
+                "widen the bounds to include it, or call solve_now() to move "
+                "the knob inside them, before saving."
             )
 
         self._name = str(name)

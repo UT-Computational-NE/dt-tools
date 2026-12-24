@@ -1684,6 +1684,20 @@ class TestOwnersConfiguration:
         back = load_checkpoint(tmp_path / "c.h5").components[0]
         assert (back.bounds, back.knob) == ((5.0, 10.0), 5.0)
 
+    def test_following_the_advice_to_move_the_knob_loads(self, tmp_path):
+        """Solve again within the narrowed bounds, before saving."""
+        twin = Twin().add(callable_search(initial=0.0))
+        twin.step({"load": -9.0})
+        search = twin.components[0]
+        search.bounds = (6.0, 10.0)
+        save_checkpoint(twin, tmp_path / "c.h5")
+        with pytest.raises(ValueError, match=r"call solve_now\(\)"):
+            load_checkpoint(tmp_path / "c.h5")
+        search.solve_now({"load": -9.0})
+        save_checkpoint(twin, tmp_path / "c.h5")
+        back = load_checkpoint(tmp_path / "c.h5").components[0]
+        assert (back.bounds, back.knob) == ((6.0, 10.0), 6.0)
+
     def test_a_search_with_its_own_constructor_keeps_its_arguments(
         self, tmp_path
     ):
