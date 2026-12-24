@@ -18,7 +18,7 @@ by the clad.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Union
 
 from dt_tools.components.thermal.materials import Gap, Layer, Material
@@ -46,13 +46,15 @@ CONVERGENCE_FAILED_MESSAGE = (
 )
 
 
-def _is_bool(value: object) -> bool:
-    """Whether *value* is a bool, which is not a number (rule 4).
+#: The types of a bool, which is not a number (rule 4).  ``bool`` is a
+#: subclass of ``int``, so ``float(True)`` is 1.0: read as a number, a flag
+#: would be one of whatever unit was asked for.
+_BOOLS = (bool, np.bool_)
 
-    ``bool`` is a subclass of ``int``, so ``float(True)`` is 1.0: read as a
-    number, a flag would be one of whatever unit was asked for.
-    """
-    return isinstance(value, (bool, np.bool_))
+
+def _is_bool(value: object) -> bool:
+    """Whether *value* is a bool, Python's or numpy's."""
+    return isinstance(value, _BOOLS)
 
 
 def _not_a_number(value: object, what: str, fix: str) -> TypeError:
@@ -64,6 +66,21 @@ def _not_a_number(value: object, what: str, fix: str) -> TypeError:
         fix: What to give instead, to end it (rule 3).
     """
     return TypeError(f"{what} is {value!r}, a bool, not a number. {fix}")
+
+
+def _refuse_bools(advice: Mapping[str, str], **arguments: object) -> None:
+    """Refuse a bool given as any of *arguments*, each as it was given.
+
+    Args:
+        advice: What each argument is, by name, to end the message with.
+        **arguments: The arguments to check, by name.
+
+    Raises:
+        TypeError: Naming the first argument given as a bool.
+    """
+    for name, value in arguments.items():
+        if _is_bool(value):
+            raise _not_a_number(value, name, f"Pass {advice[name]}.")
 
 
 #: What each FuelPin setting is, for the advice when it is given a bool.
@@ -78,6 +95,15 @@ _SETTING_ADVICE = {
     "atol": "the absolute tolerance as a number, in K",
     "rtol": "the relative tolerance as a number",
     "max_iterations": "the sweep limit as a whole number",
+}
+
+#: What each argument of a FuelPin method is, for the same advice.  A
+#: *surface_htc* given to a method overrides the pin's own for that call, so
+#: it is a number, never a callable.
+_ARGUMENT_ADVICE = {
+    "power": "the total power as a number, in W",
+    "dt": "the step size as a number, in s",
+    "surface_htc": "the coefficient as a number, in W/m^2/K",
 }
 
 
@@ -193,18 +219,16 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         rtol: float = 1e-10,
         max_iterations: int = 100,
     ) -> None:
-        for name, value in (
-            ("length", length),
-            ("coolant_temperature", coolant_temperature),
-            ("surface_htc", surface_htc),
-            ("pin_count", pin_count),
-            ("atol", atol),
-            ("rtol", rtol),
-            ("max_iterations", max_iterations),
-        ):
-            if _is_bool(value):
-                raise _not_a_number(value, name,
-                                    f"Pass {_SETTING_ADVICE[name]}.")
+        _refuse_bools(
+            _SETTING_ADVICE,
+            length=length,
+            coolant_temperature=coolant_temperature,
+            surface_htc=surface_htc,
+            pin_count=pin_count,
+            atol=atol,
+            rtol=rtol,
+            max_iterations=max_iterations,
+        )
         self._stack = tuple(stack)
         self._length = float(length)
         self._coolant_temperature = float(coolant_temperature)
@@ -357,11 +381,7 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
 
     @coolant_temperature.setter
     def coolant_temperature(self, value: float) -> None:
-        if _is_bool(value):
-            raise _not_a_number(
-                value, "coolant_temperature",
-                f"Pass {_SETTING_ADVICE['coolant_temperature']}.",
-            )
+        _refuse_bools(_SETTING_ADVICE, coolant_temperature=value)
         value = float(value)
         # By value, not by bits (rule 9), because the band reads the
         # coolant only through its nearest point on a 1 K grid: -0.0 and
@@ -613,6 +633,20 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
 
         Returns:
             The volumetric source, or 0.0 if no layer generates heat.
+
+        Raises:
+            TypeError: If *power* is a bool.
+        """
+        # isinstance in place of _is_bool: the check is most of this call.
+        if isinstance(power, _BOOLS):
+            raise _not_a_number(power, "power",
+                                f"Pass {_ARGUMENT_ADVICE['power']}.")
+        return self._source(power)
+
+    def _source(self, power: float) -> float:
+        """:meth:`volumetric_source` for a power already checked, W/m^3.
+
+        Each Picard sweep reads it, at the power :meth:`solve` checked.
         """
         if self.heated_volume == 0.0:
             return 0.0
@@ -647,7 +681,7 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         lower = np.zeros(n)
         upper = np.zeros(n)
         diag = np.zeros(n)
-        rhs = self.volumetric_source(power) * self.volume_factor * self.heated
+        rhs = self._source(power) * self.volume_factor * self.heated
 
         # Internal faces. The centre face of cell 0 is at r = 0, where the
         # area vanishes, so symmetry needs no explicit condition.
@@ -714,6 +748,7 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
             The profile, K, one entry per cell.
 
         Raises:
+            TypeError: If *power*, *dt* or *surface_htc* is a bool.
             ValueError: If exactly one of *previous* and *dt* is given, if
                 *dt* is not positive, or if a property leaves its valid
                 range.
@@ -721,6 +756,9 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
             ValueError: If *strict* and the converged profile puts a
                 correlation outside its valid range.
         """
+        _refuse_bools(
+            _ARGUMENT_ADVICE, power=power, dt=dt, surface_htc=surface_htc
+        )
         transient = previous is not None or dt is not None
         if transient and (previous is None or dt is None):
             raise ValueError(
@@ -852,7 +890,11 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
 
         Returns:
             The heat flow out of one pin, W.
+
+        Raises:
+            TypeError: If *power* or *surface_htc* is a bool.
         """
+        _refuse_bools(_ARGUMENT_ADVICE, power=power, surface_htc=surface_htc)
         temperature = np.asarray(temperature, dtype=float).ravel()
         # Read where the solve read, so a reduction of a trial profile
         # cannot raise where the solve that produced it did not.  Whether
@@ -886,7 +928,11 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
 
         Returns:
             The wall temperature.
+
+        Raises:
+            TypeError: If *power* or *surface_htc* is a bool.
         """
+        _refuse_bools(_ARGUMENT_ADVICE, power=power, surface_htc=surface_htc)
         temperature = np.asarray(temperature, dtype=float).ravel()
         htc = self._surface_coefficient(power, surface_htc=surface_htc)
         flow = self.surface_heat_flow(temperature, surface_htc=htc)
