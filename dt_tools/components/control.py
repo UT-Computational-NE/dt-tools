@@ -323,7 +323,11 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         start = 0.5 * (lower + upper) if initial is None else float(initial)
         if not lower <= start <= upper:
             raise ValueError(
-                f"initial {start} is outside the bounds {(lower, upper)}"
+                f"initial {start} is outside the bounds {(lower, upper)}. "
+                "Give an initial within the bounds, or widen them. Loading a "
+                "checkpoint, initial is where the knob was saved: widen the "
+                "bounds to include it, or move the knob inside them, before "
+                "saving."
             )
 
         self._name = str(name)
@@ -358,8 +362,13 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         rebuild checks the knob against the bounds as they are now.  The
         loaded state sets the knob anyway.  A subclass with its own
         constructor is rebuilt from its own arguments.
+
+        Returns:
+            ``(args, kwargs)`` for ``type(self)(*args, **kwargs)``.
         """
         args, kwargs = super().checkpoint_args()
+        # Only this constructor is known to take initial, so a subclass
+        # with its own is left as the base class leaves it.
         if type(self).__init__ is ControlSearch.__init__:
             kwargs = {**kwargs, "initial": self._knob}
         return args, kwargs

@@ -9,6 +9,7 @@ import dataclasses
 import enum
 import functools
 import math
+import re
 import warnings
 from collections import namedtuple
 from collections.abc import Mapping
@@ -1291,7 +1292,7 @@ class LabeledParameters(KineticsParameters):
     """A user's subclass that keeps the constructor."""
 
 
-class CentredSearch(ControlSearch):
+class CenteredSearch(ControlSearch):
     """A user's search whose constructor takes no initial position."""
 
     def __init__(self, name, half_width):
@@ -1302,7 +1303,7 @@ class CentredSearch(ControlSearch):
         )
 
 
-def modelled_search():
+def modeled_search():
     """A search on a model twin's gauge."""
     return ControlSearch(
         "search", knob_key="knob", gauge_key="gauge", target=1.0,
@@ -1490,7 +1491,7 @@ OWNER_EDITS = [
         same_step=True,
     ),
     *reassigned(
-        modelled_search,
+        modeled_search,
         gauge_key="other_gauge",
         model=Twin(max_iterations=7).add(
             Derived("gauge", gauge, requires={"knob", "load"})
@@ -1667,11 +1668,27 @@ class TestOwnersConfiguration:
         with pytest.raises(ValueError, match=r"initial 5\.0 is outside"):
             load_checkpoint(tmp_path / "c.h5")
 
+    def test_following_the_advice_for_a_knob_outside_its_bounds_loads(
+        self, tmp_path
+    ):
+        """Widen the bounds to the knob the message names, before saving."""
+        twin = Twin().add(callable_search(initial=0.0))
+        twin.step({"load": -9.0})
+        twin.components[0].bounds = (6.0, 10.0)
+        save_checkpoint(twin, tmp_path / "c.h5")
+        with pytest.raises(ValueError, match="widen the bounds") as caught:
+            load_checkpoint(tmp_path / "c.h5")
+        knob = float(re.search(r"initial (\S+) is", str(caught.value))[1])
+        twin.components[0].bounds = (knob, 10.0)
+        save_checkpoint(twin, tmp_path / "c.h5")
+        back = load_checkpoint(tmp_path / "c.h5").components[0]
+        assert (back.bounds, back.knob) == ((5.0, 10.0), 5.0)
+
     def test_a_search_with_its_own_constructor_keeps_its_arguments(
         self, tmp_path
     ):
         """Which need not take an initial position."""
-        twin = Twin().add(CentredSearch("search", 4.0))
+        twin = Twin().add(CenteredSearch("search", 4.0))
         twin.step({"load": -9.0})
         back = load_checkpoint(save_checkpoint(twin, tmp_path / "c.h5"))
         assert (back.components[0].bounds, back.components[0].knob) == (
@@ -1721,8 +1738,9 @@ class TestOwnersConfiguration:
     def test_a_file_written_before_configuration_steps_on_the_same(
         self, tmp_path, monkeypatch
     ):
-        """Each object written as the call it was built with, as master
-        wrote it, restarts exactly as the twin it was saved from."""
+        """Each object written as the call it was built with, as files
+        were written before configuration was checkpointed (#143), restarts
+        exactly as the twin it was saved from."""
         twin = reactor().add(MultigroupBalance(
             two_group(), flux_key="mg_flux", power_key="power"
         ))

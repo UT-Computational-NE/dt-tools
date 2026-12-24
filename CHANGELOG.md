@@ -20,13 +20,15 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - `Checkpointable.configuration_attrs` names the constructor parameters a
   person may edit after construction, so that a checkpoint writes them as
   they are now.
-- `MultigroupBalance` accepts `normalisation=None` as not given, beside a
-  `power_key` too.
+- `MultigroupBalance` accepts `normalisation=None` as not given, with or
+  without a `power_key`.
 
 ### Changed
 
 - `MultigroupBalance.normalisation` is None when the balance has a
-  `power_key`. It was `Constant(1.0)`, which the balance never read.
+  `power_key`. It was `Constant(1.0)`, which the balance never read. Its
+  `requires` then leaves out what a normalisation reads, for the same
+  reason.
 - `InversePointKinetics` with `between_samples="linear_power"` runs about
   4 times as fast on evenly spaced data, and every result is the same to
   the bit. `KineticsParameters` evaluates parameters that are all `Constant`
@@ -68,11 +70,11 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - A checkpoint keeps the reassigned settings of components, filters and the
   objects they own, such as `bank.rods[0].worth`, `bank.reference` or a
   `ScalarKalman`'s `process_variance`, and a list or dict of them edited in
-  place, such as `bank.rods`. A `RodBank` and a `ReactivitySum` copy the
-  rods or terms they are built from, and appending to the caller's list
-  afterwards no longer changes their checkpoint. A `ControlSearch` is
-  rebuilt from where its knob is now, so narrowed bounds that leave out
-  where it started still load.
+  place, such as `bank.rods`. A checkpoint of a `RodBank` or a
+  `ReactivitySum` writes the rods or terms it holds, not the list or dict it
+  was built from, so a later change to the caller's list or dict no longer
+  reaches it. A `ControlSearch` is rebuilt from where its knob is now, so
+  narrowed bounds that leave out where it started still load.
 
 ## [0.2.1] - 2026-12-21
 
