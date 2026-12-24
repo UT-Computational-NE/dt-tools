@@ -19,7 +19,7 @@ by the clad.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Union
+from typing import ClassVar, Union
 
 from dt_tools.components.thermal.materials import Gap, Layer, Material
 from dt_tools.core.checkpoint import Checkpointable, _Fixed
@@ -119,6 +119,12 @@ def _solve_tridiagonal(
 class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
     """A meshed radial stack, solvable at steady state or in time.
 
+    The mesh is built from the stack and the length once, so both are
+    fixed, and so are its results: the cells' radii, widths, volumes and
+    heated mask, the heated volume and the outer radius.  None can be
+    reassigned, and the arrays are read-only, in a copy or an unpickled
+    pin too.  Build a new pin instead.
+
     Args:
         stack: Layers and gaps from the centre outward.  Must contain at
             least one :class:`Layer`, and at least one that generates heat
@@ -143,6 +149,29 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
 
     stack = _Fixed("Layers and gaps from the centre outward.")
     length = _Fixed("Active length of the pin, m.")
+
+    # Results of the mesh, built from the stack and the length once.
+    r_in = _Fixed("Inner radius of each cell, m.", argument="stack")
+    r_out = _Fixed("Outer radius of each cell, m.", argument="stack")
+    width = _Fixed("Radial width of each cell, m.", argument="stack")
+    heated = _Fixed("Whether each cell generates heat.", argument="stack")
+    volume_factor = _Fixed(
+        "Volume of each cell per unit length, divided by 2*pi, m^2.",
+        argument="stack",
+    )
+    heated_volume = _Fixed(
+        "Total volume of the heated cells, m^3.",
+        argument="length",
+        then=", or with the stack you want",
+    )
+    outer_radius = _Fixed("Radius of the clad surface, m.", argument="stack")
+
+    #: The mesh's arrays, read-only so that an edit in place is refused too,
+    #: and made read-only again in a copy or an unpickled pin, which would
+    #: otherwise be writable.
+    _read_only: ClassVar[tuple[str, ...]] = (
+        "_r_in", "_r_out", "_width", "_heated", "_volume_factor",
+    )
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -261,19 +290,19 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
             slices.append((slice(start, len(r_in)), item.material))
             radius += item.thickness
 
-        self.r_in = np.array(r_in)
-        self.r_out = np.array(r_out)
-        self.width = self.r_out - self.r_in
-        self.heated = np.array(heated, dtype=bool)
+        self._r_in = np.array(r_in)
+        self._r_out = np.array(r_out)
+        self._width = self.r_out - self.r_in
+        self._heated = np.array(heated, dtype=bool)
         self._slices = tuple(slices)
         self._band_lo, self._band_hi = self._property_band()
         self._face_resistance = np.array(face_resistance)
         self._face_is_gap = np.array(face_is_gap, dtype=bool)
-        self.outer_radius = float(self.r_out[-1])
+        self._outer_radius = float(self.r_out[-1])
 
         # Volume per unit axial length, divided by 2*pi, so the cell balance
         # is written per radian.  The 2*pi cancels from every term.
-        self.volume_factor = (self.r_out**2 - self.r_in**2) / 2.0
+        self._volume_factor = (self.r_out**2 - self.r_in**2) / 2.0
 
         # Face radius. A contact face is unambiguous; a gap face uses the
         # mean of its two radii so the heat leaving one side equals the heat
@@ -284,10 +313,20 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
             self.r_out[:-1],
         )
 
-        heated_volume = 2.0 * np.pi * self.length * float(
+        self._heated_volume = 2.0 * np.pi * self.length * float(
             self.volume_factor[self.heated].sum()
         )
-        self.heated_volume = heated_volume
+        self._freeze()
+
+    def __setstate__(self, state: dict) -> None:
+        """Restore a copy or a pickle, with its mesh read-only again."""
+        self.__dict__.update(state)
+        self._freeze()
+
+    def _freeze(self) -> None:
+        """Make the mesh's arrays read-only."""
+        for attribute in self._read_only:
+            getattr(self, attribute).setflags(write=False)
 
     # -- Properties ---------------------------------------------------
 

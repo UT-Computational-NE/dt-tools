@@ -3,6 +3,7 @@
 import copy
 import math
 import pickle
+import re
 
 import numpy as np
 import pytest
@@ -25,7 +26,7 @@ from dt_tools.components.thermal import (
 )
 from dt_tools.components.thermal.component import _PIN_SETTINGS
 from dt_tools.components.thermal.pin import _solve_tridiagonal
-from tests.fixed import refused, refused_deletion
+from tests.fixed import ADVICE, refused, refused_deletion
 
 # The concrete element these golden values are tuned to.  Repository data,
 # not library data -- see fixtures/triga.py.
@@ -1596,6 +1597,108 @@ class TestFixedPin:
         pin = solid_pin(**{argument: 2.0 * LENGTH})
         assert pin.length == 2.0 * LENGTH
         assert pin.surface_heat_flow(pin.solve(POWER)) == pytest.approx(POWER)
+
+
+# The pin's results of its mesh, each derived from the stack and the length.
+MESH_RESULTS = (
+    "r_in", "r_out", "width", "heated", "volume_factor", "heated_volume",
+    "outer_radius",
+)
+MESH_ARRAYS = ("r_in", "r_out", "width", "heated", "volume_factor")
+
+
+class TestFixedMeshResults:
+    """The mesh's results are fixed with the stack and the length (#155)."""
+
+    @pytest.mark.parametrize("attribute", MESH_RESULTS)
+    def test_a_new_value_is_refused(self, attribute) -> None:
+        """The pin keeps its mesh, and solves as a fresh pin does."""
+        pin = solid_pin()
+        before = getattr(pin, attribute)
+        refused(pin, attribute, np.logical_not(before) if attribute == "heated"
+                else before * 2)
+        assert getattr(pin, attribute) is before
+        np.testing.assert_array_equal(pin.solve(POWER), solid_pin().solve(POWER))
+
+    # A heated layer of R_OUTER = 0.01 m in four cells, then an unheated one
+    # of 0.005 m in two; and the solid pin at twice its length.
+    NEW = {
+        "stack": (
+            Layer(uniform_material(), R_OUTER, 4, generates_heat=True),
+            Layer(uniform_material(), R_OUTER / 2, 2),
+        ),
+        "length": 2.0 * LENGTH,
+    }
+
+    # Worked by hand from the stack above, or for the heated volume, a
+    # heated cylinder of pi R^2 at twice the length.
+    NEW_MESH = {
+        "r_in": [0.0, 0.0025, 0.005, 0.0075, 0.01, 0.0125],
+        "r_out": [0.0025, 0.005, 0.0075, 0.01, 0.0125, 0.015],
+        "width": [0.0025] * 6,
+        "heated": [True] * 4 + [False] * 2,
+        "volume_factor": [3.125e-6, 9.375e-6, 1.5625e-5, 2.1875e-5,
+                          2.8125e-5, 3.4375e-5],
+        "heated_volume": math.pi * 1e-4 * 2.0,
+        "outer_radius": 0.015,
+    }
+
+    def rebuilt(self, argument: str) -> FuelPin:
+        """The solid pin, built again with the new value of *argument*."""
+        built = {"stack": solid_pin().stack, "length": LENGTH}
+        return FuelPin(**{**built, argument: self.NEW[argument]})
+
+    @pytest.mark.parametrize(
+        "attribute,expected", NEW_MESH.items(), ids=list(NEW_MESH)
+    )
+    def test_following_the_advice_gives_the_new_mesh(
+        self, attribute, expected
+    ) -> None:
+        """Building with the advised argument gives the new result (rule 2)."""
+        pin = self.rebuilt(refused(solid_pin(), attribute, 0.0))
+        np.testing.assert_allclose(getattr(pin, attribute), expected, rtol=1e-12)
+
+    def test_following_the_other_heated_volume_advice(self) -> None:
+        """Its advice offers the stack too, which also works (rule 2).
+
+        The new stack heats a cylinder of R_OUTER, at the solid pin's
+        length.
+        """
+        with pytest.raises(AttributeError) as caught:
+            solid_pin().heated_volume = 0.0
+        advice = ADVICE.fullmatch(str(caught.value))
+        assert advice is not None and advice["then"] is not None, caught.value
+        other = re.fullmatch(r", or with the (\w+) you want", advice["then"])
+        assert other is not None, caught.value
+        pin = self.rebuilt(other[1])
+        assert pin.heated_volume == pytest.approx(math.pi * 1e-4, rel=1e-12)
+
+    @pytest.mark.parametrize("attribute", MESH_ARRAYS)
+    @pytest.mark.parametrize("how", ["itself", "deepcopy", "pickle"])
+    def test_an_edit_in_place_is_refused(self, attribute, how) -> None:
+        """Also in a copy and an unpickled pin, which numpy makes writable."""
+        pin = {
+            "itself": lambda pin: pin,
+            "deepcopy": copy.deepcopy,
+            "pickle": lambda pin: pickle.loads(pickle.dumps(pin)),
+        }[how](solid_pin())
+        array = getattr(pin, attribute)
+        with pytest.raises(ValueError, match="read-only"):
+            array[0] = not array[0] if attribute == "heated" else 2.0 * array[0]
+        np.testing.assert_array_equal(pin.solve(POWER), solid_pin().solve(POWER))
+
+    @pytest.mark.parametrize("attribute", MESH_ARRAYS)
+    def test_no_writable_array_lies_behind(self, attribute) -> None:
+        """Each array owns its data, so no writable base is one step away."""
+        assert getattr(solid_pin(), attribute).base is None
+
+    @pytest.mark.parametrize("attribute", MESH_RESULTS)
+    def test_a_deletion_is_refused(self, attribute) -> None:
+        """Deleting one is refused in the same words."""
+        pin = solid_pin()
+        before = getattr(pin, attribute)
+        refused_deletion(pin, attribute)
+        assert getattr(pin, attribute) is before
 
 
 class Counted:
