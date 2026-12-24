@@ -3,6 +3,7 @@
 import copy
 import math
 import pickle
+import re
 
 import numpy as np
 import pytest
@@ -593,6 +594,238 @@ class TestValidation:
         pin = solid_pin(5, surface_htc=lambda power: 0.0)
         with pytest.raises(ValueError, match="surface_htc returned"):
             pin.solve(POWER)
+
+
+# A refused bool names what it was given as, says it is not a number, and
+# ends with what to do (rule 3): give a number there instead.
+NOT_A_NUMBER = re.compile(
+    r"^(?P<what>.+) is (?P<value>\S+), a bool, not a number\. "
+    r"(?P<fix>(?:Pass|Publish) .+ as a (?:whole )?number[^.]*\.)$"
+)
+
+# What each FuelPin setting is advised to be when given a bool: the unit it
+# is read in, and a whole number where the pin rounds it.
+PIN_ADVICE = {
+    "length": "Pass the active length as a number, in m.",
+    "coolant_temperature": (
+        "Pass the bulk coolant temperature as a number, in K."
+    ),
+    "surface_htc": (
+        "Pass the coefficient as a number, in W/m^2/K, or a callable of the "
+        "total power."
+    ),
+    "pin_count": "Pass the number of pins as a whole number.",
+    "atol": "Pass the absolute tolerance as a number, in K.",
+    "rtol": "Pass the relative tolerance as a number.",
+    "max_iterations": "Pass the sweep limit as a whole number.",
+}
+
+# What each argument of a FuelPin method is advised to be when given a bool.
+# A surface_htc given to a method overrides the pin's own for that call, so
+# it is a number, never a callable.
+METHOD_ADVICE = {
+    "power": "Pass the total power as a number, in W.",
+    "dt": "Pass the step size as a number, in s.",
+    "surface_htc": "Pass the coefficient as a number, in W/m^2/K.",
+}
+
+# A number each FuelPin method argument accepts, for following the advice.
+METHOD_NUMBERS = {"power": 1.0e5, "dt": 1.0, "surface_htc": 800.0}
+
+# Each FuelPin method that reads a number, with the argument a bool is given
+# as.  "profile" stands for a solved profile, filled in by the test.
+METHOD_CASES = [
+    ("solve", {"power": None}, "power"),
+    ("solve", {"power": 1.0e5, "previous": "profile", "dt": None}, "dt"),
+    ("solve", {"power": 1.0e5, "surface_htc": None}, "surface_htc"),
+    ("surface_heat_flow", {"temperature": "profile", "power": None},
+     "power"),
+    ("surface_heat_flow",
+     {"temperature": "profile", "surface_htc": None}, "surface_htc"),
+    ("wall_temperature", {"temperature": "profile", "power": None},
+     "power"),
+    ("wall_temperature",
+     {"temperature": "profile", "surface_htc": None}, "surface_htc"),
+    ("volumetric_source", {"power": None}, "power"),
+]
+
+# What each FuelTemperature context value is advised to be, as quantity
+# and unit.
+CONTEXT_ADVICE = {
+    "power": ("the total power", "W"),
+    "htc": ("the surface heat transfer coefficient", "W/m^2/K"),
+    "dt": ("the step size", "s"),
+    "pool": ("the bulk coolant temperature", "K"),
+}
+
+# A number each FuelPin setting accepts, for following the advice.
+PIN_NUMBERS = {
+    "length": 1.0,
+    "coolant_temperature": 300.0,
+    "surface_htc": 1000.0,
+    "pin_count": 2,
+    "atol": 1e-6,
+    "rtol": 1e-10,
+    "max_iterations": 50,
+}
+
+
+def not_a_number(error: pytest.ExceptionInfo) -> re.Match:
+    """The parts of a refused bool's message, checked against its pattern."""
+    match = NOT_A_NUMBER.match(str(error.value))
+    assert match, str(error.value)
+    return match
+
+
+class TestBoolIsNotANumber:
+    """``True`` and ``False`` are refused wherever a number is read (rule 4,
+    #153)."""
+
+    @pytest.mark.parametrize("argument", sorted(PIN_NUMBERS))
+    def test_each_pin_setting_refuses_a_bool(self, argument: str) -> None:
+        """Each setting is checked as it was given, not as float() reads it.
+
+        Following the advice, a number in the same place builds.
+        """
+        settings = {"length": 1.0, argument: True}
+        with pytest.raises(TypeError) as caught:
+            FuelPin([Layer(uniform_material(), 0.01, 5)], **settings)
+        match = not_a_number(caught)
+        assert match["what"] == argument
+        assert match["value"] == "True"
+        assert match["fix"] == PIN_ADVICE[argument]
+
+        settings[match["what"]] = PIN_NUMBERS[match["what"]]
+        pin = FuelPin([Layer(uniform_material(), 0.01, 5)], **settings)
+        assert getattr(pin, argument) == PIN_NUMBERS[argument]
+
+    @pytest.mark.parametrize("value", [False, np.True_, np.False_])
+    def test_a_pin_refuses_false_and_numpy_bools(self, value) -> None:
+        """Not just ``True``: any bool, numpy's included."""
+        with pytest.raises(TypeError) as caught:
+            solid_pin(5, coolant_temperature=value)
+        match = not_a_number(caught)
+        assert match["what"] == "coolant_temperature"
+        assert match["value"] == repr(value)
+
+    @pytest.mark.parametrize("value", [True, np.False_])
+    @pytest.mark.parametrize(
+        "method,arguments,argument", METHOD_CASES,
+        ids=[f"{case[0]}-{case[2]}" for case in METHOD_CASES],
+    )
+    def test_each_pin_method_refuses_a_bool(
+        self, method: str, arguments: dict, argument: str, value
+    ) -> None:
+        """A power, a step size or a coefficient given to a pin's method is
+        refused as a bool, as the same number given to its constructor is.
+
+        Following the advice, a number in the same place is read.
+        """
+        pin = triga_pin()
+        profile = pin.solve(1.0e5)
+        given = {
+            name: profile if given_value == "profile" else given_value
+            for name, given_value in arguments.items()
+        }
+        given[argument] = value
+        with pytest.raises(TypeError) as caught:
+            getattr(pin, method)(**given)
+        match = not_a_number(caught)
+        assert match["what"] == argument
+        assert match["value"] == repr(value)
+        assert match["fix"] == METHOD_ADVICE[argument]
+
+        given[match["what"]] = METHOD_NUMBERS[match["what"]]
+        assert np.all(np.isfinite(getattr(pin, method)(**given)))
+
+    def test_solve_refuses_a_bool_power_before_reading_it(self) -> None:
+        """The power is checked as it was given, so a callable coefficient
+        is never evaluated at a bool."""
+        seen: list = []
+        pin = triga_pin(surface_htc=lambda power: seen.append(power) or 800.0)
+        with pytest.raises(TypeError) as caught:
+            pin.solve(True)
+        assert not_a_number(caught)["what"] == "power"
+        assert not seen
+
+    @pytest.mark.parametrize("value", [True, False, np.True_])
+    def test_the_coolant_setter_refuses_a_bool(self, value) -> None:
+        """A refused coolant leaves the pin as it was, and the advised
+        number is then accepted."""
+        pin = triga_pin()
+        before = pin.solve(1.0e5)
+        with pytest.raises(TypeError) as caught:
+            pin.coolant_temperature = value
+        match = not_a_number(caught)
+        assert match["what"] == "coolant_temperature"
+        assert match["fix"] == PIN_ADVICE["coolant_temperature"]
+        assert pin.coolant_temperature == 293.15
+        np.testing.assert_array_equal(pin.solve(1.0e5), before)
+
+        setattr(pin, match["what"], 303.15)
+        assert pin.coolant_temperature == 303.15
+
+    @pytest.mark.parametrize("key", ["power", "htc", "dt", "pool"])
+    def test_each_context_value_refuses_a_bool(self, key: str) -> None:
+        """A flag in the context is not a power, a coefficient, a step or
+        a coolant temperature, and is refused before the pin sees it.
+
+        Following the advice, a number under the same key solves.
+        """
+        component = FuelTemperature(triga_pin(), htc_key="htc",
+                                    coolant_key="pool")
+        good = {"power": 1.0e5, "htc": 800.0, "dt": 1.0, "pool": 303.15}
+        ctx = {**good, key: True}
+        with pytest.raises(TypeError) as caught:
+            component.execute(ctx)
+        match = not_a_number(caught)
+        assert match["what"] == f"the value under {key!r}"
+        quantity, unit = CONTEXT_ADVICE[key]
+        assert match["fix"] == (
+            f"Publish {quantity} under {key!r} as a number, in {unit}."
+        )
+        assert component.pin.coolant_temperature == 293.15
+
+        advised = re.search(r" under '(\w+)' ", match["fix"])
+        assert advised, match["fix"]
+        ctx[advised[1]] = good[advised[1]]
+        component.execute(ctx)
+        assert component.pin.coolant_temperature == 303.15
+        assert "fuel_temp" in ctx
+
+    @pytest.mark.parametrize("value", [False, np.True_])
+    def test_a_component_refuses_false_and_numpy_bools(self, value) -> None:
+        """Not just ``True``: any bool, numpy's included."""
+        component = FuelTemperature(triga_pin(), steady_state=True)
+        with pytest.raises(TypeError) as caught:
+            component.execute({"power": value})
+        match = not_a_number(caught)
+        assert match["what"] == "the value under 'power'"
+        assert match["value"] == repr(value)
+
+    @pytest.mark.parametrize("value", [True, False, np.True_])
+    def test_the_coefficient_component_refuses_a_bool(self, value) -> None:
+        """A flag is not a core power to evaluate a correlation at.
+
+        Following the advice, a number under the same key is evaluated.
+        """
+        component = SurfaceHTC(triga_surface_htc, power_key="core_power")
+        ctx = {"core_power": value}
+        with pytest.raises(TypeError) as caught:
+            component.execute(ctx)
+        match = not_a_number(caught)
+        assert match["what"] == "the value under 'core_power'"
+        assert match["fix"] == (
+            "Publish the total core power under 'core_power' as a number, "
+            "in W."
+        )
+        assert "surface_htc" not in ctx
+
+        advised = re.search(r" under '(\w+)' ", match["fix"])
+        assert advised, match["fix"]
+        ctx[advised[1]] = 1.0e5
+        component.execute(ctx)
+        assert ctx["surface_htc"] == pytest.approx(triga_surface_htc(1.0e5))
 
 
 class TestSolveArguments:

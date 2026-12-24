@@ -57,6 +57,17 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 ### Fixed
 
+- A bool is no longer read as a number by the thermal code, which took
+  `True` as 1 and `False` as 0. `FuelPin` refuses one for any of its
+  numbers as it is built, in its `coolant_temperature` setter, and as the
+  power, step size or `surface_htc` given to `solve`, `surface_heat_flow`,
+  `wall_temperature` and `volumetric_source`. `FuelTemperature` and
+  `SurfaceHTC` refuse one in the context where they read a power, a
+  coefficient, a step size or a coolant temperature. Each raises
+  `TypeError` naming the argument or key and saying to give a number. A
+  flag in the context under `coolant_key` set the pin's coolant to 1 K,
+  and the solve failed far from the mistake, outside a correlation's range.
+  A setting reassigned after the pin is built is not checked yet (#156).
 - A `FuelPin` finds its property band again when its coolant temperature
   changes, as `FuelTemperature` with a `coolant_key` changes it. The band
   stayed where the pin was built, so a coolant moved across a root of a
