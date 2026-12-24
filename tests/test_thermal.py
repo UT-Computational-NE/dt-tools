@@ -1661,17 +1661,25 @@ class TestFixedProperties:
 class TestFixedScaled:
     """The scaled specific heat from_density builds is fixed too."""
 
-    @staticmethod
-    def _scaled():
-        """The density times specific heat of a 6000 kg/m^3 fuel."""
-        return Material.from_density("fuel", 10.0, 6000.0, 300.0).heat_capacity.func
-
     @pytest.mark.parametrize("attribute,value", [("factor", 4.0), ("prop", 1.0)])
     def test_a_new_factor_or_prop_is_refused(self, attribute, value) -> None:
-        """The material's heat capacity stays what its band was found from."""
+        """The material's heat capacity stays what its band was found from.
+
+        The advice is to build a new material, as the user built this one.
+        """
         material = Material.from_density("fuel", 10.0, 6000.0, 300.0)
-        refused(material.heat_capacity.func, attribute, value)
+        refused(material.heat_capacity.func, attribute, value, build="Material")
         assert material.heat_capacity(np.array([400.0])) == [1.8e6]
+
+    def test_the_advice_names_from_density_and_a_new_pin(self) -> None:
+        """The user built it through from_density, so that is the way back."""
+        scaled = Material.from_density("fuel", 10.0, 6000.0, 300.0).heat_capacity.func
+        with pytest.raises(
+            AttributeError,
+            match=r"Build a new Material with the density you want, through "
+            r"from_density, and a new pin from it\.$",
+        ):
+            scaled.factor = 4.0
 
     @pytest.mark.parametrize(
         "attribute,value,expected", [("factor", 4.0, 1200.0), ("prop", 1.0, 6000.0)]
@@ -1679,11 +1687,16 @@ class TestFixedScaled:
     def test_following_the_advice_scales_the_new_value(
         self, attribute, value, expected
     ) -> None:
-        """Building with the advised argument gives the new value (rule 2)."""
-        scaled = self._scaled()
-        argument = refused(scaled, attribute, value)
-        rebuilt = type(scaled)(**{"factor": 6000.0, "prop": 300.0, argument: value})
-        assert rebuilt(np.array([400.0])) == [expected]
+        """from_density with the advised argument gives the new value (rule 2)."""
+        material = Material.from_density("fuel", 10.0, 6000.0, 300.0)
+        argument = refused(
+            material.heat_capacity.func, attribute, value, build="Material"
+        )
+        rebuilt = Material.from_density(
+            **{"name": "fuel", "conductivity": 10.0, "density": 6000.0,
+               "specific_heat": 300.0, argument: value}
+        )
+        assert rebuilt.heat_capacity(np.array([400.0])) == [expected]
 
 
 class TestFixedFuelTemperature:

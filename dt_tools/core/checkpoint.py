@@ -187,11 +187,21 @@ class _Fixed:
         doc: The attribute's docstring.
         argument: The constructor argument that sets it, when that is not
             the attribute's own name.
+        build: What to build a new one of, when the user doesn't build the
+            owner's class directly.  As for :func:`_fixed_error`.
+        then: Added to the advice, as for :func:`_fixed_error`.
     """
 
-    def __init__(self, doc: str, *, argument: str | None = None) -> None:
+    def __init__(
+        self,
+        doc: str,
+        *,
+        argument: str | None = None,
+        build: str | None = None,
+        then: str = "",
+    ) -> None:
         self.__doc__ = doc
-        self._argument = argument
+        self._advice = {"argument": argument, "build": build, "then": then}
         self._name = ""
         self._private = ""
 
@@ -212,7 +222,7 @@ class _Fixed:
         Raises:
             AttributeError: Always.
         """
-        raise _fixed_error(instance, self._name, argument=self._argument)
+        raise _fixed_error(instance, self._name, **self._advice)
 
     def __delete__(self, instance: Any) -> None:
         """Refuse, as for a reassignment.
@@ -220,11 +230,16 @@ class _Fixed:
         Raises:
             AttributeError: Always.
         """
-        raise _fixed_error(instance, self._name, argument=self._argument)
+        raise _fixed_error(instance, self._name, **self._advice)
 
 
 def _fixed_error(
-    owner: Any, attribute: str, *, argument: str | None = None, then: str = ""
+    owner: Any,
+    attribute: str,
+    *,
+    argument: str | None = None,
+    build: str | None = None,
+    then: str = "",
 ) -> AttributeError:
     """The refusal to reassign an attribute fixed when *owner* was built.
 
@@ -236,6 +251,9 @@ def _fixed_error(
         attribute: The attribute's name.
         argument: The constructor argument that sets it, when that is not
             *attribute*.
+        build: The class to build a new one of, when that is not *owner*'s:
+            for a private helper, the public class the user builds it
+            through.
         then: Added to the advice, for what else has to be rebuilt, such
             as ", and a new pin from it".
 
@@ -246,8 +264,8 @@ def _fixed_error(
     cls = type(owner).__name__
     return AttributeError(
         f"{cls}.{attribute} is fixed when the object is built, so it can't "
-        f"be reassigned. Build a new {cls} with the {argument or attribute} "
-        f"you want{then}."
+        f"be reassigned. Build a new {build or cls} with the "
+        f"{argument or attribute} you want{then}."
     )
 
 

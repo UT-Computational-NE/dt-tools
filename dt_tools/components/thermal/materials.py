@@ -17,15 +17,27 @@ __all__ = ["Gap", "Layer", "Material"]
 #: What else a new material needs, after a refused field.
 _NEW_PIN = ", and a new pin from it"
 
+#: How a scaled heat capacity is rebuilt: through the material.
+_FROM_DENSITY = ", through from_density" + _NEW_PIN
+
 
 class _Scaled(Checkpointable):  # pylint: disable=too-few-public-methods
     """A property times a constant, as a callable a checkpoint can store.
 
     Fixed once built, like the properties: a pin finds its band from it.
+    :meth:`Material.from_density` is how a user builds one, so the refusal
+    advises a new material from it, with the density or specific heat.
     """
 
-    factor = _Fixed("The constant.")
-    prop = _Fixed("The property it multiplies.")
+    factor = _Fixed(
+        "The constant.", argument="density", build="Material", then=_FROM_DENSITY
+    )
+    prop = _Fixed(
+        "The property it multiplies.",
+        argument="specific_heat",
+        build="Material",
+        then=_FROM_DENSITY,
+    )
 
     def __init__(self, factor: float, prop: PropertyLike) -> None:
         self._factor = float(factor)
