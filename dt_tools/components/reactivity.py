@@ -89,6 +89,8 @@ class _Dollars(Parameter):
             depend on the state.
     """
 
+    configuration_attrs = ("worth", "beta_eff")
+
     def __init__(self, worth: ParameterLike, beta_eff: ParameterLike) -> None:
         self.worth = as_parameter(worth)
         self.beta_eff = as_parameter(beta_eff)
@@ -154,6 +156,8 @@ class ControlRod(Checkpointable):
         TypeError: If *worth* is not a number, sequence, callable or
             :class:`~dt_tools.components.parameters.Parameter`.
     """
+
+    configuration_attrs = ("name", "worth")
 
     def __init__(self, name: str, worth: ParameterLike) -> None:
         if not str(name):
@@ -221,6 +225,10 @@ class RodBank(Component):
         ValueError: If no rods are given, if two share a name, or if the
             per-rod keys would collide with the total.
     """
+
+    configuration_attrs = (
+        "rods", "reactivity_key", "reference", "per_rod_prefix"
+    )
 
     def __init__(
         self,
@@ -334,6 +342,10 @@ class ReactivityFeedback(Component):
             :class:`~dt_tools.components.parameters.Parameter`.
     """
 
+    configuration_attrs = (
+        "value_key", "coefficient", "reference", "reactivity_key"
+    )
+
     def __init__(
         self,
         *,
@@ -410,6 +422,8 @@ class ReactivitySum(Component):
         ValueError: If no terms are given, or the total collides with one of
             them.
     """
+
+    configuration_attrs = ("terms", "total_key")
 
     def __init__(
         self,

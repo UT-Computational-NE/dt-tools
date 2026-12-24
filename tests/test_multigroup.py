@@ -1571,6 +1571,38 @@ class TestPower:
                 two_group(), power_key="power", normalisation=1.0e13
             )
 
+    def test_none_beside_a_power_constraint_is_not_given(self) -> None:
+        """So the balance a checkpoint writes back is accepted (#146)."""
+        balance = MultigroupBalance(
+            two_group(), power_key="power", normalisation=None
+        )
+        assert balance.normalisation is None
+        assert balance.requires == {"power"}
+
+    def test_a_power_constraint_dropped_later_leaves_a_total_of_one(
+        self,
+    ) -> None:
+        """The normalisation it was not given is still a total of one."""
+        balance = MultigroupBalance(two_group(), power_key="power")
+        balance.power_key = None
+        assert balance.requires == set()
+        flux = Twin().add(balance).step({})["flux"]
+        assert float(np.sum(flux)) == pytest.approx(1.0, rel=1e-12)
+
+    def test_a_normalisation_beside_a_power_constraint_is_not_required(
+        self,
+    ) -> None:
+        """One set after construction is never read, so its keys are not."""
+        balance = MultigroupBalance(two_group(), power_key="power")
+        balance.normalisation = Function(lambda ctx: ctx["x"], depends_on={"x"})
+        assert balance.requires == {"power"}
+
+    def test_none_without_a_power_constraint_is_a_total_of_one(self) -> None:
+        """As when it is not given at all."""
+        balance = MultigroupBalance(two_group(), normalisation=None)
+        flux = Twin().add(balance).step({})["flux"]
+        assert float(np.sum(flux)) == pytest.approx(1.0, rel=1e-12)
+
     def test_a_non_releasing_medium_cannot_be_held_at_power(self) -> None:
         """Dividing by a zero energy release, caught with an explanation."""
         operators = two_group(kappa_fission=[0.0, 0.0]).evaluate({})
