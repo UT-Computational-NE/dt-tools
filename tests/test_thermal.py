@@ -1485,6 +1485,25 @@ class TestCoolantBand:
                 ctx["profile"], fresh.solve(1.0e5, guess=guess)
             )
 
+    def test_a_live_coolant_inside_one_band_steps_as_before(self) -> None:
+        """The same transient profiles as a pin built at each temperature.
+
+        Each step is compared with a fresh pin stepped from the profile the
+        component had committed, so the comparison does not drift.
+        """
+        component = FuelTemperature(
+            triga_pin(), coolant_key="pool", profile_key="profile",
+        ).initialise(1.0e5)
+        for k, pool in enumerate((293.15, 303.15, 303.15, 283.15)):
+            ctx = {"power": 1.0e5 * (1.0 + 0.1 * k), "pool": pool, "dt": 0.5}
+            previous = component.profile
+            component.execute(ctx)
+            component.finalize_step(ctx)
+            fresh = triga_pin(coolant_temperature=pool)
+            expected = fresh.solve(ctx["power"], previous, 0.5)
+            np.testing.assert_array_equal(ctx["profile"], expected)
+            np.testing.assert_array_equal(component.profile, expected)
+
 
 class TestFixedMaterial:
     """The band is built from each material's correlations once."""
@@ -1512,6 +1531,20 @@ class TestFixedMaterial:
         assert material.note == "measured"
         del material.note
         assert not hasattr(material, "note")
+
+    @pytest.mark.parametrize("undo", ["delete", "reset"])
+    def test_the_lock_cannot_be_undone(self, undo) -> None:
+        """Deleting or resetting what marks it built is refused too."""
+        material = uniform_material()
+        with pytest.raises(AttributeError) as caught:
+            if undo == "delete":
+                del material._built  # pylint: disable=protected-access
+            else:
+                material._built = False  # pylint: disable=protected-access
+        assert str(caught.value).endswith(
+            "Build a new Material with the values you want."
+        )
+        refused(material, "conductivity", 5.0)
 
     def test_deleting_a_field_is_refused(self) -> None:
         """A deletion is refused as a reassignment is, and changes nothing."""
@@ -1580,6 +1613,19 @@ class TestFixedProperties:
             with pytest.raises(ValueError, match="read-only"):
                 getattr(each, attribute)[0] = 1.0
 
+    @pytest.mark.parametrize(
+        "prop,attribute",
+        [
+            (Polynomial([1.0, 2.0]), "coefficients"),
+            (Tabulated([300.0, 400.0], [1.0, 2.0]), "temperatures"),
+            (Tabulated([300.0, 400.0], [1.0, 2.0]), "values"),
+        ],
+        ids=["coefficients", "temperatures", "values"],
+    )
+    def test_no_writable_array_lies_behind_the_data(self, prop, attribute) -> None:
+        """The array owns its data, so no writable base is one step away."""
+        assert getattr(prop, attribute).base is None
+
     def test_the_data_are_copied_when_built(self) -> None:
         """An edit to the caller's array does not reach the property."""
         coefficients = np.array([1.0, 2.0])
@@ -1610,6 +1656,34 @@ class TestFixedProperties:
         argument = refused(prop, attribute, value)
         rebuilt = type(prop)(**others, **{argument: value})
         assert rebuilt(np.array([temperature])) == [expected]
+
+
+class TestFixedScaled:
+    """The scaled specific heat from_density builds is fixed too."""
+
+    @staticmethod
+    def _scaled():
+        """The density times specific heat of a 6000 kg/m^3 fuel."""
+        return Material.from_density("fuel", 10.0, 6000.0, 300.0).heat_capacity.func
+
+    @pytest.mark.parametrize("attribute,value", [("factor", 4.0), ("prop", 1.0)])
+    def test_a_new_factor_or_prop_is_refused(self, attribute, value) -> None:
+        """The material's heat capacity stays what its band was found from."""
+        material = Material.from_density("fuel", 10.0, 6000.0, 300.0)
+        refused(material.heat_capacity.func, attribute, value)
+        assert material.heat_capacity(np.array([400.0])) == [1.8e6]
+
+    @pytest.mark.parametrize(
+        "attribute,value,expected", [("factor", 4.0, 1200.0), ("prop", 1.0, 6000.0)]
+    )
+    def test_following_the_advice_scales_the_new_value(
+        self, attribute, value, expected
+    ) -> None:
+        """Building with the advised argument gives the new value (rule 2)."""
+        scaled = self._scaled()
+        argument = refused(scaled, attribute, value)
+        rebuilt = type(scaled)(**{"factor": 6000.0, "prop": 300.0, argument: value})
+        assert rebuilt(np.array([400.0])) == [expected]
 
 
 class TestFixedFuelTemperature:

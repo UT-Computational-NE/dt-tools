@@ -15,7 +15,7 @@ from dt_tools.components import (
     Nuclide,
     Transition,
 )
-from dt_tools.core.checkpoint import Fixed
+from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.resolve import MissingFinalizeKeysError
 from tests.fixed import refused, refused_deletion
 
@@ -565,7 +565,7 @@ class TestFixedSettings:
 
     def test_the_class_holds_the_documented_descriptor(self) -> None:
         """Read off the class, a setting is what the API reference documents."""
-        assert isinstance(BatemanComponent.key_prefix, Fixed)
+        assert isinstance(BatemanComponent.key_prefix, _Fixed)
         assert BatemanComponent.key_prefix.__doc__ == (
             "Prefix of the published concentration keys."
         )

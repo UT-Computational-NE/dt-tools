@@ -43,8 +43,9 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   `.between_samples`, `MultigroupKinetics.cross_sections` and `.data`,
   `FuelPin.stack` and `.length`, `FuelTemperature.pin`, every field of a
   `Material`, the attributes of the thermal properties `Polynomial`,
-  `Tabulated` and `Function`, `PredictionComponent.strategy` (and so
-  `XsSetComponent.strategy`), `PredictionParameter.strategy`, and
+  `Tabulated` and `Function` (and the density and specific heat behind
+  `Material.from_density`'s heat capacity), `PredictionComponent.strategy`
+  (and so `XsSetComponent.strategy`), `PredictionParameter.strategy`, and
   `XsSetCrossSections.key` and `.names`. The arrays of a `Polynomial` or
   `Tabulated` property are read-only copies.
 

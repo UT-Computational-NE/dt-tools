@@ -25,7 +25,18 @@ def refused(owner: Any, attribute: str, value: Any) -> str:
     """
     with pytest.raises(AttributeError) as caught:
         setattr(owner, attribute, value)
-    message = str(caught.value)
+    return _advice(owner, attribute, str(caught.value))
+
+
+def refused_deletion(owner: Any, attribute: str) -> None:
+    """Delete *attribute* on *owner*, and check it is refused as above."""
+    with pytest.raises(AttributeError) as caught:
+        delattr(owner, attribute)
+    _advice(owner, attribute, str(caught.value))
+
+
+def _advice(owner: Any, attribute: str, message: str) -> str:
+    """Check *message* refuses *attribute* on *owner*; return its argument."""
     match = ADVICE.fullmatch(message)
     assert match is not None, message
     cls = type(owner).__name__
@@ -33,13 +44,3 @@ def refused(owner: Any, attribute: str, value: Any) -> str:
     assert match["attribute"] == attribute, message
     assert match["build"] == cls, message
     return match["argument"]
-
-
-def refused_deletion(owner: Any, attribute: str) -> None:
-    """Delete *attribute* on *owner*, and check it is refused as above."""
-    with pytest.raises(AttributeError) as caught:
-        delattr(owner, attribute)
-    match = ADVICE.fullmatch(str(caught.value))
-    assert match is not None, str(caught.value)
-    assert match["cls"] == type(owner).__name__
-    assert match["attribute"] == attribute

@@ -70,7 +70,7 @@ from copy import deepcopy
 from typing import Any
 
 from dt_tools.components.parameters import Parameter
-from dt_tools.core.checkpoint import Fixed
+from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.component import Component
 
 try:
@@ -219,7 +219,7 @@ class PredictionComponent(Component):
             ``isTrained`` as False.
     """
 
-    strategy = Fixed("The trained prediction strategy.")
+    strategy = _Fixed("The trained prediction strategy.")
 
     def __init__(
         self,
@@ -334,7 +334,7 @@ class PredictionParameter(Parameter):
             features, or reports ``isTrained`` as False.
     """
 
-    strategy = Fixed("The trained prediction strategy.")
+    strategy = _Fixed("The trained prediction strategy.")
 
     def __init__(
         self,

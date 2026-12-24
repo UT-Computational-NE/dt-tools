@@ -22,7 +22,7 @@ from collections.abc import Callable, Sequence
 from typing import Union
 
 from dt_tools.components.thermal.materials import Gap, Layer, Material
-from dt_tools.core.checkpoint import Checkpointable, Fixed
+from dt_tools.core.checkpoint import Checkpointable, _Fixed
 
 try:
     import numpy as np
@@ -137,8 +137,8 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         ValueError: If the stack, geometry or solver settings are invalid.
     """
 
-    stack = Fixed("Layers and gaps from the centre outward.")
-    length = Fixed("Active length of the pin, m.")
+    stack = _Fixed("Layers and gaps from the centre outward.")
+    length = _Fixed("Active length of the pin, m.")
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -301,6 +301,9 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
     @coolant_temperature.setter
     def coolant_temperature(self, value: float) -> None:
         value = float(value)
+        # By value, not by bits (rule 9), because the band reads the
+        # coolant only through its nearest point on a 1 K grid: -0.0 and
+        # 0.0 find the same band, and a NaN, never equal, scans each time.
         if value != self._coolant_temperature:
             self._coolant_temperature = value
             self._band_lo, self._band_hi = self._property_band()

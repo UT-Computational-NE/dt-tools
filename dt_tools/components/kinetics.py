@@ -69,7 +69,7 @@ from dt_tools.components.parameters import (
     ParameterLike,
     as_parameter,
 )
-from dt_tools.core.checkpoint import Checkpointable, Fixed
+from dt_tools.core.checkpoint import Checkpointable, _Fixed
 from dt_tools.core.component import Component
 
 try:
@@ -700,7 +700,7 @@ class _PointKineticsState(Component, ABC):
 
     state_attrs = ("_state",)
 
-    parameters = Fixed("The parameter set.")
+    parameters = _Fixed("The parameter set.")
 
     def __init__(
         self,
@@ -1205,7 +1205,7 @@ class InversePointKinetics(_PointKineticsState):
             installed.
     """
 
-    between_samples = Fixed(
+    between_samples = _Fixed(
         'How power runs between samples: ``"linear_power"`` or '
         '``"constant_reactivity"``.'
     )

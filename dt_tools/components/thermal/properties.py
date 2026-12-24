@@ -15,7 +15,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from typing import ClassVar, Union
 
-from dt_tools.core.checkpoint import Checkpointable, Fixed
+from dt_tools.core.checkpoint import Checkpointable, _Fixed
 
 try:
     import numpy as np
@@ -85,7 +85,7 @@ class Polynomial(Property):
         ValueError: If no coefficients are given.
     """
 
-    coefficients = Fixed("Coefficients from the constant term upward.")
+    coefficients = _Fixed("Coefficients from the constant term upward.")
     _read_only = ("_coefficients",)
 
     def __init__(self, coefficients: Sequence[float]) -> None:
@@ -96,8 +96,8 @@ class Polynomial(Property):
     def __call__(self, temperature: np.ndarray) -> np.ndarray:
         """Evaluate by Horner's method."""
         t = np.asarray(temperature, dtype=float)
-        result = np.zeros_like(t) + self.coefficients[-1]
-        for coefficient in self.coefficients[-2::-1]:
+        result = np.zeros_like(t) + self._coefficients[-1]
+        for coefficient in self._coefficients[-2::-1]:
             result = result * t + coefficient
         return result
 
@@ -122,8 +122,8 @@ class Tabulated(Property):
             increasing, or contains a non-positive value.
     """
 
-    temperatures = Fixed("Abscissae in kelvin, strictly increasing.")
-    values = Fixed("The property at those temperatures.")
+    temperatures = _Fixed("Abscissae in kelvin, strictly increasing.")
+    values = _Fixed("The property at those temperatures.")
     _read_only = ("_temperatures", "_values")
 
     def __init__(
@@ -151,7 +151,7 @@ class Tabulated(Property):
     def __call__(self, temperature: np.ndarray) -> np.ndarray:
         """Interpolate, holding the end values outside the table."""
         return np.interp(
-            np.asarray(temperature, dtype=float), self.temperatures, self.values
+            np.asarray(temperature, dtype=float), self._temperatures, self._values
         )
 
     def __repr__(self) -> str:
@@ -179,7 +179,7 @@ class Function(Property):
         TypeError: If *func* is not callable.
     """
 
-    func = Fixed("Called with an array of temperatures, returning an array.")
+    func = _Fixed("Called with an array of temperatures, returning an array.")
 
     def __init__(self, func: Callable[[np.ndarray], np.ndarray]) -> None:
         if not callable(func):
@@ -190,7 +190,7 @@ class Function(Property):
         """Evaluate *func* and broadcast the result."""
         t = np.asarray(temperature, dtype=float)
         return np.broadcast_to(
-            np.asarray(self.func(t), dtype=float), t.shape
+            np.asarray(self._func(t), dtype=float), t.shape
         ).astype(float)
 
     def __repr__(self) -> str:

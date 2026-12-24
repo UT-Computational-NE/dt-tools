@@ -31,13 +31,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any, ClassVar
 
-__all__ = [
-    "Checkpointable",
-    "Fixed",
-    "check_state_keys",
-    "fixed_error",
-    "public_name",
-]
+__all__ = ["Checkpointable", "check_state_keys", "public_name"]
 
 
 def public_name(attribute: str) -> str:
@@ -164,7 +158,7 @@ class Checkpointable:
             setattr(self, attribute, deepcopy(state[key]))
 
 
-class Fixed:
+class _Fixed:
     """An attribute set when its object is built, and refused after.
 
     For a setting the object builds something from once, in ``__init__``:
@@ -180,7 +174,7 @@ class Fixed:
         A pin whose length is fixed::
 
             class Pin(Checkpointable):
-                length = Fixed("Active length, m.")
+                length = _Fixed("Active length, m.")
 
                 def __init__(self, length: float) -> None:
                     self._length = float(length)
@@ -199,16 +193,18 @@ class Fixed:
         self.__doc__ = doc
         self._argument = argument
         self._name = ""
+        self._private = ""
 
     def __set_name__(self, owner: type, name: str) -> None:
         """Take the attribute's name from the class body."""
         self._name = name
+        self._private = f"_{name}"
 
     def __get__(self, instance: Any, owner: type | None = None) -> Any:
         """The value set in ``__init__``, or this descriptor on the class."""
         if instance is None:
             return self
-        return getattr(instance, f"_{self._name}")
+        return getattr(instance, self._private)
 
     def __set__(self, instance: Any, value: Any) -> None:
         """Refuse, saying to build a new object.
@@ -216,7 +212,7 @@ class Fixed:
         Raises:
             AttributeError: Always.
         """
-        raise fixed_error(instance, self._name, argument=self._argument)
+        raise _fixed_error(instance, self._name, argument=self._argument)
 
     def __delete__(self, instance: Any) -> None:
         """Refuse, as for a reassignment.
@@ -224,15 +220,15 @@ class Fixed:
         Raises:
             AttributeError: Always.
         """
-        raise fixed_error(instance, self._name, argument=self._argument)
+        raise _fixed_error(instance, self._name, argument=self._argument)
 
 
-def fixed_error(
+def _fixed_error(
     owner: Any, attribute: str, *, argument: str | None = None, then: str = ""
 ) -> AttributeError:
     """The refusal to reassign an attribute fixed when *owner* was built.
 
-    :class:`Fixed` raises it, and so does a class that can't use a
+    :class:`_Fixed` raises it, and so does a class that can't use a
     descriptor, such as a dataclass that fixes its fields.
 
     Args:

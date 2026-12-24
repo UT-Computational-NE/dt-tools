@@ -10,7 +10,7 @@ from dt_tools.components.thermal.properties import (
     PropertyLike,
     as_property,
 )
-from dt_tools.core.checkpoint import Checkpointable, fixed_error
+from dt_tools.core.checkpoint import Checkpointable, _Fixed, _fixed_error
 
 __all__ = ["Gap", "Layer", "Material"]
 
@@ -19,19 +19,25 @@ _NEW_PIN = ", and a new pin from it"
 
 
 class _Scaled(Checkpointable):  # pylint: disable=too-few-public-methods
-    """A property times a constant, as a callable a checkpoint can store."""
+    """A property times a constant, as a callable a checkpoint can store.
+
+    Fixed once built, like the properties: a pin finds its band from it.
+    """
+
+    factor = _Fixed("The constant.")
+    prop = _Fixed("The property it multiplies.")
 
     def __init__(self, factor: float, prop: PropertyLike) -> None:
-        self.factor = float(factor)
-        self.prop = as_property(prop)
+        self._factor = float(factor)
+        self._prop = as_property(prop)
 
     def __call__(self, temperature: Any) -> Any:
         """The scaled value at *temperature*."""
-        return self.factor * self.prop(temperature)
+        return self._factor * self._prop(temperature)
 
     def __repr__(self) -> str:
         """Return a string representation."""
-        return f"{self.factor:g} * {self.prop!r}"
+        return f"{self._factor:g} * {self._prop!r}"
 
 
 @dataclass
@@ -93,11 +99,17 @@ class Material:
         object.__delattr__(self, name)
 
     def _refuse_a_built_field(self, name: str) -> None:
-        """Raise if *name* is a field and the material is built."""
-        if self.__dict__.get("_built", False) and name in {
-            field.name for field in fields(self)
-        }:
-            raise fixed_error(self, name, then=_NEW_PIN)
+        """Raise if *name* is a field, or the lock, and the material is built."""
+        if not self.__dict__.get("_built", False):
+            return
+        if name == "_built":
+            raise AttributeError(
+                f"{type(self).__name__}._built marks the material as built, "
+                "so it can't be changed. Build a new "
+                f"{type(self).__name__} with the values you want."
+            )
+        if name in {field.name for field in fields(self)}:
+            raise _fixed_error(self, name, then=_NEW_PIN)
 
     @classmethod
     def from_density(

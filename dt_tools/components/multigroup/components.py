@@ -20,7 +20,7 @@ from dt_tools.components.multigroup.errors import (
 from dt_tools.components.multigroup.operators import _growth_rate, _Operators
 from dt_tools.components.multigroup.shapes import _broadcast, _vector
 from dt_tools.components.parameters import ParameterLike, as_parameter
-from dt_tools.core.checkpoint import Fixed
+from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.component import Component
 
 #: Distinguishes "no normalisation given" from an explicit 1.0, so that
@@ -258,8 +258,8 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
 
     state_attrs = ("_state",)
 
-    cross_sections = Fixed("The group constants.")
-    data = Fixed("Precursor group structure and default per-group values.")
+    cross_sections = _Fixed("The group constants.")
+    data = _Fixed("Precursor group structure and default per-group values.")
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-locals
         self,

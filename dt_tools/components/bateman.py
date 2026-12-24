@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from dt_tools.components.xs import CrossSection, as_cross_section
-from dt_tools.core.checkpoint import Checkpointable, Fixed
+from dt_tools.core.checkpoint import Checkpointable, _Fixed
 from dt_tools.core.component import Component
 
 try:
@@ -168,7 +168,7 @@ class DecayChain(Checkpointable):
             :class:`~dt_tools.components.xs.CrossSection`.
     """
 
-    nuclides = Fixed("Species in the chain, in vector order.")
+    nuclides = _Fixed("Species in the chain, in vector order.")
 
     def __init__(
         self,
@@ -502,8 +502,8 @@ class BatemanComponent(Component):
 
     state_attrs = ("_N",)
 
-    nuclide_names = Fixed("Nuclide names, in vector order.")
-    key_prefix = Fixed("Prefix of the published concentration keys.")
+    nuclide_names = _Fixed("Nuclide names, in vector order.")
+    key_prefix = _Fixed("Prefix of the published concentration keys.")
 
     #: Keys written by :meth:`write_derived`.  Override in a subclass.
     derived_provides: set[str] = frozenset()
@@ -728,8 +728,8 @@ class ChainBatemanComponent(BatemanComponent, ABC):
         dt_key: Context key holding the step size.
     """
 
-    nuclide_names = Fixed("Nuclide names, in vector order.", argument="chain")
-    chain = Fixed("The chain to solve.")
+    nuclide_names = _Fixed("Nuclide names, in vector order.", argument="chain")
+    chain = _Fixed("The chain to solve.")
 
     def __init__(
         self,
