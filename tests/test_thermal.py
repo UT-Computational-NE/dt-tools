@@ -600,11 +600,37 @@ class TestValidation:
 # ends with what to do (rule 3): give a number there instead.
 NOT_A_NUMBER = re.compile(
     r"^(?P<what>.+) is (?P<value>\S+), a bool, not a number\. "
-    r"(?P<fix>(?:Pass|Publish) .+ as a number[^.]*\.)$"
+    r"(?P<fix>(?:Pass|Publish) .+ as a (?:whole )?number[^.]*\.)$"
 )
 
+# What each FuelPin setting is advised to be when given a bool: the unit it
+# is read in, and a whole number where the pin rounds it.
+PIN_ADVICE = {
+    "length": "Pass the active length as a number, in m.",
+    "coolant_temperature": (
+        "Pass the bulk coolant temperature as a number, in K."
+    ),
+    "surface_htc": (
+        "Pass the coefficient as a number, in W/m^2/K, or a callable of the "
+        "total power."
+    ),
+    "pin_count": "Pass the number of pins as a whole number.",
+    "atol": "Pass the absolute tolerance as a number, in K.",
+    "rtol": "Pass the relative tolerance as a number.",
+    "max_iterations": "Pass the sweep limit as a whole number.",
+}
+
+# What each FuelTemperature context value is advised to be, as quantity
+# and unit.
+CONTEXT_ADVICE = {
+    "power": ("the total power", "W"),
+    "htc": ("the surface heat transfer coefficient", "W/m^2/K"),
+    "dt": ("the step size", "s"),
+    "pool": ("the bulk coolant temperature", "K"),
+}
+
 # A number each FuelPin setting accepts, for following the advice.
-PIN_SETTINGS = {
+PIN_NUMBERS = {
     "length": 1.0,
     "coolant_temperature": 300.0,
     "surface_htc": 1000.0,
@@ -626,7 +652,7 @@ class TestBoolIsNotANumber:
     """``True`` and ``False`` are refused wherever a number is read (rule 4,
     #153)."""
 
-    @pytest.mark.parametrize("argument", sorted(PIN_SETTINGS))
+    @pytest.mark.parametrize("argument", sorted(PIN_NUMBERS))
     def test_each_pin_setting_refuses_a_bool(self, argument: str) -> None:
         """Each setting is checked as it was given, not as float() reads it.
 
@@ -638,10 +664,11 @@ class TestBoolIsNotANumber:
         match = not_a_number(caught)
         assert match["what"] == argument
         assert match["value"] == "True"
+        assert match["fix"] == PIN_ADVICE[argument]
 
-        settings[match["what"]] = PIN_SETTINGS[match["what"]]
+        settings[match["what"]] = PIN_NUMBERS[match["what"]]
         pin = FuelPin([Layer(uniform_material(), 0.01, 5)], **settings)
-        assert getattr(pin, argument) == PIN_SETTINGS[argument]
+        assert getattr(pin, argument) == PIN_NUMBERS[argument]
 
     @pytest.mark.parametrize("value", [False, np.True_, np.False_])
     def test_a_pin_refuses_false_and_numpy_bools(self, value) -> None:
@@ -660,6 +687,7 @@ class TestBoolIsNotANumber:
             pin.coolant_temperature = value
         match = not_a_number(caught)
         assert match["what"] == "coolant_temperature"
+        assert match["fix"] == PIN_ADVICE["coolant_temperature"]
         assert pin.coolant_temperature == 293.15
         np.testing.assert_array_equal(pin.solve(1.0e5), before)
 
@@ -681,6 +709,10 @@ class TestBoolIsNotANumber:
             component.execute(ctx)
         match = not_a_number(caught)
         assert match["what"] == f"the value under {key!r}"
+        quantity, unit = CONTEXT_ADVICE[key]
+        assert match["fix"] == (
+            f"Publish {quantity} under {key!r} as a number, in {unit}."
+        )
         assert component.pin.coolant_temperature == 293.15
 
         advised = re.search(r" under '(\w+)' ", match["fix"])
@@ -710,6 +742,10 @@ class TestBoolIsNotANumber:
             component.execute(ctx)
         match = not_a_number(caught)
         assert match["what"] == "the value under 'core_power'"
+        assert match["fix"] == (
+            "Publish the total core power under 'core_power' as a number, "
+            "in W."
+        )
         assert "surface_htc" not in ctx
 
         advised = re.search(r" under '(\w+)' ", match["fix"])

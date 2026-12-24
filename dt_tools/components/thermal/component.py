@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any, Mapping
 
-from dt_tools.components.thermal.pin import FuelPin, _refuse_bool
+from dt_tools.components.thermal.pin import FuelPin, _is_bool, _not_a_number
 from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.component import Component
 
@@ -39,8 +39,11 @@ def _number(ctx: Mapping[str, Any], key: str, quantity: str,
         TypeError: If the value is a bool.
     """
     value = ctx[key]
-    _refuse_bool(value, f"the value under {key!r}",
-                 f"Publish {quantity} under {key!r} as a number, in {unit}.")
+    if _is_bool(value):
+        raise _not_a_number(
+            value, f"the value under {key!r}",
+            f"Publish {quantity} under {key!r} as a number, in {unit}.",
+        )
     return float(value)
 
 
@@ -316,6 +319,11 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
                 way, and an unconverged trial cached non-strict is re-solved
                 strict at commit because finalize_step clears the cache
                 first.
+
+        Raises:
+            TypeError: If the power, the coefficient, the step size or the
+                coolant temperature is a bool.  Each is read before the pin
+                is changed, so a refused coolant leaves the pin as it was.
         """
         power = self._power(ctx)
         surface_htc = self._coefficient(ctx)
@@ -360,6 +368,9 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         """This step's heat transfer coefficient.
 
         None lets the pin resolve its own.
+
+        Raises:
+            TypeError: If the coefficient is a bool.
         """
         if self.htc_key is None:
             return None
@@ -367,7 +378,11 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
                        "the surface heat transfer coefficient", "W/m^2/K")
 
     def _power(self, ctx: Mapping[str, Any]) -> float:
-        """This step's total power."""
+        """This step's total power.
+
+        Raises:
+            TypeError: If the power is a bool.
+        """
         return _number(ctx, self.power_key, "the total power", "W")
 
     def _publish(self, ctx: Any, temperature: np.ndarray) -> None:

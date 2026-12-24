@@ -46,36 +46,38 @@ CONVERGENCE_FAILED_MESSAGE = (
 )
 
 
-def _refuse_bool(value: object, what: str, fix: str) -> None:
-    """Refuse a bool where a number is read (rule 4).
+def _is_bool(value: object) -> bool:
+    """Whether *value* is a bool, which is not a number (rule 4).
 
-    ``bool`` is a subclass of ``int``, so ``float(True)`` is 1.0: without
-    this, a flag would be read as one of whatever unit was asked for.
+    ``bool`` is a subclass of ``int``, so ``float(True)`` is 1.0: read as a
+    number, a flag would be one of whatever unit was asked for.
+    """
+    return isinstance(value, (bool, np.bool_))
+
+
+def _not_a_number(value: object, what: str, fix: str) -> TypeError:
+    """The error refusing a bool, built only when one is refused.
 
     Args:
-        value: The value as it was given.
+        value: The bool as it was given.
         what: What it was given as, to start the message.
         fix: What to give instead, to end it (rule 3).
-
-    Raises:
-        TypeError: If *value* is a Python or numpy bool.
     """
-    if isinstance(value, (bool, np.bool_)):
-        raise TypeError(f"{what} is {value!r}, a bool, not a number. {fix}")
+    return TypeError(f"{what} is {value!r}, a bool, not a number. {fix}")
 
 
 #: What each FuelPin setting is, for the advice when it is given a bool.
-_SETTINGS = {
+_SETTING_ADVICE = {
     "length": "the active length as a number, in m",
     "coolant_temperature": "the bulk coolant temperature as a number, in K",
     "surface_htc": (
         "the coefficient as a number, in W/m^2/K, or a callable of the total "
         "power"
     ),
-    "pin_count": "the number of pins as a number",
+    "pin_count": "the number of pins as a whole number",
     "atol": "the absolute tolerance as a number, in K",
     "rtol": "the relative tolerance as a number",
-    "max_iterations": "the sweep limit as a number",
+    "max_iterations": "the sweep limit as a whole number",
 }
 
 
@@ -200,7 +202,9 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
             ("rtol", rtol),
             ("max_iterations", max_iterations),
         ):
-            _refuse_bool(value, name, f"Pass {_SETTINGS[name]}.")
+            if _is_bool(value):
+                raise _not_a_number(value, name,
+                                    f"Pass {_SETTING_ADVICE[name]}.")
         self._stack = tuple(stack)
         self._length = float(length)
         self._coolant_temperature = float(coolant_temperature)
@@ -343,15 +347,21 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         Setting a new value finds the property band again, as if the pin
         were built at it.  Setting the value it already has costs nothing,
         which matters to :class:`FuelTemperature`, which sets it on every
-        sweep.  A bool is refused with :class:`TypeError`, and leaves the
-        pin as it was.
+        sweep.
+
+        Raises:
+            TypeError: If the value set is a bool.  The pin is left as it
+                was.
         """
         return self._coolant_temperature
 
     @coolant_temperature.setter
     def coolant_temperature(self, value: float) -> None:
-        _refuse_bool(value, "coolant_temperature",
-                     f"Pass {_SETTINGS['coolant_temperature']}.")
+        if _is_bool(value):
+            raise _not_a_number(
+                value, "coolant_temperature",
+                f"Pass {_SETTING_ADVICE['coolant_temperature']}.",
+            )
         value = float(value)
         # By value, not by bits (rule 9), because the band reads the
         # coolant only through its nearest point on a 1 K grid: -0.0 and
