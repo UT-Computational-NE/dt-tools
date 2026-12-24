@@ -19,6 +19,7 @@ from dt_tools.components.ml import (
     PredictionParameter,
     mltools_predict,
 )
+from tests.fixed import refused
 
 
 class StubStrategy:
@@ -597,3 +598,56 @@ class TestMLToolsSeam:
         ctx = Twin().add(comp).run({"a": 2.0, "b": 1.0})
         assert ctx["y"] == pytest.approx(4.0, abs=1e-3)
         assert isinstance(ctx["y"], float)
+
+
+def dispatch(strategy, values):
+    """A predict seam that predicts with whichever strategy it is handed."""
+    return strategy(strategy, values)
+
+
+class TestFixedStrategy:
+    """The feature names are read off the strategy once (#147)."""
+
+    @staticmethod
+    def _other():
+        """A strategy with other features, predicting something else."""
+        return StubStrategy(inputs=("c",), outputs=("z",), fn=lambda v: -1.0)
+
+    def test_a_new_strategy_is_refused_by_a_component(self) -> None:
+        """It keeps its features, and predicts with the old strategy."""
+        strategy = StubStrategy()
+        comp = PredictionComponent(strategy, predict=dispatch)
+        refused(comp, "strategy", self._other())
+        assert comp.strategy is strategy
+        assert comp.requires == {"a", "b"} and comp.provides == {"y"}
+        ctx: dict = {"a": 1.0, "b": 2.0}
+        comp.execute(ctx)
+        assert ctx == {"a": 1.0, "b": 2.0, "y": 3.0}
+
+    def test_following_the_component_advice_takes_its_features(self) -> None:
+        """Building with the advised argument gives the new strategy (rule 2)."""
+        other = self._other()
+        argument = refused(component(), "strategy", other)
+        comp = PredictionComponent(**{argument: other}, predict=dispatch)
+        assert comp.strategy is other
+        assert comp.requires == {"c"} and comp.provides == {"z"}
+
+    def test_a_new_strategy_is_refused_by_a_parameter(self) -> None:
+        """It keeps its inputs, and predicts with the old strategy."""
+        strategy = StubStrategy()
+        parameter = PredictionParameter(strategy, "y", predict=dispatch)
+        refused(parameter, "strategy", self._other())
+        assert parameter.strategy is strategy
+        assert parameter.depends_on == {"a", "b"}
+        assert parameter({"a": 1.0, "b": 2.0}) == 3.0
+
+    def test_following_the_parameter_advice_takes_its_inputs(self) -> None:
+        """Building with the advised argument gives the new strategy (rule 2)."""
+        other = self._other()
+        parameter = PredictionParameter(StubStrategy(), "y", predict=dispatch)
+        argument = refused(parameter, "strategy", other)
+        rebuilt = PredictionParameter(**{argument: other}, feature="z",
+                                      predict=dispatch)
+        assert rebuilt.strategy is other
+        assert rebuilt.depends_on == {"c"}
+        assert rebuilt({"c": 5.0}) == -1.0

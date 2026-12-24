@@ -69,7 +69,7 @@ from dt_tools.components.parameters import (
     ParameterLike,
     as_parameter,
 )
-from dt_tools.core.checkpoint import Checkpointable
+from dt_tools.core.checkpoint import Checkpointable, _Fixed
 from dt_tools.core.component import Component
 
 try:
@@ -692,13 +692,15 @@ class _PointKineticsState(Component, ABC):
 
     state_attrs = ("_state",)
 
+    parameters = _Fixed("The parameter set.")
+
     def __init__(
         self,
         parameters: KineticsParameters,
         name: str,
         precursor_key: str | None,
     ) -> None:
-        self.parameters = parameters
+        self._parameters = parameters
         self._name = str(name)
         self.precursor_key = precursor_key
         self._state = np.zeros(parameters.groups + 1)
@@ -1202,6 +1204,11 @@ class InversePointKinetics(_PointKineticsState):
 
     configuration_attrs = ("power_key", "dt_key", "reactivity_key", "precursor_key")
 
+    between_samples = _Fixed(
+        'How power runs between samples: ``"linear_power"`` or '
+        '``"constant_reactivity"``.'
+    )
+
     def __init__(  # pylint: disable=too-many-arguments
         self,
         parameters: KineticsParameters,
@@ -1223,7 +1230,7 @@ class InversePointKinetics(_PointKineticsState):
         self.power_key = power_key
         self.dt_key = dt_key
         self.reactivity_key = reactivity_key
-        self.between_samples = between_samples
+        self._between_samples = between_samples
         # The mode is chosen once, here, and scipy imported with it, so a
         # missing scipy fails at setup rather than mid-run.
         self._brentq: Callable[..., float] | None = None

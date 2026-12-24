@@ -24,6 +24,7 @@ from dt_tools.components.parameters import (
     ParameterLike,
     as_parameter,
 )
+from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.component import Component
 
 try:
@@ -278,6 +279,9 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
         "precursor_key", "substeps", "guard_prompt_critical", "step_limit",
     )
 
+    cross_sections = _Fixed("The group constants.")
+    data = _Fixed("Precursor group structure and default per-group values.")
+
     def __init__(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         cross_sections: MultigroupCrossSections,
@@ -313,8 +317,8 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
                 "kappa_fission= to MultigroupCrossSections, or power_key="
                 "None to publish only the flux"
             )
-        self.cross_sections = cross_sections
-        self.data = data
+        self._cross_sections = cross_sections
+        self._data = data
         self.beta_eff = as_parameter(beta_eff)
         self.fractions = as_parameter(
             data.fractions if fractions is None else fractions

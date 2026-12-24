@@ -6,6 +6,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, Mapping
 
 from dt_tools.components.thermal.pin import FuelPin
+from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.component import Component
 
 try:
@@ -162,6 +163,8 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         "profile_key", "coolant_key",
     )
 
+    pin = _Fixed("The meshed pin to solve.")
+
     def __init__(  # pylint: disable=too-many-arguments
         self,
         pin: FuelPin,
@@ -174,7 +177,7 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         profile_key: str | None = None,
         coolant_key: str | None = None,
     ) -> None:
-        self.pin = pin
+        self._pin = pin
         self.steady_state = bool(steady_state)
         self.power_key = power_key
         self.htc_key = htc_key

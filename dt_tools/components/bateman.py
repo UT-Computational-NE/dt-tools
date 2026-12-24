@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from dt_tools.components.xs import CrossSection, as_cross_section
-from dt_tools.core.checkpoint import Checkpointable
+from dt_tools.core.checkpoint import Checkpointable, _Fixed
 from dt_tools.core.component import Component
 
 try:
@@ -170,6 +170,8 @@ class DecayChain(Checkpointable):
 
     configuration_attrs = ("transitions", "fission_xs")
 
+    nuclides = _Fixed("Species in the chain, in vector order.")
+
     def __init__(
         self,
         nuclides: Sequence[Nuclide],
@@ -177,7 +179,7 @@ class DecayChain(Checkpointable):
         *,
         fission_xs: float | CrossSection = 0.0,
     ) -> None:
-        self.nuclides = tuple(nuclides)
+        self._nuclides = tuple(nuclides)
         self.transitions = tuple(transitions)
         self.fission_xs = self._coerce_xs(fission_xs, "fission_xs")
         self._absorption = tuple(
@@ -503,6 +505,9 @@ class BatemanComponent(Component):
     state_attrs = ("_N",)
     configuration_attrs = ("dt_key",)
 
+    nuclide_names = _Fixed("Nuclide names, in vector order.")
+    key_prefix = _Fixed("Prefix of the published concentration keys.")
+
     #: Keys written by :meth:`write_derived`.  Override in a subclass.
     derived_provides: set[str] = frozenset()
 
@@ -514,14 +519,14 @@ class BatemanComponent(Component):
         key_prefix: str = "n_",
         dt_key: str = "dt",
     ) -> None:
-        self.nuclide_names = tuple(nuclide_names)
+        self._nuclide_names = tuple(nuclide_names)
         if not self.nuclide_names:
             raise ValueError("a Bateman component needs at least one nuclide")
         if len(set(self.nuclide_names)) != len(self.nuclide_names):
             raise ValueError(
                 f"duplicate nuclide names: {list(self.nuclide_names)!r}"
             )
-        self.key_prefix = key_prefix
+        self._key_prefix = key_prefix
         self.dt_key = dt_key
         self._keys = tuple(f"{key_prefix}{n}" for n in self.nuclide_names)
         self._index = {n: i for i, n in enumerate(self.nuclide_names)}
@@ -728,6 +733,9 @@ class ChainBatemanComponent(BatemanComponent, ABC):
 
     configuration_attrs = ("flux_key", "dt_key")
 
+    nuclide_names = _Fixed("Nuclide names, in vector order.", argument="chain")
+    chain = _Fixed("The chain to solve.")
+
     def __init__(
         self,
         chain: DecayChain,
@@ -740,7 +748,7 @@ class ChainBatemanComponent(BatemanComponent, ABC):
         super().__init__(
             chain.names, initial, key_prefix=key_prefix, dt_key=dt_key
         )
-        self.chain = chain
+        self._chain = chain
         self.flux_key = flux_key
 
     @property
