@@ -184,7 +184,7 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         self.profile_key = profile_key
         self.coolant_key = coolant_key
         self._temperature = np.full(pin.cells, pin.coolant_temperature)
-        self._cache_key: tuple[str | None, ...] | None = None
+        self._cache_key: tuple[Any, ...] | None = None
         self._cache: np.ndarray | None = None
 
         if not pin.heated_layer_names:
