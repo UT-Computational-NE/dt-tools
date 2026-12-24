@@ -19,13 +19,12 @@ from dt_tools.components.multigroup.errors import (
 )
 from dt_tools.components.multigroup.operators import _growth_rate, _Operators
 from dt_tools.components.multigroup.shapes import _broadcast, _vector
-from dt_tools.components.parameters import ParameterLike, as_parameter
+from dt_tools.components.parameters import (
+    Parameter,
+    ParameterLike,
+    as_parameter,
+)
 from dt_tools.core.component import Component
-
-#: Distinguishes "no normalisation given" from an explicit 1.0, so that
-#: supplying both a power constraint and a flux level is caught rather than
-#: one silently winning.
-_UNSET = object()
 
 try:
     import numpy as np
@@ -72,7 +71,8 @@ class MultigroupBalance(Component):
             being used for *k* and the spectrum alone.
         normalisation: Total the published flux is scaled to sum to.  May
             itself depend on the state.  Mutually exclusive with
-            *power_key*.
+            *power_key*.  None means not given: a total of one without
+            *power_key*, and with it the attribute stays None.
 
     Raises:
         TypeError: If *normalisation* is not a number, sequence, callable or
@@ -81,6 +81,11 @@ class MultigroupBalance(Component):
             given, or if a power constraint is asked for without an energy
             release to convert it.
     """
+
+    configuration_attrs = (
+        "cross_sections", "k_key", "flux_key", "reactivity_key", "power_key",
+        "normalisation",
+    )
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -91,10 +96,10 @@ class MultigroupBalance(Component):
         flux_key: str = "flux",
         reactivity_key: str | None = None,
         power_key: str | None = None,
-        normalisation: ParameterLike = _UNSET,
+        normalisation: ParameterLike | None = None,
     ) -> None:
         if power_key is not None:
-            if normalisation is not _UNSET:
+            if normalisation is not None:
                 raise ValueError(
                     "give either power_key or normalisation, not both: a "
                     "power constraint already fixes the amplitude"
@@ -111,8 +116,10 @@ class MultigroupBalance(Component):
         self.flux_key = flux_key
         self.reactivity_key = reactivity_key
         self.power_key = power_key
-        self.normalisation = as_parameter(
-            1.0 if normalisation is _UNSET else normalisation
+        self.normalisation = (
+            None
+            if power_key is not None
+            else as_parameter(1.0 if normalisation is None else normalisation)
         )
 
     # -- Component contract ------------------------------------------
@@ -124,11 +131,12 @@ class MultigroupBalance(Component):
 
     @property
     def requires(self) -> set[str]:
-        """The power constraint, if any, plus whatever the parameters read."""
-        keys = set(self.cross_sections.depends_on) | set(
-            self.normalisation.depends_on
-        )
-        if self.power_key is not None:
+        """The power constraint or what the normalisation reads, plus what
+        the cross sections read."""
+        keys = set(self.cross_sections.depends_on)
+        if self.power_key is None:
+            keys |= set(self._normalisation.depends_on)
+        else:
             keys.add(self.power_key)
         return keys
 
@@ -139,6 +147,14 @@ class MultigroupBalance(Component):
         if self.reactivity_key is not None:
             keys.add(self.reactivity_key)
         return keys
+
+    @property
+    def _normalisation(self) -> Parameter:
+        """The normalisation, a total of one when none was given, as for a
+        balance whose power constraint was dropped after construction."""
+        if self.normalisation is None:
+            return as_parameter(1.0)
+        return self.normalisation
 
     def execute(self, ctx: Any) -> None:
         """Solve the balance and publish the eigenvalue and spectrum.
@@ -151,7 +167,7 @@ class MultigroupBalance(Component):
         k_eff, shape = operators.solve()
         ctx[self.k_key] = k_eff
         if self.power_key is None:
-            ctx[self.flux_key] = shape * float(self.normalisation(ctx))
+            ctx[self.flux_key] = shape * float(self._normalisation(ctx))
         else:
             ctx[self.flux_key] = operators.scale_to_power(
                 shape, float(ctx[self.power_key])
@@ -256,6 +272,11 @@ class MultigroupKinetics(Component):  # pylint: disable=too-many-instance-attrib
     """
 
     state_attrs = ("_state",)
+    configuration_attrs = (
+        "beta_eff", "fractions", "decay_constants", "delayed_spectrum",
+        "source", "dt_key", "flux_key", "power_key", "fission_source_key",
+        "precursor_key", "substeps", "guard_prompt_critical", "step_limit",
+    )
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-locals
         self,

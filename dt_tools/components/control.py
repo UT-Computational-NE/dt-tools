@@ -261,6 +261,11 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
     """
 
     state_attrs = ("_knob", "_saturated", "_evaluations", "_solved", "_pending")
+    configuration_attrs = (
+        "knob_key", "target", "bounds", "gauge_key", "model", "evaluate",
+        "tolerance", "max_iterations", "warm_start", "strict",
+        "saturation_key", "same_step",
+    )
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-locals
         self,
@@ -345,6 +350,19 @@ class ControlSearch(Component):  # pylint: disable=too-many-instance-attributes
         # The solve execute made this step, committed at finalize.  None
         # until one is made, and cleared by the commit.
         self._pending: tuple[float, bool, int] | None = None
+
+    def checkpoint_args(self) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """The configuration as it is now, starting from the committed knob.
+
+        Written as *initial*, whatever the search was built with, so the
+        rebuild checks the knob against the bounds as they are now.  The
+        loaded state sets the knob anyway.  A subclass with its own
+        constructor is rebuilt from its own arguments.
+        """
+        args, kwargs = super().checkpoint_args()
+        if type(self).__init__ is ControlSearch.__init__:
+            kwargs = {**kwargs, "initial": self._knob}
+        return args, kwargs
 
     def state_dict(self) -> dict[str, Any]:
         """The committed solve, and the model twin's state if there is one.

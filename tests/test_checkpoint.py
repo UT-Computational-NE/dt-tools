@@ -5,11 +5,13 @@ from the file alone and stepped on must give exactly what the original
 gives.  The rest pin down the pieces that test relies on.
 """
 
+import dataclasses
 import enum
 import functools
 import math
 import warnings
 from collections import namedtuple
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,23 +31,38 @@ from dt_tools import (
 from dt_tools.components import (
     U235_FAST_6GROUP,
     U235_THERMAL_6GROUP,
+    BatemanComponent,
     ChainBatemanComponent,
+    ControlRod,
     ControlSearch,
+    DecayChain,
     DelayedNeutronData,
+    FuelPin,
     FuelTemperature,
     Function,
+    InversePointKinetics,
     KineticsParameters,
     Material,
+    MultigroupBalance,
+    MultigroupCrossSections,
+    MultigroupKinetics,
+    Nuclide,
     PointKinetics,
     ReactivityFeedback,
     ReactivitySum,
+    RodBank,
+    SurfaceHTC,
+    Transition,
+    in_dollars,
     parameters,
     xenon_samarium_chain,
     xs,
 )
+from dt_tools.components.ml import PredictionComponent, PredictionParameter
+from dt_tools.components.multigroup.xs_set import XsSetComponent
 from dt_tools.core.checkpoint import Checkpointable
 from dt_tools.io import MemoryReporter, Source, run
-from fixtures.triga import triga_pin
+from fixtures.triga import triga_pin, triga_surface_htc
 from tests.components import SampledPower
 
 h5py = pytest.importorskip("h5py", reason="the hdf5 extra is not installed")
@@ -1161,8 +1178,6 @@ def predict_with_slope(strategy, values):
 class TestThirdParty:
     def test_a_strategy_is_written_by_its_own_writer(self, tmp_path):
         """And read back by its own reader."""
-        from dt_tools.components.ml import PredictionComponent
-
         twin = Twin().add(PredictionComponent(
             FileStrategy(2.5), predict=predict_with_slope
         ))
@@ -1191,8 +1206,6 @@ class TestThirdParty:
         from ml_tools.model.feature_processor import NoProcessing
         from ml_tools.model.sklearn_strategy import SklearnStrategy
 
-        from dt_tools.components.ml import PredictionComponent
-
         rng = np.random.default_rng(0)
         series = [
             StateSeries([State({
@@ -1209,3 +1222,563 @@ class TestThirdParty:
 
         loaded = load_checkpoint(tmp_path / "c.h5")
         assert loaded.run({"a": 2.0, "b": 1.0})["y"] == pytest.approx(4.0, abs=1e-3)
+
+
+class TwoFeatureStrategy(FileStrategy):
+    """A FileStrategy that predicts two features."""
+
+    def __init__(self, slope=1.0):
+        super().__init__(slope)
+        self.predicted_feature_names = ["y", "z"]
+
+
+def predict_twice(strategy, values):
+    """Another predict seam, for FileStrategy."""
+    return {name: np.array([2.0 * strategy.slope * values["x"]])
+            for name in strategy.predicted_feature_names}
+
+
+class Decaying(BatemanComponent):
+    """A user's Bateman component, built on the base's constructor."""
+
+    name = "decaying"
+
+    def transition_matrix(self, ctx):
+        return -np.eye(len(self.nuclide_names))
+
+
+def described(value):
+    """*value* as plain data, an object as the call a checkpoint writes."""
+    if isinstance(value, Checkpointable):
+        args, kwargs = value.checkpoint_args()
+        return type(value), described(list(args)), described(kwargs)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return type(value), {
+            field.name: described(getattr(value, field.name))
+            for field in dataclasses.fields(value)
+            if field.init
+        }
+    if isinstance(value, np.ndarray):
+        return value.dtype.str, value.shape, value.tolist()
+    if isinstance(value, (list, tuple)):
+        return type(value), [described(member) for member in value]
+    if isinstance(value, Mapping):
+        return {key: described(member) for key, member in value.items()}
+    return value
+
+
+def declarer(obj):
+    """The class whose configuration_attrs *obj* uses."""
+    return next(
+        cls for cls in type(obj).__mro__ if "configuration_attrs" in vars(cls)
+    )
+
+
+def append(attribute, value):
+    """An edit that appends *value* to the list *attribute* holds."""
+    return lambda obj: getattr(obj, attribute).append(value)
+
+
+def callable_search(**kwargs):
+    """A search on a callable gauge."""
+    return ControlSearch(
+        "search", knob_key="knob", target=1.0, bounds=(-10.0, 10.0),
+        evaluate=linear_gauge, depends_on={"load"}, **kwargs,
+    )
+
+
+class LabeledParameters(KineticsParameters):
+    """A user's subclass that keeps the constructor."""
+
+
+class CentredSearch(ControlSearch):
+    """A user's search whose constructor takes no initial position."""
+
+    def __init__(self, name, half_width):
+        super().__init__(
+            name, knob_key="knob", target=1.0,
+            bounds=(-half_width, half_width), evaluate=linear_gauge,
+            depends_on={"load"},
+        )
+
+
+def modelled_search():
+    """A search on a model twin's gauge."""
+    return ControlSearch(
+        "search", knob_key="knob", gauge_key="gauge", target=1.0,
+        bounds=(-10.0, 10.0),
+        model=Twin().add(Derived("gauge", gauge, requires={"knob", "load"})),
+    )
+
+
+def linear_gauge(knob, ctx):
+    """A gauge as a callable of the knob and the state."""
+    return 2.0 * knob + ctx["load"]
+
+
+def steeper_gauge(knob, ctx):
+    """Another gauge."""
+    return 3.0 * knob + ctx["load"]
+
+
+def kinetics_parameters():
+    """Point-kinetics parameters to edit."""
+    return KineticsParameters(
+        U235_THERMAL_6GROUP, beta_eff=0.007, generation_time=4.6e-5
+    )
+
+
+def two_group(**kwargs):
+    """A two-group set with neutron speeds and an energy release."""
+    return MultigroupCrossSections(
+        2,
+        total=[0.03, 0.1],
+        scatter=[[0.0, 0.0], [0.02, 0.0]],
+        nu_fission=[0.005, 0.1],
+        chi=[1.0, 0.0],
+        velocities=[1.0e7, 2.2e5],
+        kappa_fission=[3.0e-11, 3.0e-11],
+        **kwargs,
+    )
+
+
+def multigroup_kinetics():
+    """Multigroup kinetics to edit."""
+    return MultigroupKinetics(two_group(), U235_THERMAL_6GROUP, beta_eff=0.007)
+
+
+def film_htc(power):
+    """A clad-surface heat transfer coefficient, W/m^2/K."""
+    return 1000.0 + 1.0e-4 * power
+
+
+def decay_chain():
+    """A two-nuclide chain to edit."""
+    return DecayChain(
+        [Nuclide("a", decay_constant=1.0e-3), Nuclide("b", 1.0e-4)],
+        [Transition("a", "b")],
+        fission_xs=0.1,
+    )
+
+
+#: Each class #146 declares, with the names it declares.
+DECLARED = {
+    ControlRod: ("name", "worth"),
+    RodBank: ("rods", "reactivity_key", "reference", "per_rod_prefix"),
+    ReactivityFeedback: (
+        "value_key", "coefficient", "reference", "reactivity_key"
+    ),
+    ReactivitySum: ("terms", "total_key"),
+    type(in_dollars(0.5, 0.007)): ("worth", "beta_eff"),
+    ControlSearch: (
+        "knob_key", "target", "bounds", "gauge_key", "model", "evaluate",
+        "tolerance", "max_iterations", "warm_start", "strict",
+        "saturation_key", "same_step",
+    ),
+    KineticsParameters: (
+        "data", "beta_eff", "generation_time", "source", "fractions",
+        "decay_constants",
+    ),
+    PointKinetics: (
+        "reactivity_key", "dt_key", "power_key", "precursor_key",
+        "efold_limit",
+    ),
+    InversePointKinetics: (
+        "power_key", "dt_key", "reactivity_key", "precursor_key"
+    ),
+    MultigroupBalance: (
+        "cross_sections", "k_key", "flux_key", "reactivity_key", "power_key",
+        "normalisation",
+    ),
+    MultigroupKinetics: (
+        "beta_eff", "fractions", "decay_constants", "delayed_spectrum",
+        "source", "dt_key", "flux_key", "power_key", "fission_source_key",
+        "precursor_key", "substeps", "guard_prompt_critical", "step_limit",
+    ),
+    MultigroupCrossSections: (
+        "groups", "total", "scatter", "nu_fission", "chi", "diffusion",
+        "buckling", "velocities", "kappa_fission", "volume", "name",
+    ),
+    Filter: ("key",),
+    ScalarKalman: (
+        "key", "process_variance", "measurement_variance", "transition",
+        "observation",
+    ),
+    HoldLastGood: ("key", "above", "below", "max_held"),
+    Estimator: ("conditioner", "estimate_key"),
+    FuelPin: ("surface_htc", "pin_count", "atol", "rtol", "max_iterations"),
+    FuelTemperature: (
+        "steady_state", "power_key", "htc_key", "dt_key", "prefix",
+        "profile_key", "coolant_key",
+    ),
+    SurfaceHTC: ("correlation", "power_key", "htc_key"),
+    DecayChain: ("transitions", "fission_xs"),
+    BatemanComponent: ("dt_key",),
+    ChainBatemanComponent: ("flux_key", "dt_key"),
+    PredictionComponent: ("predict",),
+    PredictionParameter: ("feature", "predict"),
+    XsSetComponent: ("key", "predict"),
+}
+
+
+def owner_edit(make, attribute, edit, how="reassigned"):
+    """One case of :data:`OWNER_EDITS`, named for its class and attribute."""
+    return pytest.param(
+        make, attribute, edit,
+        id=f"{type(make()).__name__}.{attribute}-{how}",
+    )
+
+
+def reassigned(make, **values):
+    """A case per attribute in *values*, each reassigned to its value."""
+    return [
+        owner_edit(make, attribute, assign(attribute, value))
+        for attribute, value in values.items()
+    ]
+
+
+#: Each attribute DECLARED names reassigned, and each list or dict edited
+#: in place, with the class that is built and edited.
+OWNER_EDITS = [
+    *reassigned(
+        lambda: ControlRod("a", 0.5),
+        name="b", worth=parameters.Constant(0.7),
+    ),
+    *reassigned(
+        lambda: RodBank([ControlRod("a", 0.5)]),
+        rods=[ControlRod("b", 0.2)],
+        reactivity_key="rho_bank",
+        reference=parameters.Constant(0.1),
+        per_rod_prefix="rod_",
+    ),
+    owner_edit(
+        lambda: RodBank([ControlRod("a", 0.5)]),
+        "rods", append("rods", ControlRod("b", 0.2)), how="appended",
+    ),
+    *reassigned(
+        lambda: ReactivityFeedback(value_key="fuel_temp", coefficient=-1.0e-4),
+        value_key="clad_temp",
+        coefficient=parameters.Constant(-2.0e-4),
+        reference=parameters.Constant(300.0),
+        reactivity_key="rho_temp",
+    ),
+    *reassigned(
+        lambda: ReactivitySum(["rho_rods", "rho_temp"]),
+        terms={"rho_rods": 1.0, "rho_xenon": -1.0},
+        total_key="rho",
+    ),
+    owner_edit(
+        lambda: ReactivitySum(["rho_rods", "rho_temp"]),
+        "terms", edit_in_place("terms", "rho_xenon", -1.0), how="in-place",
+    ),
+    *reassigned(
+        lambda: in_dollars(0.5, 0.007),
+        worth=parameters.Constant(0.6),
+        beta_eff=parameters.Constant(0.0072),
+    ),
+    *reassigned(
+        callable_search,
+        knob_key="rod",
+        target=parameters.Constant(2.0),
+        bounds=(-5.0, 5.0),
+        evaluate=steeper_gauge,
+        tolerance=1.0e-6,
+        max_iterations=7,
+        warm_start=None,
+        strict=True,
+        saturation_key="saturated",
+        same_step=True,
+    ),
+    *reassigned(
+        modelled_search,
+        gauge_key="other_gauge",
+        model=Twin(max_iterations=7).add(
+            Derived("gauge", gauge, requires={"knob", "load"})
+        ),
+    ),
+    *reassigned(
+        kinetics_parameters,
+        data=U235_FAST_6GROUP,
+        beta_eff=parameters.Constant(0.0072),
+        generation_time=parameters.Constant(5.0e-5),
+        source=parameters.Constant(1.0e3),
+        fractions=parameters.Constant([1.0 / 6.0] * 6),
+        decay_constants=parameters.Constant([1.0] * 6),
+    ),
+    *reassigned(
+        lambda: PointKinetics(kinetics_parameters()),
+        reactivity_key="rho",
+        dt_key="step",
+        power_key="core_power",
+        precursor_key="precursors",
+        efold_limit=2.0,
+    ),
+    *reassigned(
+        lambda: InversePointKinetics(kinetics_parameters()),
+        power_key="core_power",
+        dt_key="step",
+        reactivity_key="rho",
+        precursor_key="precursors",
+    ),
+    *reassigned(
+        lambda: MultigroupBalance(two_group()),
+        cross_sections=two_group(name="other"),
+        k_key="k",
+        flux_key="phi",
+        reactivity_key="rho",
+        normalisation=parameters.Constant(2.0),
+    ),
+    *reassigned(
+        lambda: MultigroupBalance(two_group(), power_key="power"),
+        power_key="core_power",
+    ),
+    *reassigned(
+        multigroup_kinetics,
+        beta_eff=parameters.Constant(0.0072),
+        fractions=parameters.Constant([1.0 / 6.0] * 6),
+        decay_constants=parameters.Constant([1.0] * 6),
+        delayed_spectrum=parameters.Constant([1.0, 0.0]),
+        source=parameters.Constant([1.0, 0.0]),
+        dt_key="step",
+        flux_key="phi",
+        power_key="core_power",
+        fission_source_key="fission_source",
+        precursor_key="precursors",
+        substeps=4,
+        guard_prompt_critical=False,
+        step_limit=0.5,
+    ),
+    *reassigned(
+        two_group,
+        groups=3,
+        total=parameters.Constant([0.04, 0.1]),
+        scatter=parameters.Constant([[0.0, 0.0], [0.03, 0.0]]),
+        nu_fission=parameters.Constant([0.006, 0.1]),
+        chi=parameters.Constant([0.9, 0.1]),
+        diffusion=parameters.Constant(1.0),
+        buckling=parameters.Constant(1.0e-3),
+        velocities=parameters.Constant([2.0e7, 2.2e5]),
+        kappa_fission=parameters.Constant([3.2e-11, 3.2e-11]),
+        volume=parameters.Constant(2.0),
+        name="core",
+    ),
+    *reassigned(lambda: Passthrough("x"), key="y"),
+    *reassigned(
+        lambda: ScalarKalman("x"),
+        key="y",
+        process_variance=0.2,
+        measurement_variance=0.3,
+        transition=0.9,
+        observation=2.0,
+    ),
+    *reassigned(
+        lambda: HoldLastGood("x", above=0.0, below=10.0, max_held=3),
+        key="y", above=1.0, below=5.0, max_held=5,
+    ),
+    *reassigned(
+        lambda: Estimator("estimator", ScalarKalman("x"), estimate_key="x_est"),
+        conditioner=ScalarKalman("y"),
+        estimate_key="x_hat",
+    ),
+    *reassigned(
+        lambda: triga_pin(cells=3),
+        surface_htc=2000.0,
+        pin_count=57,
+        atol=1.0e-5,
+        rtol=1.0e-9,
+        max_iterations=50,
+    ),
+    *reassigned(
+        lambda: FuelTemperature(triga_pin(cells=3)),
+        steady_state=True,
+        power_key="core_power",
+        htc_key="htc",
+        dt_key="step",
+        prefix="pin_",
+        profile_key="profile",
+        coolant_key="coolant",
+    ),
+    *reassigned(
+        lambda: SurfaceHTC(triga_surface_htc),
+        correlation=film_htc,
+        power_key="core_power",
+        htc_key="htc",
+    ),
+    *reassigned(
+        decay_chain,
+        transitions=(Transition("a", "b", branching=0.5),),
+        fission_xs=xs.Constant(0.2),
+    ),
+    *reassigned(lambda: Decaying(["a", "b"]), dt_key="step"),
+    *reassigned(
+        lambda: Poisons(xenon_samarium_chain(0.13)),
+        flux_key="phi", dt_key="step",
+    ),
+    *reassigned(
+        lambda: PredictionComponent(FileStrategy(), predict=predict_with_slope),
+        predict=predict_twice,
+    ),
+    *reassigned(
+        lambda: PredictionParameter(
+            TwoFeatureStrategy(), "y", predict=predict_with_slope
+        ),
+        feature="z",
+        predict=predict_twice,
+    ),
+    *reassigned(
+        lambda: XsSetComponent(
+            TwoFeatureStrategy(), key="y", predict=predict_with_slope
+        ),
+        key="z",
+        predict=predict_twice,
+    ),
+]
+
+
+class TestOwnersConfiguration:
+    """A checkpoint keeps the configuration of every owner and setting the
+    live twin reads (#146)."""
+
+    def test_a_rod_bank_restores_as_it_is_now(self, tmp_path):
+        """The case #146 was filed for: a rod's worth, and the reference."""
+        bank = RodBank([ControlRod("a", 0.5)])
+        bank.rods[0].worth = parameters.Constant(0.7)
+        bank.reference = parameters.Constant(0.1)
+        back = round_trip(bank, tmp_path)
+        assert (back.rods[0].worth.value, back.reference.value) == (0.7, 0.1)
+
+    def test_a_search_restores_within_its_narrowed_bounds(self, tmp_path):
+        """Bounds that leave out where it started, with the knob inside."""
+        twin = Twin().add(callable_search(initial=0.0))
+        twin.step({"load": -9.0})
+        twin.components[0].bounds = (1.0, 10.0)
+        save_checkpoint(twin, tmp_path / "c.h5")
+        back = load_checkpoint(tmp_path / "c.h5").components[0]
+        assert (back.bounds, back.knob) == ((1.0, 10.0), 5.0)
+
+    def test_a_search_whose_knob_is_outside_its_bounds_is_refused_on_loading(
+        self, tmp_path
+    ):
+        """Saved as it is, and refused by the constructor."""
+        twin = Twin().add(callable_search(initial=0.0))
+        twin.step({"load": -9.0})
+        twin.components[0].bounds = (6.0, 10.0)
+        save_checkpoint(twin, tmp_path / "c.h5")
+        with pytest.raises(ValueError, match=r"initial 5\.0 is outside"):
+            load_checkpoint(tmp_path / "c.h5")
+
+    def test_a_search_with_its_own_constructor_keeps_its_arguments(
+        self, tmp_path
+    ):
+        """Which need not take an initial position."""
+        twin = Twin().add(CentredSearch("search", 4.0))
+        twin.step({"load": -9.0})
+        back = load_checkpoint(save_checkpoint(twin, tmp_path / "c.h5"))
+        assert (back.components[0].bounds, back.components[0].knob) == (
+            (-4.0, 4.0), 4.0
+        )
+
+    def test_the_list_a_bank_was_built_from_stays_the_callers(self, tmp_path):
+        """Appending to it changes neither the bank nor its checkpoint."""
+        rods = [ControlRod("a", 0.5)]
+        bank = RodBank(rods)
+        rods.append(ControlRod("b", 0.2))
+        back = round_trip(bank, tmp_path)
+        assert [rod.name for rod in bank.rods] == ["a"]
+        assert [rod.name for rod in back.rods] == ["a"]
+
+    @pytest.mark.parametrize("terms", [
+        ["rho_rods", "rho_temp"],
+        {"rho_rods": 1.0, "rho_temp": 1.0},
+    ], ids=["list", "dict"])
+    def test_the_terms_a_sum_was_built_from_stay_the_callers(
+        self, tmp_path, terms
+    ):
+        """Adding to them changes neither the sum nor its checkpoint."""
+        total = ReactivitySum(terms)
+        if isinstance(terms, list):
+            terms.append("rho_xenon")
+        else:
+            terms["rho_xenon"] = -1.0
+        back = round_trip(total, tmp_path)
+        assert total.terms == {"rho_rods": 1.0, "rho_temp": 1.0}
+        assert back.terms == {"rho_rods": 1.0, "rho_temp": 1.0}
+
+    def test_kinetics_parameters_sharing_the_constructor_keep_an_edit(
+        self, tmp_path
+    ):
+        """A subclass that keeps the constructor keeps its meaning too,
+        which #141 left to the exact class."""
+        params = LabeledParameters(
+            U235_THERMAL_6GROUP, beta_eff=0.007, generation_time=4.6e-5
+        )
+        params.beta_eff = 0.0072
+        back = reloaded_parameters(twin_of(params), tmp_path / "c.h5")
+        assert (type(back), back.evaluate({}).beta_eff) == (
+            LabeledParameters, 0.0072
+        )
+
+    def test_a_file_written_before_configuration_steps_on_the_same(
+        self, tmp_path, monkeypatch
+    ):
+        """Each object written as the call it was built with, as master
+        wrote it, restarts exactly as the twin it was saved from."""
+        twin = reactor().add(MultigroupBalance(
+            two_group(), flux_key="mg_flux", power_key="power"
+        ))
+        twin.add(callable_search(initial=0.0)).set_initial("load", -9.0)
+        march(twin, 0, 3)
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                Checkpointable, "checkpoint_args",
+                lambda obj: obj._init_args,  # pylint: disable=protected-access
+            )
+            patched.delattr(ControlSearch, "checkpoint_args")
+            save_checkpoint(twin, tmp_path / "c.h5")
+        loaded = load_checkpoint(tmp_path / "c.h5")
+        assert_same(march(loaded, 3, 6), march(twin, 3, 6))
+
+    def test_a_power_constraint_added_later_is_refused_on_loading(
+        self, tmp_path
+    ):
+        """Saved as it is, beside the normalisation it was built with, and
+        refused by the constructor, as ADR 0004 says."""
+        balance = MultigroupBalance(two_group())
+        balance.power_key = "power"
+        with pytest.raises(ValueError, match="not both"):
+            round_trip(balance, tmp_path)
+
+    def test_a_balance_held_at_power_restores(self, tmp_path):
+        """With no normalisation, as it was built."""
+        back = round_trip(MultigroupBalance(two_group(), power_key="power"),
+                          tmp_path)
+        assert (back.power_key, back.normalisation) == ("power", None)
+
+    @pytest.mark.parametrize("make, attribute, edit", OWNER_EDITS)
+    def test_an_edit_is_restored(self, tmp_path, make, attribute, edit):
+        """Through the file, as the live object holds it, and as its own
+        class."""
+        live = make()
+        edit(live)
+        assert described(getattr(live, attribute)) != described(
+            getattr(make(), attribute)
+        )
+        back = round_trip(live, tmp_path)
+        assert type(back) is type(live)
+        assert described(getattr(back, attribute)) == described(
+            getattr(live, attribute)
+        )
+
+    @pytest.mark.parametrize("cls", DECLARED, ids=lambda cls: cls.__name__)
+    def test_each_class_declares_its_configuration(self, cls):
+        """The names #146 lists, on the class itself."""
+        assert vars(cls).get("configuration_attrs") == DECLARED[cls]
+
+    def test_every_declared_name_is_edited(self):
+        """By a case of the edits above, so none goes untested."""
+        edited = {
+            (declarer(case.values[0]()), case.values[1]) for case in OWNER_EDITS
+        }
+        assert edited == {
+            (cls, name) for cls, names in DECLARED.items() for name in names
+        }

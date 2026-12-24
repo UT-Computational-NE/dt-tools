@@ -20,9 +20,13 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 - `Checkpointable.configuration_attrs` names the constructor parameters a
   person may edit after construction, so that a checkpoint writes them as
   they are now.
+- `MultigroupBalance` accepts `normalisation=None` as not given, beside a
+  `power_key` too.
 
 ### Changed
 
+- `MultigroupBalance.normalisation` is None when the balance has a
+  `power_key`. It was `Constant(1.0)`, which the balance never read.
 - `InversePointKinetics` with `between_samples="linear_power"` runs about
   4 times as fast on evenly spaced data, and every result is the same to
   the bit. `KineticsParameters` evaluates parameters that are all `Constant`
@@ -38,7 +42,7 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
 
 - A checkpoint of `KineticsParameters` keeps a reassigned parameter or
   `data`. It rebuilt them from the constructor's first arguments, as it
-  still does for a subclass.
+  still does for a subclass with its own constructor.
 - `PredictionParameter` predicts again when an input array in the context
   is edited in place, where it handed back the last prediction. An input
   that changes only its sign of zero, its dtype or its type counts as a
@@ -61,6 +65,14 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   as `constant.value = 0.0072` or an array edited in place. The `Constant`,
   `Interpolated`, `Polynomial`, `FromKey` and `Function` parameters were
   rebuilt from their constructors' first arguments.
+- A checkpoint keeps the reassigned settings of components, filters and the
+  objects they own, such as `bank.rods[0].worth`, `bank.reference` or a
+  `ScalarKalman`'s `process_variance`, and a list or dict of them edited in
+  place, such as `bank.rods`. A `RodBank` and a `ReactivitySum` copy the
+  rods or terms they are built from, and appending to the caller's list
+  afterwards no longer changes their checkpoint. A `ControlSearch` is
+  rebuilt from where its knob is now, so narrowed bounds that leave out
+  where it started still load.
 
 ## [0.2.1] - 2026-12-21
 

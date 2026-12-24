@@ -137,6 +137,8 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         ValueError: If the stack, geometry or solver settings are invalid.
     """
 
+    configuration_attrs = ("surface_htc", "pin_count", "atol", "rtol", "max_iterations")
+
     def __init__(  # pylint: disable=too-many-arguments
         self,
         stack: Sequence[Union[Layer, Gap]],

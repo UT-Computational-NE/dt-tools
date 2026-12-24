@@ -440,6 +440,8 @@ class XsSetComponent(PredictionComponent):
             was left out and the strategy predicts more than one.
     """
 
+    configuration_attrs = ("key", "predict")
+
     def __init__(
         self,
         strategy: Any,
