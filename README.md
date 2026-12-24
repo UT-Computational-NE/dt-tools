@@ -641,9 +641,9 @@ twin = load_checkpoint("restart.h5")       # steps on exactly as the original
 /state/schedule/clock
 ```
 
-A component records its constructor arguments without doing anything. What
-changes after construction it lists in `state_attrs`, or saves through
-`state_dict` / `load_state_dict` when its state lives in children:
+A component records its constructor arguments without doing anything. It
+lists its state, what it evolves as the twin steps, in `state_attrs`, or saves
+it through `state_dict` / `load_state_dict` when it lives in children:
 
 ```python
 class Xenon(Component):
@@ -652,6 +652,21 @@ class Xenon(Component):
 
 A component that overrides `finalize_step` but lists nothing warns when
 saved.
+
+What a person may edit after construction, a class names in
+`configuration_attrs`: each is a constructor parameter held in the attribute
+of the same name, and the checkpoint writes it as it is now. The parameter
+classes do, so `constant.value = 0.0072` survives a restart.
+`restore_checkpoint` loads only the state, so the twin you build keeps its
+own configuration:
+
+```python
+class Gain(Component):
+    configuration_attrs = ("gain",)          # gain.gain = 3.0 is kept
+
+    def __init__(self, gain):
+        self.gain = gain
+```
 
 A lambda cannot be stored. Name it at module level, or save with
 `rebuild=False` and restore the state into a twin you build:

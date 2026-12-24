@@ -33,3 +33,17 @@ _Avoid_: dropout (one cause of a bad sample, not the concept), glitch
 **Gap**:
 A run of one or more consecutive bad samples.
 _Avoid_: outage, dropout
+
+## Checkpoints
+
+**State**:
+What a twin evolves as it steps: a precursor inventory, a temperature profile, a filter's variance.
+_Avoid_: whatever has moved since construction
+
+**Configuration**:
+What a person chose for an object, such as its parameters and settings, whether given at construction or edited afterwards.
+_Avoid_: constructor arguments, settings (for the whole)
+
+**Checkpoint**:
+A twin saved as its configuration and its state, enough to step on exactly as the original would have.
+_Avoid_: snapshot, restart file
