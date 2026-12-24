@@ -54,6 +54,14 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   (and so `XsSetComponent.strategy`), `PredictionParameter.strategy`, and
   `XsSetCrossSections.key` and `.names`. The arrays of a `Polynomial` or
   `Tabulated` property are read-only copies.
+- A `FuelPin`'s results of its mesh are read-only too: `r_in`, `r_out`,
+  `width`, `heated`, `volume_factor`, `heated_volume` and `outer_radius`.
+  Reassigning one raises `AttributeError` saying to build a new pin with
+  the stack or the length you want, and the five arrays refuse an edit in
+  place, in a copy or an unpickled pin too. Before, an edit raised nothing:
+  `FuelTemperature` handed back its stored solve for the rest of the step,
+  and an edit to `r_in` or `r_out` never reached the solve at all. This
+  breaks code that edits one, so the next release is a minor one.
 
 ### Fixed
 
