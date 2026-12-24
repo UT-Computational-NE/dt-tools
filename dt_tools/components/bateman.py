@@ -168,6 +168,8 @@ class DecayChain(Checkpointable):
             :class:`~dt_tools.components.xs.CrossSection`.
     """
 
+    configuration_attrs = ("transitions", "fission_xs")
+
     def __init__(
         self,
         nuclides: Sequence[Nuclide],
@@ -499,6 +501,7 @@ class BatemanComponent(Component):
     """
 
     state_attrs = ("_N",)
+    configuration_attrs = ("dt_key",)
 
     #: Keys written by :meth:`write_derived`.  Override in a subclass.
     derived_provides: set[str] = frozenset()
@@ -722,6 +725,8 @@ class ChainBatemanComponent(BatemanComponent, ABC):
         key_prefix: Prefix for the published concentration keys.
         dt_key: Context key holding the step size.
     """
+
+    configuration_attrs = ("flux_key", "dt_key")
 
     def __init__(
         self,

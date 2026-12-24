@@ -49,6 +49,8 @@ class SurfaceHTC(Component):
         TypeError: If *correlation* is not callable.
     """
 
+    configuration_attrs = ("correlation", "power_key", "htc_key")
+
     def __init__(
         self,
         correlation: Callable[[float], float],
@@ -155,6 +157,10 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
     """
 
     state_attrs = ("_temperature",)
+    configuration_attrs = (
+        "steady_state", "power_key", "htc_key", "dt_key", "prefix",
+        "profile_key", "coolant_key",
+    )
 
     def __init__(  # pylint: disable=too-many-arguments
         self,

@@ -7,6 +7,7 @@ a core critical.
 """
 
 import math
+import re
 from collections import Counter
 
 import pytest
@@ -279,6 +280,15 @@ class TestConstruction:
         """It is published before the first solve, so it must be legal."""
         with pytest.raises(ValueError, match="outside the bounds"):
             critical_search(initial=2000.0)
+
+    def test_following_the_initial_advice_constructs(self) -> None:
+        """An initial within the bounds the message gives is accepted."""
+        with pytest.raises(ValueError, match="Give an initial within") as caught:
+            critical_search(initial=2000.0)
+        bounds = re.search(r"bounds \(([^,]+), ([^)]+)\)", str(caught.value))
+        lower, upper = (float(bound) for bound in bounds.groups())
+        search = critical_search(initial=0.5 * (lower + upper))
+        assert search.knob == pytest.approx(0.5 * (lower + upper))
 
     def test_the_initial_defaults_to_the_midpoint(self) -> None:
         """Something has to be published before the first finalize."""
