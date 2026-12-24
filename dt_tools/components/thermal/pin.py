@@ -46,6 +46,39 @@ CONVERGENCE_FAILED_MESSAGE = (
 )
 
 
+def _refuse_bool(value: object, what: str, fix: str) -> None:
+    """Refuse a bool where a number is read (rule 4).
+
+    ``bool`` is a subclass of ``int``, so ``float(True)`` is 1.0: without
+    this, a flag would be read as one of whatever unit was asked for.
+
+    Args:
+        value: The value as it was given.
+        what: What it was given as, to start the message.
+        fix: What to give instead, to end it (rule 3).
+
+    Raises:
+        TypeError: If *value* is a Python or numpy bool.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{what} is {value!r}, a bool, not a number. {fix}")
+
+
+#: What each FuelPin setting is, for the advice when it is given a bool.
+_SETTINGS = {
+    "length": "the active length as a number, in m",
+    "coolant_temperature": "the bulk coolant temperature as a number, in K",
+    "surface_htc": (
+        "the coefficient as a number, in W/m^2/K, or a callable of the total "
+        "power"
+    ),
+    "pin_count": "the number of pins as a number",
+    "atol": "the absolute tolerance as a number, in K",
+    "rtol": "the relative tolerance as a number",
+    "max_iterations": "the sweep limit as a number",
+}
+
+
 class ThermalConvergenceError(RuntimeError):
     """Raised when the Picard iteration fails to converge.
 
@@ -134,6 +167,8 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         max_iterations: Sweep limit for the property iteration.
 
     Raises:
+        TypeError: If a number is given as a bool, which ``float()`` would
+            read as 1 or 0.
         ValueError: If the stack, geometry or solver settings are invalid.
     """
 
@@ -156,6 +191,16 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         rtol: float = 1e-10,
         max_iterations: int = 100,
     ) -> None:
+        for name, value in (
+            ("length", length),
+            ("coolant_temperature", coolant_temperature),
+            ("surface_htc", surface_htc),
+            ("pin_count", pin_count),
+            ("atol", atol),
+            ("rtol", rtol),
+            ("max_iterations", max_iterations),
+        ):
+            _refuse_bool(value, name, f"Pass {_SETTINGS[name]}.")
         self._stack = tuple(stack)
         self._length = float(length)
         self._coolant_temperature = float(coolant_temperature)
@@ -298,12 +343,15 @@ class FuelPin(Checkpointable):  # pylint: disable=too-many-instance-attributes
         Setting a new value finds the property band again, as if the pin
         were built at it.  Setting the value it already has costs nothing,
         which matters to :class:`FuelTemperature`, which sets it on every
-        sweep.
+        sweep.  A bool is refused with :class:`TypeError`, and leaves the
+        pin as it was.
         """
         return self._coolant_temperature
 
     @coolant_temperature.setter
     def coolant_temperature(self, value: float) -> None:
+        _refuse_bool(value, "coolant_temperature",
+                     f"Pass {_SETTINGS['coolant_temperature']}.")
         value = float(value)
         # By value, not by bits (rule 9), because the band reads the
         # coolant only through its nearest point on a 1 K grid: -0.0 and

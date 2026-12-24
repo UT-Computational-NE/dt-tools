@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any, Mapping
 
-from dt_tools.components.thermal.pin import FuelPin
+from dt_tools.components.thermal.pin import FuelPin, _refuse_bool
 from dt_tools.core.checkpoint import _Fixed
 from dt_tools.core.component import Component
 
@@ -23,6 +23,25 @@ __all__ = ["FuelTemperature", "SurfaceHTC"]
 #: The pin's settings a solve reads, besides its coolant temperature.  The
 #: same names as ``FuelPin.configuration_attrs``, which a test checks.
 _PIN_SETTINGS = ("surface_htc", "pin_count", "atol", "rtol", "max_iterations")
+
+
+def _number(ctx: Mapping[str, Any], key: str, quantity: str,
+            unit: str) -> float:
+    """The number in the context under *key*, refusing a bool (rule 4).
+
+    Args:
+        ctx: The context.
+        key: The key to read.
+        quantity: What the number is, for the advice.
+        unit: The unit it is read in, for the advice.
+
+    Raises:
+        TypeError: If the value is a bool.
+    """
+    value = ctx[key]
+    _refuse_bool(value, f"the value under {key!r}",
+                 f"Publish {quantity} under {key!r} as a number, in {unit}.")
+    return float(value)
 
 
 class SurfaceHTC(Component):
@@ -90,11 +109,12 @@ class SurfaceHTC(Component):
         """Evaluate the correlation at this step's core power.
 
         Raises:
+            TypeError: If the core power is a bool.
             ValueError: If the correlation returns a coefficient that is not
                 positive, which would make the film a source rather than a
                 sink.
         """
-        power = float(ctx[self.power_key])
+        power = _number(ctx, self.power_key, "the total core power", "W")
         value = float(self.correlation(power))
         if value <= 0:
             raise ValueError(
@@ -244,6 +264,11 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
 
         Reads the committed profile without changing it, so a repeated
         sweep at the same power returns the same temperatures.
+
+        Raises:
+            TypeError: If a number it reads from the context -- the power,
+                the coefficient, the step size or the coolant temperature --
+                is a bool.  The pin's coolant temperature is then unchanged.
         """
         # A trial solve.  A coupled group may hand this sweep a power its
         # next sweep will retract, so the profile is published as it comes
@@ -255,6 +280,8 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         """Commit the converged profile as the state for the next step.
 
         Raises:
+            TypeError: If a number it reads from the context is a bool, as
+                in :meth:`execute`.
             ThermalConvergenceError: If the committed solve does not
                 converge.
             ValueError: If the converged profile puts a property correlation
@@ -290,11 +317,13 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
                 strict at commit because finalize_step clears the cache
                 first.
         """
-        power = float(ctx[self.power_key])
+        power = self._power(ctx)
         surface_htc = self._coefficient(ctx)
-        dt = None if self.steady_state else float(ctx[self.dt_key])
+        dt = (None if self.steady_state
+              else _number(ctx, self.dt_key, "the step size", "s"))
         coolant = (None if self.coolant_key is None
-                   else float(ctx[self.coolant_key]))
+                   else _number(ctx, self.coolant_key,
+                                "the bulk coolant temperature", "K"))
         if coolant is not None:
             # The sink the profile is solved against and the reductions are
             # read against.  Set before the solve, and read back below.
@@ -334,7 +363,12 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         """
         if self.htc_key is None:
             return None
-        return float(ctx[self.htc_key])
+        return _number(ctx, self.htc_key,
+                       "the surface heat transfer coefficient", "W/m^2/K")
+
+    def _power(self, ctx: Mapping[str, Any]) -> float:
+        """This step's total power."""
+        return _number(ctx, self.power_key, "the total power", "W")
 
     def _publish(self, ctx: Any, temperature: np.ndarray) -> None:
         """Write the reductions into the context."""
@@ -352,7 +386,7 @@ class FuelTemperature(Component):  # pylint: disable=too-many-instance-attribute
         )
         ctx[f"{self.prefix}clad_surface_temp"] = pin.wall_temperature(
             temperature,
-            float(ctx[self.power_key]),
+            self._power(ctx),
             surface_htc=self._coefficient(ctx),
         )
         if self.profile_key is not None:
