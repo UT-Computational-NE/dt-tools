@@ -1476,6 +1476,14 @@ class TestFixedMaterial:
         assert getattr(material, field) is before
         np.testing.assert_array_equal(pin.solve(POWER), solid_pin().solve(POWER))
 
+    def test_an_attribute_that_is_not_a_field_is_set(self) -> None:
+        """Only the fields are fixed; the advice could name no other."""
+        material = uniform_material()
+        material.note = "measured"  # pylint: disable=attribute-defined-outside-init
+        assert material.note == "measured"
+        del material.note
+        assert not hasattr(material, "note")
+
     def test_deleting_a_field_is_refused(self) -> None:
         """A deletion is refused as a reassignment is, and changes nothing."""
         material = uniform_material()
@@ -1554,22 +1562,25 @@ class TestFixedProperties:
         assert tabulated(np.array([300.0])) == [1.0]
 
     @pytest.mark.parametrize(
-        "prop,attribute,value,expected",
+        "prop,attribute,value,others,temperature,expected",
         [
-            (Polynomial([1.0]), "coefficients", [2.0], 2.0),
-            (Tabulated([300.0], [1.0]), "values", [3.0], 3.0),
-            (Function(np.sqrt), "func", lambda t: 4.0 + 0.0 * t, 4.0),
+            (Polynomial([1.0]), "coefficients", [2.0], {}, 300.0, 2.0),
+            (Tabulated([300.0], [1.0]), "values", [3.0],
+             {"temperatures": [300.0]}, 300.0, 3.0),
+            (Tabulated([300.0], [1.0]), "temperatures", [300.0, 400.0],
+             {"values": [1.0, 2.0]}, 350.0, 1.5),
+            (Function(np.sqrt), "func", lambda t: 4.0 + 0.0 * t, {}, 300.0,
+             4.0),
         ],
-        ids=["Polynomial", "Tabulated", "Function"],
+        ids=["coefficients", "values", "temperatures", "func"],
     )
-    def test_following_the_advice_evaluates_the_new_value(
-        self, prop, attribute, value, expected
+    def test_following_the_advice_evaluates_the_new_value(  # pylint: disable=too-many-arguments
+        self, prop, attribute, value, others, temperature, expected
     ) -> None:
         """Building with the advised argument gives the new value (rule 2)."""
         argument = refused(prop, attribute, value)
-        kwargs = {"temperatures": [300.0]} if isinstance(prop, Tabulated) else {}
-        rebuilt = type(prop)(**kwargs, **{argument: value})
-        assert rebuilt(np.array([300.0])) == [expected]
+        rebuilt = type(prop)(**others, **{argument: value})
+        assert rebuilt(np.array([temperature])) == [expected]
 
 
 class TestFixedFuelTemperature:

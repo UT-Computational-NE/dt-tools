@@ -17,6 +17,10 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   `10.5281/zenodo.25498126`, which `CITATION.cff` and a README badge now give.
 - A `KineticsParameters` parameter can be reassigned in any form its
   constructor takes, such as `params.beta_eff = 0.0072`.
+- `dt_tools.core.checkpoint.Fixed`, for a setting fixed when its object is
+  built: a subclass's setting can be made read-only with the same refusal as
+  the library's. `fixed_error` gives that refusal for a class that can't use
+  a descriptor, such as a dataclass.
 
 ### Changed
 
@@ -43,8 +47,7 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   `Tabulated` and `Function`, `PredictionComponent.strategy` (and so
   `XsSetComponent.strategy`), `PredictionParameter.strategy`, and
   `XsSetCrossSections.key` and `.names`. The arrays of a `Polynomial` or
-  `Tabulated` property are read-only copies. `dt_tools.core.checkpoint.Fixed`
-  makes such a setting.
+  `Tabulated` property are read-only copies.
 
 ### Fixed
 

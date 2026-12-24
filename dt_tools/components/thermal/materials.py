@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 from dt_tools.components.thermal.properties import (
@@ -13,6 +13,9 @@ from dt_tools.components.thermal.properties import (
 from dt_tools.core.checkpoint import Checkpointable, fixed_error
 
 __all__ = ["Gap", "Layer", "Material"]
+
+#: What else a new material needs, after a refused field.
+_NEW_PIN = ", and a new pin from it"
 
 
 class _Scaled(Checkpointable):  # pylint: disable=too-few-public-methods
@@ -75,19 +78,26 @@ class Material:
         """Set a field while the material is built, and refuse after.
 
         Raises:
-            AttributeError: Once the material is built.
+            AttributeError: For a field, once the material is built.
         """
-        if self.__dict__.get("_built", False):
-            raise fixed_error(self, name, then=", and a new pin from it")
+        self._refuse_a_built_field(name)
         object.__setattr__(self, name, value)
 
     def __delattr__(self, name: str) -> None:
-        """Refuse, as for a reassignment.
+        """Refuse a field, as for a reassignment.
 
         Raises:
-            AttributeError: Always.
+            AttributeError: For a field, once the material is built.
         """
-        raise fixed_error(self, name, then=", and a new pin from it")
+        self._refuse_a_built_field(name)
+        object.__delattr__(self, name)
+
+    def _refuse_a_built_field(self, name: str) -> None:
+        """Raise if *name* is a field and the material is built."""
+        if self.__dict__.get("_built", False) and name in {
+            field.name for field in fields(self)
+        }:
+            raise fixed_error(self, name, then=_NEW_PIN)
 
     @classmethod
     def from_density(

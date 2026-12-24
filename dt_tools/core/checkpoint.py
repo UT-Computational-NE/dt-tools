@@ -120,30 +120,27 @@ class Fixed:
     leading underscore, which ``__init__`` sets.
 
     Example:
-        >>> class Pin(Checkpointable):
-        ...     length = Fixed("Active length, m.")
-        ...
-        ...     def __init__(self, length: float) -> None:
-        ...         self._length = float(length)
-        >>> Pin(1.0).length = 2.0
-        Traceback (most recent call last):
-        ...
-        AttributeError: Pin.length is fixed when the object is built, ...
+        A pin whose length is fixed::
+
+            class Pin(Checkpointable):
+                length = Fixed("Active length, m.")
+
+                def __init__(self, length: float) -> None:
+                    self._length = float(length)
+
+        ``Pin(1.0).length = 2.0`` then raises :class:`AttributeError`:
+        "Pin.length is fixed when the object is built, so it can't be
+        reassigned. Build a new Pin with the length you want."
 
     Args:
         doc: The attribute's docstring.
         argument: The constructor argument that sets it, when that is not
             the attribute's own name.
-        then: Added to the advice, for what else has to be rebuilt, such
-            as ", and a new pin from it".
     """
 
-    def __init__(
-        self, doc: str, *, argument: str | None = None, then: str = ""
-    ) -> None:
+    def __init__(self, doc: str, *, argument: str | None = None) -> None:
         self.__doc__ = doc
         self._argument = argument
-        self._then = then
         self._name = ""
 
     def __set_name__(self, owner: type, name: str) -> None:
@@ -162,9 +159,7 @@ class Fixed:
         Raises:
             AttributeError: Always.
         """
-        raise fixed_error(
-            instance, self._name, argument=self._argument, then=self._then
-        )
+        raise fixed_error(instance, self._name, argument=self._argument)
 
     def __delete__(self, instance: Any) -> None:
         """Refuse, as for a reassignment.
@@ -172,9 +167,7 @@ class Fixed:
         Raises:
             AttributeError: Always.
         """
-        raise fixed_error(
-            instance, self._name, argument=self._argument, then=self._then
-        )
+        raise fixed_error(instance, self._name, argument=self._argument)
 
 
 def fixed_error(
@@ -190,7 +183,8 @@ def fixed_error(
         attribute: The attribute's name.
         argument: The constructor argument that sets it, when that is not
             *attribute*.
-        then: Added to the advice, as for :class:`Fixed`.
+        then: Added to the advice, for what else has to be rebuilt, such
+            as ", and a new pin from it".
 
     Returns:
         The error, naming the attribute and the class, and ending with

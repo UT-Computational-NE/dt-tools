@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
-from typing import Union
+from typing import ClassVar, Union
 
 from dt_tools.core.checkpoint import Checkpointable, Fixed
 
@@ -49,12 +49,15 @@ class Property(Checkpointable, ABC):  # pylint: disable=too-few-public-methods
     in a copy or an unpickled property too.  Build a new property instead.
     """
 
+    #: The attributes holding read-only arrays, made read-only again in a
+    #: copy or an unpickled property, which would otherwise be writable.
+    _read_only: ClassVar[tuple[str, ...]] = ()
+
     def __setstate__(self, state: dict) -> None:
         """Restore a copy or a pickle, with its arrays read-only again."""
         self.__dict__.update(state)
-        for value in state.values():
-            if isinstance(value, np.ndarray):
-                value.setflags(write=False)
+        for attribute in self._read_only:
+            getattr(self, attribute).setflags(write=False)
 
     @abstractmethod
     def __call__(self, temperature: np.ndarray) -> np.ndarray:
@@ -83,6 +86,7 @@ class Polynomial(Property):
     """
 
     coefficients = Fixed("Coefficients from the constant term upward.")
+    _read_only = ("_coefficients",)
 
     def __init__(self, coefficients: Sequence[float]) -> None:
         self._coefficients = _frozen(coefficients)
@@ -120,6 +124,7 @@ class Tabulated(Property):
 
     temperatures = Fixed("Abscissae in kelvin, strictly increasing.")
     values = Fixed("The property at those temperatures.")
+    _read_only = ("_temperatures", "_values")
 
     def __init__(
         self, temperatures: Sequence[float], values: Sequence[float]
@@ -196,6 +201,8 @@ class Function(Property):
 
 def _frozen(values: Sequence[float]) -> np.ndarray:
     """*values* as a flat, read-only float array of their own."""
+    # ravel can return a view, whose writable base would be one step away;
+    # the copy owns its data.
     array = np.array(values, dtype=float).ravel().copy()
     array.setflags(write=False)
     return array
