@@ -61,6 +61,14 @@ Versions before 0.2.0 were not tracked: everything before was labeled `0.1.0`.
   as `constant.value = 0.0072` or an array edited in place. The `Constant`,
   `Interpolated`, `Polynomial`, `FromKey` and `Function` parameters were
   rebuilt from their constructors' first arguments.
+- `PredictionParameter` predicts again once `predict` is reassigned to
+  another object, or `feature` to another name, where it handed back the
+  last prediction for inputs it had seen. A strategy retrained in place
+  still isn't seen, so build a new `PredictionParameter` for it.
+- `FuelTemperature` solves again when the pin's `surface_htc`, `pin_count`,
+  `atol`, `rtol` or `max_iterations` is changed between two sweeps of a
+  step, where it handed back the last solve. A callable `surface_htc` is
+  compared by identity, so a change inside it isn't seen; set a new one.
 
 ## [0.2.1] - 2026-12-21
 

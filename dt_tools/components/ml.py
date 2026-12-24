@@ -317,6 +317,11 @@ class PredictionParameter(Parameter):
     a plain array of, such as a ragged list or an object, is predicted
     every time.
 
+    The strategy predicts again, too, once :attr:`predict` is reassigned to
+    another object, or :attr:`feature` to another name.  A strategy changed
+    in place, such as one retrained, is not seen: a strategy is fixed once
+    given, so build a new parameter for a retrained one.
+
     A size-1 prediction is returned as a float.
 
     Args:
@@ -353,7 +358,11 @@ class PredictionParameter(Parameter):
                 f"{type(strategy).__name__} is not trained, so it cannot "
                 "predict; train or load it first"
             )
-        self._last: tuple[list[tuple[tuple, np.ndarray]], Any] | None = None
+        # The predict, feature and inputs a prediction was made with, and
+        # the prediction.
+        self._last: (
+            tuple[Callable, str, list[tuple[tuple, np.ndarray]], Any] | None
+        ) = None
 
     @property
     def depends_on(self) -> frozenset[str]:
@@ -361,7 +370,12 @@ class PredictionParameter(Parameter):
         return frozenset(self.input_names)
 
     def _evaluate(self, ctx: Mapping[str, Any]) -> Any:
-        """Predict at *ctx*, unless its inputs are the last ones seen.
+        """Predict at *ctx*, or reuse the last prediction if nothing it read
+        has changed.
+
+        The last one is reused while :attr:`predict` is the very object it
+        was made with, :attr:`feature` an equal name, and the inputs the
+        same bits.
 
         Each evaluation hands back its own copy of the prediction, and the
         stored one is a copy too, so neither a caller nor a predictor that
@@ -375,9 +389,13 @@ class PredictionParameter(Parameter):
         if (
             inputs is not None
             and self._last is not None
-            and _same(inputs, self._last[0])
+            # By identity: a predictor that says it equals the stored one
+            # may still predict differently.
+            and self._last[0] is self.predict
+            and self._last[1] == self.feature
+            and _same(inputs, self._last[2])
         ):
-            return _copy(self._last[1])
+            return _copy(self._last[3])
         predicted = self.predict(self.strategy, dict(zip(self.input_names, values)))
         if self.feature not in predicted:
             raise KeyError(
@@ -389,7 +407,7 @@ class PredictionParameter(Parameter):
             # The bits are copied now, so an input edited in place later
             # does not match them.
             stored = [(head, bits.copy()) for head, bits in inputs]
-            self._last = (stored, _copy(value))
+            self._last = (self.predict, self.feature, stored, _copy(value))
         return value
 
     def __repr__(self) -> str:

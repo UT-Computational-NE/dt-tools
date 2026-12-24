@@ -493,6 +493,77 @@ class TestPredictionParameterReuse:
             profile[0] = 9.0
 
 
+class TestPredictionParameterReuseSeesItsConfiguration:
+    """The stored prediction is reused only for the ``predict`` and the
+    ``feature`` it was made with (#148)."""
+
+    def test_a_reassigned_predict_predicts_again(self) -> None:
+        """At an input it has seen, the new predictor is asked."""
+        strategy = StubStrategy(inputs=("a",))
+        parameter = PredictionParameter(
+            strategy, "y", predict=lambda _strategy, v: {"y": v["a"]})
+        assert parameter({"a": 1.0}) == 1.0
+        parameter.predict = lambda _strategy, v: {"y": 2.0 * v["a"]}
+        assert parameter({"a": 1.0}) == 2.0
+
+    def test_the_same_predict_reassigned_reuses(self) -> None:
+        """Only a different object is a new predictor."""
+        strategy = StubStrategy(inputs=("a",))
+        parameter = PredictionParameter(strategy, "y", predict=strategy)
+        parameter({"a": 1.0})
+        parameter.predict = strategy
+        parameter({"a": 1.0})
+        assert strategy.calls == 1
+
+    def test_an_equal_predict_is_a_new_one(self) -> None:
+        """Compared by identity: a predictor that says it equals the stored
+        one may still predict differently."""
+
+        class Scaled:
+            """Equal to every other Scaled, whatever its slope."""
+
+            def __init__(self, slope):
+                self.slope = slope
+
+            def __call__(self, _strategy, values):
+                return {"y": self.slope * values["a"]}
+
+            def __eq__(self, other):
+                return isinstance(other, Scaled)
+
+            __hash__ = object.__hash__
+
+        strategy = StubStrategy(inputs=("a",))
+        parameter = PredictionParameter(strategy, "y", predict=Scaled(1.0))
+        assert parameter({"a": 1.0}) == 1.0
+        parameter.predict = Scaled(2.0)
+        assert parameter({"a": 1.0}) == 2.0
+
+    @pytest.mark.parametrize("built, reassigned", [("y", "z"), ("z", "y")])
+    def test_a_reassigned_feature_predicts_again(self, built, reassigned) -> None:
+        """At an input it has seen, the new feature is handed back.  Each
+        way, since the new name sorts after the old one, or before it."""
+        strategy = StubStrategy(inputs=("x",), outputs=("y", "z"),
+                                fn=lambda v: {"y": v["x"], "z": 10.0 * v["x"]})
+        parameter = PredictionParameter(strategy, built, predict=strategy)
+        expected = {"y": 1.0, "z": 10.0}
+        assert parameter({"x": 1.0}) == expected[built]
+        parameter.feature = reassigned
+        assert parameter({"x": 1.0}) == expected[reassigned]
+
+    def test_a_feature_reassigned_to_an_equal_string_reuses(self) -> None:
+        """Compared by value: an equal name is the same feature."""
+        strategy = StubStrategy(inputs=("x",), outputs=("beta",))
+        parameter = PredictionParameter(strategy, "beta", predict=strategy)
+        parameter({"x": 1.0})
+        # Built at run time, since one-letter strings are shared.
+        equal = "".join(["be", "ta"])
+        assert equal == parameter.feature and equal is not parameter.feature
+        parameter.feature = equal
+        parameter({"x": 1.0})
+        assert strategy.calls == 1
+
+
 class TestFloat32Precision:
     """Predictions come back float32, which bounds how tight rtol can be.
 
